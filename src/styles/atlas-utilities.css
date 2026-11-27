@@ -1,0 +1,12 @@
+@layer theme, utilities;
+@import "tailwindcss/theme.css" layer(theme) prefix(tw);
+@import "tailwindcss/utilities.css" layer(utilities) prefix(tw) source(none);
+
+@source "../features/canvas/BlueprintWorkspace.svelte";
+
+@theme inline {
+  --color-board-text: var(--color-text-primary);
+  --color-board-muted: var(--color-text-secondary);
+  --color-board-raised: var(--color-bg-elevated);
+  --color-board-selected: var(--board-selection);
+}

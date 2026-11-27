@@ -1,0 +1,103 @@
+:root {
+  color-scheme: dark;
+
+  /* OLED-First Incarnadine Palette */
+  --color-bg-canvas: #000000;
+  --color-bg-surface: #0d0d0d;
+  --color-bg-elevated: #151515;
+  --color-bg-subtle: #1b1b1b;
+
+  /* Borders */
+  --color-border-subtle-raw: #262626;
+  --color-border-strong-raw: #383838;
+
+  /* Typography Colors */
+  --color-text-primary: #f2f2f2;
+  --color-text-secondary: #a1a1a1;
+  --color-text-muted: #737373;
+
+  /* Restrained Incarnadine Accent & Faint Halo */
+  --color-accent: #b42335;
+  --color-accent-hover: #e04455;
+  --color-accent-subtle: #211014;
+  --color-accent-contrast: #f2f2f2;
+  --glow-accent-sm: 0 0 12px rgb(224 68 85 / 0.22);
+  --glow-accent-md:
+    0 0 22px rgb(224 68 85 / 0.26), 0 0 6px rgb(180 35 53 / 0.32);
+
+  /* Semantic Status Colors */
+  --color-status-success: #22c55e;
+  --color-status-success-bg: #0b1f13;
+  --color-status-warning: #f59e0b;
+  --color-status-warning-bg: #221908;
+  --color-status-error: #e04455;
+  --color-status-error-bg: #211014;
+
+  /* Typography (no Inter) */
+  --font-sans:
+    "Segoe UI Variable Text", "Segoe UI Variable", "Segoe UI", "IBM Plex Sans",
+    system-ui, sans-serif;
+  --font-mono:
+    "Cascadia Code", "IBM Plex Mono", "Consolas", ui-monospace, monospace;
+  --text-xs: 0.75rem;
+  --text-sm: 0.875rem;
+  --text-md: 1rem;
+  --text-lg: 1.25rem;
+  --weight-normal: 400;
+  --weight-medium: 500;
+  --weight-semibold: 600;
+  --leading-tight: 1.25;
+  --leading-normal: 1.5;
+
+  /* Spacing */
+  --space-1: 0.25rem;
+  --space-2: 0.5rem;
+  --space-3: 0.75rem;
+  --space-4: 1rem;
+  --space-5: 1.5rem;
+  --space-6: 2rem;
+  --space-8: 3rem;
+
+  /* Border Radii */
+  --radius-sm: 4px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+
+  /* Borders */
+  --border-width: 1px;
+  --border-subtle: var(--border-width) solid var(--color-border-subtle-raw);
+  --border-strong: var(--border-width) solid var(--color-border-strong-raw);
+
+  /* Flat OLED elevation */
+  --shadow-sm: 0 1px 2px rgb(0 0 0 / 0.65);
+  --shadow-md: 0 6px 18px rgb(0 0 0 / 0.75);
+
+  /* Motion */
+  --duration-fast: 110ms;
+  --duration-normal: 180ms;
+  --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+
+  /* Layout Dimensions */
+  --chrome-height: 34px;
+  --rail-width: 248px;
+  --inspector-width: 288px;
+  --shell-max-width: 48rem;
+  --reading-max-width: 56rem;
+  --editor-font-size: 0.875rem;
+  --sidebar-width: 13.5rem;
+  --header-height: 3rem;
+
+  /* Layering & Z-Index */
+  --z-base: 0;
+  --z-elevated: 10;
+  --z-overlay: 100;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+  }
+}
