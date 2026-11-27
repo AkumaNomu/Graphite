@@ -287,12 +287,14 @@ The first semantic diagnostic pass derives duplicate routes, entry-unreachable p
 
 ## Atlas-first contextual workspace (2026-11-27)
 
+- Keep the board focused on pages and composition, with only Pages navigation and an empty Components tab. Retain the `/pages` top-bar route, icon-only canvas tools with hover/focus shortcuts, contextual page actions, and opt-in minimap. Page connection handles write a typed navigation action through the existing conflict-checked resource mutation; non-page vault data remains intact.
+
 - Tailwind is approved for Atlas styling. Integrate it through Vite with a `tw:` prefix, explicit source scanning, and no Preflight reset. Continue using Graphite's native accessibility and semantic color tokens.
 
-- **Follow-up decision:** Open Atlas to Flow. Use authored page elements and interactions as wire origins and use the manifest entry to lay out routes from left to right. Components, Design, and Assets remain views of the same canvas. The first visual reference guides the application flow; the page editor and component gallery reference work follows separately.
+- **Current simplification:** Keep the visible Atlas workspace on Pages and page composition. Retain Components as an empty placeholder tab for future work; keep other resource files in the vault without exposing their design-system or asset views.
 
-- **Decision:** Make the resource-derived collection overview the first open-vault view, then use focused scopes for page composition, components, design resources, and assets. Keep the canonical vault index as the source for all scopes and derive collection cards without writing synthetic resources.
-- **Decision:** Keep the inspector and diagnostics hidden until requested. Expose reverse references from the same index so component and token usage can be navigated without a second usage model. Preserve view movement in presentation state and commit domain edits through typed mutations.
+- **Decision:** Keep the canonical vault index and preserve all resource kinds, while exposing the page map, page composition, and an empty Components tab in the current UI. Do not create synthetic resources for the placeholder.
+- **Decision:** Keep diagnostics on demand and offer contextual page actions at selection. Preserve view movement in presentation state and commit page edits through typed mutations.
 - **Decision:** Keep the custom window chrome at the application root while the main Tauri window is undecorated. This makes native window operations reachable across loading, error, and feature states.
 - **Limit:** The first contextual workspace slice is not full canvas-native editing. Primitive-level inline editing, keyboard audit, and fresh Windows visual walkthrough remain incomplete or unverified.
 - **Evidence:** Projection tests cover each named lens; Rust validates and persists saved-view lens IDs. A portability regression copies the sample vault, removes `.graphite/`, and confirms all 36 resource identities and references rebuild.

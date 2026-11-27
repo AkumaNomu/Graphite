@@ -157,6 +157,8 @@ Main window chrome correction (2026-11-27): the window uses `decorations: false`
 
 # Atlas contextual workspace update (2026-11-27)
 
+The current board is page-focused: only Pages and an empty Components tab are shown, and `/pages` in the top bar returns to the page map. Canvas tools are icon-only with name/shortcut hover and focus tooltips; selection actions, page alignment/distribution/grouping, bulk access edits, fit/zoom controls, entry centering, and an opt-in minimap are available. Non-page vault data remains intact. Unconnected page action handles create fingerprint-checked navigation links by dragging to a page. The window title controls remain mounted.
+
 Latest visual reference adds a docked project and saved-view rail, segmented board navigation, a focused inspector, and warmer Graphite surfaces. The user approved Tailwind for Atlas. Vite compiles opt-in `tw:` utilities without a global reset.
 
 The latest visual direction uses the user's three sample images. The application now opens to a page flow instead of collection cards. The flow reads the manifest entry and derives source rows and directional connections from indexed page elements and interactions. Polebook fixture tests check all seven pages, five links, conditional form navigation, and preservation of manual positions. The new focused page editor and component gallery designs are separate follow-up surfaces. Windows visual comparison still requires a fresh screenshot of the running build.

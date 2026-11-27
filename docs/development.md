@@ -223,9 +223,13 @@ The main window is configured without native decorations, so `App.svelte` must r
 
 # Atlas workspace
 
+The page-focused board keeps Pages and an empty Components tab. Use the `/pages` route in the top bar to return from a page. Canvas tools show only icons; hover or focus a tool for its name and shortcut. The minimap starts hidden. Multi-page selection supports alignment, distribution, grouping, and batched access edits. Drag the handle on an unconnected button or link to another page to add navigation. Existing element actions and interactions are protected from replacement.
+
+Asset import and design-system editing remain in the vault service but are not currently exposed in the page-focused workspace. Existing vault resources are preserved.
+
 Atlas board controls can use `tw:` utilities from `src/styles/atlas-utilities.css`. The stylesheet scans `BlueprintWorkspace.svelte` and omits Tailwind Preflight. Reuse the existing Graphite components and semantic tokens when styling adjacent surfaces.
 
-Open the Polebook example at `examples/blueprint-vault/` to inspect the application flow. It shows the current vault contents, including connections from Landing's buttons and both authentication forms' success branches. Double-click a page to enter composition, use Back to return, and click the zoom percentage to fit the map. The Pages, Design System, Assets, and Components controls change the active view on the canvas.
+Open the Polebook example at `examples/blueprint-vault/` to inspect the application flow. It shows the current vault contents, including connections from Landing's buttons and both authentication forms' success branches. Double-click a page to enter composition, then use the `/pages` route to return to the map. Use Fit all, Fit selection, Center on entry, and the minimap toggle to navigate the canvas.
 
 Open a vault from Atlas using the project folder picker or initialize `graphite.json` in a chosen directory. Use breadcrumbs and Back/Forward to return to Flow, resource tabs to revisit opened resources, and `Ctrl+K` to search or invoke commands. Open the inspector from a selected resource and the validation panel from the workspace header.
 

@@ -326,7 +326,9 @@ Historical preliminary release sample: 10/300/2,000 synthetic resources; the ear
 
 ### Atlas-first workspace presentation (2026-11-27)
 
-The Atlas board has docked project navigation at desktop widths and a context inspector for the selected resource. Narrow windows keep the rail and inspector as overlays. The canvas continues to own the active view, graph geometry, and viewport. The Atlas view imports a prefixed Tailwind utility stylesheet that scans only its own source. Global styling and semantic tokens continue to use native CSS.
+The current page-focused board keeps only Pages navigation and an empty Components tab. The top bar includes a `/pages` route back to the page map. Canvas tools are icon-only with name and shortcut tooltips; contextual page actions, multi-page alignment/distribution/grouping, and batched access editing appear at selection. Fit, entry centering, zoom reset, and an opt-in minimap are available. Vault data outside pages remains preserved. Eligible unconnected page elements expose a drag handle that creates a typed navigation action in the source page file after dropping on another page. Existing interactions are preserved.
+
+The page-focused Atlas view keeps graph geometry, selection, and viewport state in its feature controller. The page inspector remains available while editing a page. The view imports a prefixed Tailwind utility stylesheet that scans only its own source. Global styling and semantic tokens continue to use native CSS.
 
 The opening surface is now the application flow. The vault snapshot exposes the manifest's optional entry identity. `pageFlowCore.ts` projects pages and their authored element navigation, including conditional action branches, into directional wires on the shared canvas. Duplicate declarations from the same element to the same destination share a visual wire. The initial arrangement follows navigation from the entry page, and saved positions override the automatic layout. The map fits on opening and preserves in-session scope viewports during navigation.
 
