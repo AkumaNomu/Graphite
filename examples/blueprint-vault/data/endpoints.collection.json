@@ -1,0 +1,47 @@
+{
+  "kind": "collection",
+  "id": "endpoints",
+  "name": "API endpoint specifications",
+  "resources": [
+    {
+      "kind": "endpoint",
+      "id": "auth.login",
+      "name": "Sign in",
+      "method": "POST",
+      "path": "/auth/login",
+      "request": { "email": "string", "password": "string" },
+      "response": {
+        "token": "string",
+        "member": { "kind": "model", "id": "member" }
+      }
+    },
+    {
+      "kind": "endpoint",
+      "id": "auth.register",
+      "name": "Register",
+      "method": "POST",
+      "path": "/auth/register",
+      "request": { "name": "string", "email": "string", "password": "string" },
+      "response": {
+        "token": "string",
+        "member": { "kind": "model", "id": "member" }
+      }
+    },
+    {
+      "kind": "endpoint",
+      "id": "posts.recent",
+      "name": "Recent posts",
+      "method": "GET",
+      "path": "/posts/recent",
+      "response": { "items": "Post[]" }
+    },
+    {
+      "kind": "endpoint",
+      "id": "search.query",
+      "name": "Search",
+      "method": "GET",
+      "path": "/search",
+      "response": { "items": "SearchResult[]" }
+    }
+  ]
+}

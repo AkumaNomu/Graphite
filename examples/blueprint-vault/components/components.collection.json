@@ -1,0 +1,222 @@
+{
+  "id": "components",
+  "kind": "collection",
+  "name": "Shared components",
+  "resources": [
+    {
+      "category": "navigation",
+      "children": [
+        {
+          "asset": {
+            "id": "logo-mark",
+            "kind": "asset"
+          },
+          "id": "logo",
+          "type": "image"
+        },
+        {
+          "component": {
+            "id": "search-field",
+            "kind": "component"
+          },
+          "id": "search"
+        }
+      ],
+      "id": "main-header",
+      "kind": "component",
+      "name": "Main header",
+      "props": {
+        "title": {
+          "required": true,
+          "type": "string"
+        }
+      },
+      "states": [
+        "default",
+        "scrolled"
+      ],
+      "tokens": {
+        "background": {
+          "id": "color.surface",
+          "kind": "token"
+        }
+      },
+      "variants": [
+        "default",
+        "compact"
+      ]
+    },
+    {
+      "category": "navigation",
+      "children": [
+        {
+          "action": {
+            "target": {
+              "id": "home",
+              "kind": "page"
+            },
+            "type": "navigate"
+          },
+          "id": "home",
+          "props": {
+            "label": "Home"
+          },
+          "type": "link"
+        },
+        {
+          "action": {
+            "target": {
+              "id": "search",
+              "kind": "page"
+            },
+            "type": "navigate"
+          },
+          "id": "search",
+          "props": {
+            "label": "Search"
+          },
+          "type": "link"
+        }
+      ],
+      "id": "bottom-navigation",
+      "kind": "component",
+      "name": "Bottom navigation",
+      "props": {
+        "active": {
+          "required": true,
+          "type": "string"
+        }
+      }
+    },
+    {
+      "category": "actions",
+      "id": "button",
+      "kind": "component",
+      "name": "Button",
+      "props": {
+        "disabled": {
+          "default": false,
+          "type": "boolean"
+        },
+        "helperText": {
+          "required": false,
+          "type": "string"
+        },
+        "icon": {
+          "type": "assetReference"
+        },
+        "label": {
+          "required": true,
+          "type": "string"
+        }
+      },
+      "sizes": [
+        "sm",
+        "md",
+        "lg"
+      ],
+      "states": [
+        "default",
+        "hover",
+        "pressed",
+        "focused",
+        "disabled",
+        "loading"
+      ],
+      "tokens": {
+        "background": {
+          "id": "color.action.primary",
+          "kind": "token"
+        },
+        "radius": {
+          "id": "radius.control",
+          "kind": "token"
+        }
+      },
+      "variants": [
+        "primary",
+        "secondary",
+        "ghost"
+      ]
+    },
+    {
+      "category": "forms",
+      "children": [
+        {
+          "asset": {
+            "id": "icon-search",
+            "kind": "asset"
+          },
+          "id": "search-icon",
+          "type": "image"
+        }
+      ],
+      "id": "search-field",
+      "kind": "component",
+      "name": "Search field",
+      "props": {
+        "placeholder": {
+          "default": "Search",
+          "type": "string"
+        }
+      }
+    },
+    {
+      "category": "content",
+      "id": "content-card",
+      "kind": "component",
+      "name": "Content card",
+      "props": {
+        "item": {
+          "required": true,
+          "type": "number"
+        }
+      },
+      "states": [
+        "default",
+        "loading",
+        "error"
+      ]
+    },
+    {
+      "category": "forms",
+      "events": [
+        "submit",
+        "invalid"
+      ],
+      "id": "login-form",
+      "kind": "component",
+      "name": "Login form",
+      "props": {
+        "emailLabel": {
+          "default": "Email",
+          "type": "string"
+        },
+        "passwordLabel": {
+          "default": "Password",
+          "type": "string"
+        }
+      }
+    },
+    {
+      "category": "forms",
+      "events": [
+        "submit",
+        "invalid"
+      ],
+      "id": "registration-form",
+      "kind": "component",
+      "name": "Registration form",
+      "props": {
+        "emailLabel": {
+          "default": "Email",
+          "type": "string"
+        },
+        "nameLabel": {
+          "default": "Name",
+          "type": "string"
+        }
+      }
+    }
+  ]
+}

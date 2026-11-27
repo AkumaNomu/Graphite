@@ -1,0 +1,72 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Graphite DiagramSpec (v1)",
+  "type": "object",
+  "required": [
+    "schemaVersion",
+    "id",
+    "revision",
+    "name",
+    "family",
+    "orientation",
+    "nodes",
+    "edges",
+    "groups",
+    "layout"
+  ],
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "id": { "type": "string", "minLength": 2, "maxLength": 120 },
+    "revision": { "type": "integer", "minimum": 1 },
+    "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+    "family": {
+      "enum": ["flowchart", "architecture", "tree", "sequence", "er", "class"]
+    },
+    "orientation": { "enum": ["TD", "LR", "BT", "RL"] },
+    "layout": { "type": "object" },
+    "nodes": {
+      "type": "array",
+      "maxItems": 250,
+      "items": {
+        "type": "object",
+        "required": ["id", "label"],
+        "properties": {
+          "id": { "type": "string" },
+          "label": { "type": "string" },
+          "shape": {
+            "enum": [
+              "rectangle",
+              "rounded",
+              "circle",
+              "diamond",
+              "cylinder",
+              "document",
+              "pill"
+            ]
+          },
+          "x": { "type": "number" },
+          "y": { "type": "number" },
+          "width": { "type": "number" },
+          "height": { "type": "number" }
+        }
+      }
+    },
+    "edges": {
+      "type": "array",
+      "maxItems": 500,
+      "items": {
+        "type": "object",
+        "required": ["id", "sourceId", "targetId"],
+        "properties": {
+          "id": { "type": "string" },
+          "sourceId": { "type": "string" },
+          "targetId": { "type": "string" },
+          "label": { "type": "string" },
+          "directed": { "type": "boolean" },
+          "dashed": { "type": "boolean" }
+        }
+      }
+    },
+    "groups": { "type": "array" }
+  }
+}

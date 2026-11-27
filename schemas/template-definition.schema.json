@@ -1,0 +1,102 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Graphite TemplateDefinition (v1)",
+  "type": "object",
+  "required": [
+    "schemaVersion",
+    "id",
+    "revision",
+    "name",
+    "category",
+    "source",
+    "inputs",
+    "output",
+    "preview"
+  ],
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9._-]{1,78}[a-z0-9]$"
+    },
+    "revision": { "type": "integer", "minimum": 1 },
+    "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+    "description": { "type": "string" },
+    "category": {
+      "enum": [
+        "document",
+        "plan",
+        "study",
+        "diagram",
+        "math",
+        "chart",
+        "algorithm",
+        "custom"
+      ]
+    },
+    "tags": { "type": "array", "items": { "type": "string" } },
+    "author": { "type": "string" },
+    "source": { "enum": ["user", "imported"] },
+    "readOnly": { "const": false },
+    "inputs": {
+      "type": "array",
+      "maxItems": 64,
+      "items": {
+        "type": "object",
+        "required": ["key", "label", "type"],
+        "properties": {
+          "key": {
+            "type": "string",
+            "pattern": "^[a-zA-Z][a-zA-Z0-9_]{0,63}$"
+          },
+          "label": { "type": "string" },
+          "type": {
+            "enum": [
+              "text",
+              "multiline",
+              "number",
+              "boolean",
+              "enum",
+              "color",
+              "list",
+              "record",
+              "table",
+              "asset_ref"
+            ]
+          },
+          "required": { "type": "boolean" },
+          "defaultValue": {}
+        }
+      }
+    },
+    "output": {
+      "type": "object",
+      "required": ["kind", "mode"],
+      "properties": {
+        "kind": {
+          "enum": [
+            "markdown",
+            "mermaid",
+            "latex",
+            "diagram_json",
+            "chart_json",
+            "algorithm_config",
+            "svg"
+          ]
+        },
+        "mode": {
+          "enum": ["declarative_text", "structured_json", "declarative_svg"]
+        },
+        "template": { "type": "string" },
+        "spec": {}
+      }
+    },
+    "preview": {
+      "type": "object",
+      "required": ["sampleInputs"],
+      "properties": {
+        "sampleInputs": { "type": "object" }
+      }
+    }
+  }
+}

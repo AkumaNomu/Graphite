@@ -1,0 +1,231 @@
+{
+  "id": "pages",
+  "kind": "collection",
+  "name": "Application pages",
+  "resources": [
+    {
+      "access": "public",
+      "children": [
+        {
+          "component": {
+            "id": "bottom-navigation",
+            "kind": "component"
+          },
+          "id": "instance-mwz2fvxs",
+          "props": {}
+        }
+      ],
+      "id": "landing",
+      "interactions": [],
+      "kind": "page",
+      "name": "Landing",
+      "purpose": "Introduce the student community and guide visitors to sign in or register.",
+      "route": "/",
+      "states": [
+        "default"
+      ]
+    },
+    {
+      "children": [
+        {
+          "id": "forgot-password",
+          "props": {
+            "label": "Forgot password?"
+          },
+          "type": "link"
+        }
+      ],
+      "id": "sign-in",
+      "interactions": [],
+      "kind": "page",
+      "name": "Sign in",
+      "purpose": "Authenticate an existing member.",
+      "route": "/sign-in",
+      "states": [
+        "default",
+        "loading",
+        "error"
+      ]
+    },
+    {
+      "children": [
+        {
+          "component": {
+            "id": "registration-form",
+            "kind": "component"
+          },
+          "id": "registration-form"
+        }
+      ],
+      "id": "registration",
+      "interactions": [
+        {
+          "action": {
+            "onSuccess": {
+              "target": {
+                "id": "home",
+                "kind": "page"
+              },
+              "type": "navigate"
+            },
+            "operation": {
+              "id": "auth.register",
+              "kind": "endpoint"
+            },
+            "type": "request"
+          },
+          "event": "submit",
+          "id": "submit-registration",
+          "source": "registration-form"
+        }
+      ],
+      "kind": "page",
+      "name": "Registration",
+      "purpose": "Create a member account.",
+      "route": "/register",
+      "states": [
+        "default",
+        "loading",
+        "error"
+      ]
+    },
+    {
+      "access": "authenticated",
+      "children": [
+        {
+          "component": {
+            "id": "main-header",
+            "kind": "component"
+          },
+          "id": "header",
+          "props": {
+            "title": "Your campus, connected"
+          }
+        },
+        {
+          "id": "welcome",
+          "props": {
+            "text": "Your campus, connected"
+          },
+          "type": "heading"
+        },
+        {
+          "id": "recent-posts",
+          "props": {
+            "itemComponent": {
+              "id": "content-card",
+              "kind": "component"
+            },
+            "source": {
+              "id": "posts.recent",
+              "kind": "endpoint"
+            },
+            "title": "Recent posts"
+          },
+          "type": "collection"
+        },
+        {
+          "component": {
+            "id": "bottom-navigation",
+            "kind": "component"
+          },
+          "id": "bottom-nav",
+          "props": {
+            "active": "home"
+          }
+        }
+      ],
+      "id": "home",
+      "kind": "page",
+      "name": "Home",
+      "route": "/home",
+      "states": [
+        "default",
+        "loading",
+        "empty",
+        "error"
+      ]
+    },
+    {
+      "children": [
+        {
+          "component": {
+            "id": "search-field",
+            "kind": "component"
+          },
+          "id": "search-box"
+        },
+        {
+          "id": "results",
+          "props": {
+            "itemComponent": {
+              "id": "content-card",
+              "kind": "component"
+            },
+            "source": {
+              "id": "search.query",
+              "kind": "endpoint"
+            }
+          },
+          "type": "collection"
+        }
+      ],
+      "id": "search",
+      "kind": "page",
+      "name": "Search",
+      "route": "/search",
+      "states": [
+        "default",
+        "loading",
+        "empty",
+        "error"
+      ]
+    },
+    {
+      "children": [
+        {
+          "id": "profile-model",
+          "props": {
+            "source": {
+              "id": "member",
+              "kind": "model"
+            }
+          },
+          "type": "card"
+        }
+      ],
+      "id": "profile",
+      "kind": "page",
+      "name": "Profile",
+      "route": "/profile/:userId",
+      "states": [
+        "default",
+        "loading",
+        "error"
+      ]
+    },
+    {
+      "children": [
+        {
+          "id": "settings-form",
+          "props": {
+            "source": {
+              "id": "member",
+              "kind": "model"
+            }
+          },
+          "type": "form"
+        }
+      ],
+      "id": "settings",
+      "kind": "page",
+      "name": "Settings",
+      "route": "/settings",
+      "states": [
+        "default",
+        "saving",
+        "error"
+      ]
+    }
+  ]
+}

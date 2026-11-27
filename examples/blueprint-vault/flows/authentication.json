@@ -1,0 +1,30 @@
+{
+  "kind": "flow",
+  "id": "authentication",
+  "name": "Authentication",
+  "steps": [
+    {
+      "id": "entry",
+      "type": "choice",
+      "routes": [
+        { "label": "Sign in", "target": { "kind": "page", "id": "sign-in" } },
+        {
+          "label": "Register",
+          "target": { "kind": "page", "id": "registration" }
+        }
+      ]
+    },
+    {
+      "id": "login",
+      "type": "request",
+      "operation": { "kind": "endpoint", "id": "auth.login" },
+      "success": { "kind": "page", "id": "home" }
+    },
+    {
+      "id": "register",
+      "type": "request",
+      "operation": { "kind": "endpoint", "id": "auth.register" },
+      "success": { "kind": "page", "id": "home" }
+    }
+  ]
+}

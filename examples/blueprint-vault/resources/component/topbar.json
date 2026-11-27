@@ -1,0 +1,6 @@
+{
+  "id": "topbar",
+  "kind": "component",
+  "name": "Topbar",
+  "props": {}
+}

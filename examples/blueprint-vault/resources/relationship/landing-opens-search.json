@@ -1,0 +1,13 @@
+{
+  "from": {
+    "id": "landing",
+    "kind": "page"
+  },
+  "id": "landing-opens-search",
+  "kind": "relationship",
+  "name": "Landing opens Search",
+  "to": {
+    "id": "search",
+    "kind": "page"
+  }
+}

@@ -1,0 +1,9 @@
+{
+  "format": "graphite.blueprint",
+  "version": 1,
+  "id": "polebook",
+  "name": "Polebook",
+  "description": "Student community platform application blueprint.",
+  "platforms": ["web", "mobile"],
+  "entry": "page:landing"
+}

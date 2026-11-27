@@ -1,0 +1,12 @@
+{
+  "kind": "requirement",
+  "id": "auth-accessibility",
+  "name": "Accessible authentication",
+  "statement": "Authentication forms expose labels, keyboard navigation, visible focus, validation feedback, and loading state.",
+  "status": "planned",
+  "references": [
+    { "kind": "page", "id": "sign-in", "role": "appliesTo" },
+    { "kind": "page", "id": "registration", "role": "appliesTo" },
+    { "kind": "component", "id": "login-form", "role": "appliesTo" }
+  ]
+}

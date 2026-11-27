@@ -1,0 +1,19 @@
+{
+  "kind": "collection",
+  "id": "themes",
+  "name": "Themes",
+  "resources": [
+    {
+      "kind": "theme",
+      "id": "light",
+      "name": "Light",
+      "tokens": { "color.surface": "#FFFFFF", "color.text.primary": "#202124" }
+    },
+    {
+      "kind": "theme",
+      "id": "dark",
+      "name": "Dark",
+      "tokens": { "color.surface": "#111111", "color.text.primary": "#F2F2F2" }
+    }
+  ]
+}

@@ -1,0 +1,11 @@
+{
+  "kind": "model",
+  "id": "member",
+  "name": "Member",
+  "fields": {
+    "id": { "type": "string", "required": true },
+    "name": { "type": "string", "required": true },
+    "email": { "type": "string", "format": "email", "required": true },
+    "avatar": { "type": "assetReference" }
+  }
+}

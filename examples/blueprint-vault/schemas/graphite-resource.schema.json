@@ -1,0 +1,43 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://graphite.local/schemas/graphite-resource.schema.json",
+  "title": "Graphite Resource Envelope v1",
+  "type": "object",
+  "required": ["kind", "id", "name"],
+  "properties": {
+    "kind": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._/-]{0,159}$"
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._/-]{0,159}$"
+    },
+    "name": { "type": "string", "minLength": 1 },
+    "references": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["kind", "id"],
+        "properties": {
+          "kind": { "type": "string" },
+          "id": { "type": "string" },
+          "role": { "type": "string" }
+        },
+        "additionalProperties": true
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "kind": { "const": "collection" } } },
+      "then": {
+        "required": ["resources"],
+        "properties": {
+          "resources": { "type": "array", "items": { "$ref": "#" } }
+        }
+      }
+    }
+  ],
+  "additionalProperties": true
+}

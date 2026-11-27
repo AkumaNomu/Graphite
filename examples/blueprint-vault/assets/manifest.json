@@ -1,0 +1,31 @@
+{
+  "kind": "collection",
+  "id": "assets",
+  "name": "Asset catalog",
+  "resources": [
+    {
+      "kind": "asset",
+      "id": "logo-mark",
+      "name": "Polebook mark",
+      "type": "logo",
+      "path": "icons/logo-mark.svg",
+      "tags": ["brand"]
+    },
+    {
+      "kind": "asset",
+      "id": "icon-search",
+      "name": "Search icon",
+      "type": "icon",
+      "path": "icons/search.svg",
+      "tags": ["navigation", "action"]
+    },
+    {
+      "kind": "asset",
+      "id": "hero-campus",
+      "name": "Campus illustration",
+      "type": "image",
+      "path": "images/campus.svg",
+      "tags": ["landing", "illustration"]
+    }
+  ]
+}
