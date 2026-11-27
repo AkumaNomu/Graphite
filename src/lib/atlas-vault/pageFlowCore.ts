@@ -22,6 +22,10 @@ function navigation(
   action: unknown,
   conditional = false,
 ): ElementRow["destinations"] {
+  if (Array.isArray(action)) {
+    return action.flatMap((item) => navigation(item, conditional));
+  }
+  if (!action || typeof action !== "object") return [];
   const value = record(action);
   const target = record(value.target);
   if (
@@ -34,11 +38,14 @@ function navigation(
   return [
     ...navigationBranch(value.onSuccess),
     ...navigationBranch(value.onError),
+    ...navigationBranch(value.then),
+    ...navigationBranch(value.else),
+    ...navigation(value.actions, conditional),
   ];
 }
 
 function navigationBranch(value: unknown): ElementRow["destinations"] {
-  return value && typeof value === "object" ? navigation(value, true) : [];
+  return navigation(value, true);
 }
 
 function pageRows(

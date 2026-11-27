@@ -23,16 +23,16 @@
   import { createBlueprintWorkspaceController } from "./blueprintWorkspace.svelte.ts";
 
   const controller = createBlueprintWorkspaceController();
+  let bulkPageAccess = $state("public");
   let contextMenu = $state<{
     readonly x: number;
     readonly y: number;
     readonly identity: string | null;
   } | null>(null);
+  let minimapOpen = $state(false);
   let assetLoading = $derived(controller.assetLoading);
   let assetPreview = $derived(controller.assetPreview);
-  let atlasCollections = $derived(controller.atlasCollections);
   let atlasScope = $derived(controller.atlasScope);
-  let atlasScopeTabs = $derived(controller.atlasScopeTabs);
   let breadcrumbs = $derived(controller.breadcrumbs);
   let canNavigateBack = $derived(controller.canNavigateBack);
   let canNavigateForward = $derived(controller.canNavigateForward);
@@ -41,7 +41,6 @@
   let commandResults = $derived(controller.commandResults);
   let componentPropName = $derived(controller.componentPropName);
   let componentResources = $derived(controller.componentResources);
-  let assetResources = $derived(controller.assetResources);
   let conflictMerge = $derived(controller.conflictMerge);
   let conflictReview = $derived(controller.conflictReview);
   let draftName = $derived(controller.draftName);
@@ -53,7 +52,10 @@
   let graphNodesById = $derived(controller.graphNodesById);
   let graphTransform = $derived(controller.graphTransform);
   let graphViewportSize = $derived(controller.graphViewportSize);
+  let graphPanX = $derived(controller.graphPanX);
+  let graphPanY = $derived(controller.graphPanY);
   let graphZoom = $derived(controller.graphZoom);
+  let canvasTool = $derived(controller.canvasTool);
   let groupSelectMode = $derived(controller.groupSelectMode);
   let groupSelection = $derived(controller.groupSelection);
   let id = $derived(controller.id);
@@ -66,9 +68,7 @@
   let newInteractionAction = $derived(controller.newInteractionAction);
   let newInteractionSource = $derived(controller.newInteractionSource);
   let newInteractionTarget = $derived(controller.newInteractionTarget);
-  let newRelationshipTarget = $derived(controller.newRelationshipTarget);
   let newResourceId = $derived(controller.newResourceId);
-  let newResourceKind = $derived(controller.newResourceKind);
   let newResourceName = $derived(controller.newResourceName);
   let newSavedViewName = $derived(controller.newSavedViewName);
   let newVisualGroupName = $derived(controller.newVisualGroupName);
@@ -93,6 +93,25 @@
   let selectedEditable = $derived(controller.selectedEditable);
   let selectedIdentity = $derived(controller.selectedIdentity);
   const pageFlow = $derived(controller.pageFlow);
+  const allPageFlow = $derived(controller.allPageFlow);
+  const minimapBounds = $derived.by(() => {
+    const nodes = allPageFlow?.nodes ?? [];
+    if (!nodes.length) return null;
+    const left = Math.min(...nodes.map((node) => node.x));
+    const top = Math.min(...nodes.map((node) => node.y));
+    const right = Math.max(...nodes.map((node) => node.x + PAGE_FLOW_WIDTH));
+    const bottom = Math.max(...nodes.map((node) => node.y + node.height));
+    return {
+      nodes,
+      left,
+      top,
+      width: Math.max(1, right - left),
+      height: Math.max(1, bottom - top),
+    };
+  });
+  const selectedPageNode = $derived(
+    pageFlow?.nodes.find((node) => node.page.identity === selectedIdentity),
+  );
   let inspectorOpen = $derived(controller.inspectorOpen);
   let tabsRailOpen = $derived(controller.tabsRailOpen);
   let selectedSavedViewId = $derived(controller.selectedSavedViewId);
@@ -108,20 +127,19 @@
   );
   let visualGroupBounds = $derived(controller.visualGroupBounds);
   let visualGroups = $derived(controller.visualGroups);
-  const addComponentInstance = controller.addComponentInstance;
   const addComponentProp = controller.addComponentProp;
   const addNavigationButton = controller.addNavigationButton;
   const addQuickPageButton = controller.addQuickPageButton;
   const addNestedPagePrimitive = controller.addNestedPagePrimitive;
   const addPageInteraction = controller.addPageInteraction;
   const addPagePrimitive = controller.addPagePrimitive;
+  const alignPageSelection = controller.alignPageSelection;
   const applySavedView = controller.applySavedView;
   const beginGraphPan = controller.beginGraphPan;
   const beginNodeDrag = controller.beginNodeDrag;
   const changeChildDestination = controller.changeChildDestination;
   const changePageComposition = controller.changePageComposition;
   const childDestination = controller.childDestination;
-  const changeChildAsset = controller.changeChildAsset;
   const childText = controller.childText;
   const chooseConflictMerge = controller.chooseConflictMerge;
   const closeResourceTab = controller.closeResourceTab;
@@ -131,6 +149,7 @@
   const createResource = controller.createResource;
   const createVault = controller.createVault;
   const createVisualGroup = controller.createVisualGroup;
+  const distributePageSelection = controller.distributePageSelection;
   const deletePageInteraction = controller.deletePageInteraction;
   const editChildText = controller.editChildText;
   const endNodeDrag = controller.endNodeDrag;
@@ -162,6 +181,7 @@
   const saveNamedView = controller.saveNamedView;
   const savePageCompositionDraft = controller.savePageCompositionDraft;
   const savePageDetails = controller.savePageDetails;
+  const updateSelectedPagesAccess = controller.updateSelectedPagesAccess;
   const savePageInteractions = controller.savePageInteractions;
   const savePageStates = controller.savePageStates;
   const saveRelationshipFields = controller.saveRelationshipFields;
@@ -170,6 +190,95 @@
   const saveTokenValue = controller.saveTokenValue;
   const updateComponentProp = controller.updateComponentProp;
   const updateResourceListViewport = controller.updateResourceListViewport;
+  let connectionDrag = $state<{
+    source: string;
+    element: string;
+    x1: number;
+    y1: number;
+    x2: number;
+    y2: number;
+    pointerId: number;
+  } | null>(null);
+  function beginConnection(
+    event: PointerEvent,
+    source: string,
+    element: string,
+    x: number,
+    y: number,
+  ) {
+    if (event.button !== 0) return;
+    event.stopPropagation();
+    connectionDrag = {
+      source,
+      element,
+      x1: x,
+      y1: y,
+      x2: x,
+      y2: y,
+      pointerId: event.pointerId,
+    };
+    (event.currentTarget as SVGElement).setPointerCapture(event.pointerId);
+  }
+  function moveConnection(event: PointerEvent) {
+    if (!connectionDrag || connectionDrag.pointerId !== event.pointerId) return;
+    const svg = (event.currentTarget as SVGElement).ownerSVGElement;
+    if (!svg) return;
+    const point = svg.createSVGPoint();
+    point.x = event.clientX;
+    point.y = event.clientY;
+    const matrix = svg.getScreenCTM();
+    if (!matrix) return;
+    const local = point.matrixTransform(matrix.inverse());
+    connectionDrag.x2 = (local.x - controller.graphPanX) / graphZoom;
+    connectionDrag.y2 = (local.y - controller.graphPanY) / graphZoom;
+  }
+  function endConnection(event: PointerEvent) {
+    if (!connectionDrag || connectionDrag.pointerId !== event.pointerId) return;
+    event.stopPropagation();
+    const drag = connectionDrag;
+    connectionDrag = null;
+    if (event.type === "pointercancel") return;
+    const target = document
+      .elementFromPoint(event.clientX, event.clientY)
+      ?.closest("[data-resource-identity]")
+      ?.getAttribute("data-resource-identity");
+    if (target)
+      void controller.connectPageElement(drag.source, drag.element, target);
+  }
+  function jumpMinimap(event: MouseEvent) {
+    if (!minimapBounds) return;
+    const bounds = (
+      event.currentTarget as SVGSVGElement
+    ).getBoundingClientRect();
+    const x =
+      minimapBounds.left +
+      ((event.clientX - bounds.left) / bounds.width) * minimapBounds.width;
+    const y =
+      minimapBounds.top +
+      ((event.clientY - bounds.top) / bounds.height) * minimapBounds.height;
+    controller.centerGraphOn(x, y);
+  }
+  function centerMinimapWithKeyboard(event: KeyboardEvent) {
+    if (!minimapBounds || (event.key !== "Enter" && event.key !== " ")) return;
+    event.preventDefault();
+    controller.centerGraphOn(
+      minimapBounds.left + minimapBounds.width / 2,
+      minimapBounds.top + minimapBounds.height / 2,
+    );
+  }
+  function addSelectedPageElement() {
+    if (selected?.kind !== "page") return;
+    controller.newPrimitiveKind = "heading";
+    controller.newPrimitiveText = "New element";
+    void addPagePrimitive();
+  }
+  function groupSelectedPages() {
+    if (!newVisualGroupName.trim())
+      controller.newVisualGroupName = `Group ${visualGroups.length + 1}`;
+    createVisualGroup();
+    controller.setCanvasTool("select");
+  }
+
   let diagnosticsOpen = $state(false);
   let selectedTheme = $state("");
   let documentScroll = $state<Record<string, number>>({});
@@ -252,19 +361,6 @@
             !Array.isArray(nested),
         )
       : []}
-    {@const childProps =
-      child.props && typeof child.props === "object"
-        ? (child.props as Record<string, unknown>)
-        : {}}
-    {@const childIcon =
-      childProps.icon && typeof childProps.icon === "object"
-        ? (childProps.icon as Record<string, unknown>)
-        : null}
-    {@const childIconAsset = childIcon
-      ? assetResources.find(
-          (asset) => asset.kind === childIcon.kind && asset.id === childIcon.id,
-        )
-      : undefined}
     {@const componentRef = child.component as
       { kind?: string; id?: string } | undefined}
     <div
@@ -278,14 +374,10 @@
         )}</span
       >
       {#if componentRef?.kind === "component" && typeof componentRef.id === "string"}
-        <button
-          type="button"
-          class="reference-pill"
-          onclick={() => navigateResource("component:" + componentRef.id)}
-        >
+        <span class="reference-pill">
           {componentResources.find((item) => item.id === componentRef.id)
             ?.name ?? componentRef.id}
-        </button>
+        </span>
       {:else}
         <input
           class="primitive-text"
@@ -312,22 +404,6 @@
           {#each pageResources as destination (destination.identity)}<option
               value={destination.identity}>{destination.name}</option
             >{/each}
-        </select>
-      {/if}
-      {#if child.type === "button" || child.type === "iconButton" || child.type === "link"}
-        <select
-          aria-label={`Icon asset for ${childId || "element"}`}
-          value={childIconAsset?.identity ?? ""}
-          onchange={(event) =>
-            childId &&
-            event.currentTarget.value &&
-            void changeChildAsset(childId, event.currentTarget.value)}
-          disabled={!childId || assetResources.length === 0}
-        >
-          <option value="">No icon asset</option>
-          {#each assetResources as asset (asset.identity)}
-            <option value={asset.identity}>{asset.name}</option>
-          {/each}
         </select>
       {/if}
       {#if childDestination(child)}
@@ -444,9 +520,7 @@
     <div class="workspace">
       <aside class="resource-rail" aria-label="Vault resources">
         <div class="rail-heading">
-          <span>Resources</span><span class="count"
-            >{snapshot.resources.length}</span
-          >
+          <span>Pages</span><span class="count">{pageResources.length}</span>
         </div>
         <label class="search-field">
           <Icon name="search" size={14} />
@@ -454,8 +528,8 @@
             bind:this={controller.searchInput}
             bind:value={controller.query}
             oninput={resetResourceListScroll}
-            placeholder="Search resources"
-            aria-label="Search resources"
+            placeholder="Search pages"
+            aria-label="Search pages"
           />
         </label>
         <form
@@ -465,39 +539,16 @@
             void createResource();
           }}
         >
-          <select
-            bind:value={controller.newResourceKind}
-            aria-label="New resource kind"
-            ><option value="page">Page</option><option value="component"
-              >Component</option
-            ><option value="token">Token</option><option value="relationship"
-              >Relationship</option
-            ></select
-          >
           <input
             bind:value={controller.newResourceName}
             aria-label="New resource name"
             placeholder="Create resource"
             maxlength="120"
           />
-          {#if newResourceKind === "relationship"}
-            <select
-              bind:value={controller.newRelationshipTarget}
-              aria-label="Relationship target"
-            >
-              {#each relationshipTargets as target (target.identity)}<option
-                  value={target.identity}
-                  >{target.name} · {target.identity}</option
-                >{/each}
-            </select>
-          {/if}
           <button
             type="submit"
             aria-label="Create resource"
-            disabled={!newResourceName.trim() ||
-              !newResourceId ||
-              (newResourceKind === "relationship" &&
-                (!selected || !newRelationshipTarget))}>+</button
+            disabled={!newResourceName.trim() || !newResourceId}>+</button
           >
         </form>
         {#if openTabs.length > 0}
@@ -585,6 +636,14 @@
       </aside>
 
       <main class="overview">
+        <div
+          class="empty-page-sidebar empty-page-sidebar-left"
+          aria-hidden="true"
+        ></div>
+        <div
+          class="empty-page-sidebar empty-page-sidebar-right"
+          aria-hidden="true"
+        ></div>
         <nav class="atlas-navigation" aria-label="Atlas navigation">
           <div class="atlas-breadcrumbs">
             <button
@@ -628,7 +687,7 @@
             <span>Atlas board</span>
           </div>
           <div class="atlas-scope-controls" aria-label="Atlas views">
-            {#each [{ id: "overview", label: "Pages", icon: "canvas" }, { id: "design", label: "Design System", icon: "layers" }, { id: "assets", label: "Assets", icon: "grid" }, { id: "components", label: "Components", icon: "entity" }] as const as view (view.id)}
+            {#each [{ id: "overview", label: "Pages", icon: "canvas" }, { id: "components", label: "Components", icon: "entity" }] as const as view (view.id)}
               {@const active =
                 atlasScope === view.id ||
                 (view.id === "overview" &&
@@ -642,6 +701,15 @@
               >
             {/each}
           </div>
+          <button
+            type="button"
+            class="atlas-page-route"
+            aria-label="Return to Pages at /pages"
+            title="Return to Pages"
+            onclick={() => navigateAtlasScope("overview")}
+          >
+            <span>Pages</span><code>/pages</code>
+          </button>
           <div class="atlas-navigation-actions">
             <span class="revision">r{snapshot.revision}</span>
             <button
@@ -722,28 +790,20 @@
             <button
               type="button"
               role="tab"
-              aria-selected={atlasScope === "overview"}
-              class:active={atlasScope === "overview"}
+              aria-selected={atlasScope !== "components"}
+              class:active={atlasScope !== "components"}
               onclick={() => navigateAtlasScope("overview")}
               ><Icon name="atlas" size={16} />Atlas</button
             >
-            {#each atlasScopeTabs.filter((tab) => tab !== "overview") as tab (tab)}
-              {@const collection = atlasCollections.find(
-                (item) => item.id === tab,
-              )}
-              {#if collection}
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={atlasScope === tab}
-                  class:active={atlasScope === tab}
-                  title={collection.name}
-                  onclick={() => navigateAtlasScope(tab)}
-                  >{collection.name}</button
-                >
-              {/if}
-            {/each}
-            {#each openTabs as resource (resource.identity)}
+            <button
+              type="button"
+              role="tab"
+              aria-selected={atlasScope === "components"}
+              class:active={atlasScope === "components"}
+              onclick={() => navigateAtlasScope("components")}
+              ><Icon name="entity" size={16} />Components</button
+            >
+            {#each openTabs.filter((resource) => resource.kind === "page") as resource (resource.identity)}
               <div class="atlas-open-tab">
                 <button
                   type="button"
@@ -826,9 +886,7 @@
             </nav>
             <p class="eyebrow">PROJECT OVERVIEW</p>
             <h1>{snapshot.name}</h1>
-            <p class="muted">
-              Filesystem-backed blueprint · {snapshot.resources.length} resources
-            </p>
+            <p class="muted">{pageResources.length} pages</p>
           </div>
           {#if refreshNotice}<span class="refresh-notice" role="status"
               >{refreshNotice}</span
@@ -843,27 +901,6 @@
               >
             </div>
             <div class="graph-controls">
-              <label class="graph-lens-label"
-                >Lens<select
-                  bind:value={controller.graphLens}
-                  aria-label="Graph lens"
-                  ><option value="overview">Project overview</option><option
-                    value="all">All resources</option
-                  ><option value="pages">Pages & flows</option><option
-                    value="navigation">Navigation</option
-                  ><option value="composition">Composition</option><option
-                    value="behavior">Behavior</option
-                  ><option value="components">Components</option><option
-                    value="design">Design system</option
-                  ><option value="architecture">Architecture</option><option
-                    value="documentation">Documentation</option
-                  ><option value="tokens">Tokens & themes</option><option
-                    value="assets">Assets</option
-                  ><option value="data">Models & endpoints</option><option
-                    value="requirements">Requirements</option
-                  ></select
-                ></label
-              >
               <button
                 type="button"
                 class="quiet-button"
@@ -954,6 +991,8 @@
           </div>
           <div
             class="graph-viewport"
+            class:pan-active={canvasTool === "pan"}
+            class:connect-active={canvasTool === "connect"}
             role="region"
             aria-label={atlasScope === "overview"
               ? "Application flow"
@@ -1005,6 +1044,15 @@
                         >
                       </path>
                     {/each}
+                    {#if connectionDrag}
+                      <line
+                        class="page-flow-wire connection-preview"
+                        x1={connectionDrag.x1}
+                        y1={connectionDrag.y1}
+                        x2={connectionDrag.x2}
+                        y2={connectionDrag.y2}
+                      />
+                    {/if}
                     {#each pageFlow.nodes as node (node.page.identity)}
                       <g
                         class="page-flow-node graph-node"
@@ -1103,6 +1151,44 @@
                                 d={"M 24 " +
                                   (row.y - 4) +
                                   " h 10 m -10 4 h 10 m -10 4 h 7"}
+                              />
+                            {/if}
+                            {#if canvasTool === "connect" && !row.destinations.length && ["button", "iconButton", "link", "menuItem"].includes(row.kind)}
+                              <circle
+                                class="page-flow-port connection-handle"
+                                role="button"
+                                tabindex="0"
+                                aria-label={`Connect ${row.label} to the selected page`}
+                                onkeydown={(event) => {
+                                  if (
+                                    (event.key === "Enter" ||
+                                      event.key === " ") &&
+                                    selectedIdentity &&
+                                    selectedIdentity !== node.page.identity
+                                  ) {
+                                    event.preventDefault();
+                                    event.stopPropagation();
+                                    void controller.connectPageElement(
+                                      node.page.identity,
+                                      row.id,
+                                      selectedIdentity,
+                                    );
+                                  }
+                                }}
+                                cx={PAGE_FLOW_WIDTH - 2}
+                                cy={row.y}
+                                r="7"
+                                onpointerdown={(event) =>
+                                  beginConnection(
+                                    event,
+                                    node.page.identity,
+                                    row.id,
+                                    node.x + PAGE_FLOW_WIDTH - 2,
+                                    node.y + row.y,
+                                  )}
+                                onpointermove={moveConnection}
+                                onpointerup={endConnection}
+                                onpointercancel={endConnection}
                               />
                             {/if}
                             <text class="page-flow-label" x="44" y={row.y + 5}
@@ -1324,26 +1410,6 @@
                         onclick={() => void addQuickPageButton()}
                         >+ Add button</button
                       >
-                      >
-                      {#if componentResources.length}
-                        <label class="composition-insert">
-                          Insert component
-                          <select
-                            onchange={(event) => {
-                              const identity = event.currentTarget.value;
-                              event.currentTarget.value = "";
-                              if (identity) void addComponentInstance(identity);
-                            }}
-                          >
-                            <option value="">Choose a component</option>
-                            {#each componentResources as component (component.identity)}
-                              <option value={component.identity}
-                                >{component.name}</option
-                              >
-                            {/each}
-                          </select>
-                        </label>
-                      {/if}
                     </div>
                   </div>
                 {:else if atlasScope === "assets"}
@@ -1353,12 +1419,6 @@
                         <h1>Assets</h1>
                         <p>Project assets</p>
                       </div>
-                      <button
-                        type="button"
-                        class="quiet-button"
-                        onclick={() => controller.openQuickCreate("asset")}
-                        ><Icon name="plus" size={15} /> Add asset</button
-                      >
                     </div>
                     {#each ["Logos", "Icons", "Images", "Illustrations", "Fonts", "Other resources"] as group (group)}
                       {@const assets = currentCollectionResources.filter(
@@ -1412,78 +1472,10 @@
                       </p>{/if}
                   </div>
                 {:else if atlasScope === "components"}
-                  <div class="component-document" aria-label="Components">
-                    <div class="design-heading">
-                      <div>
-                        <h1>Components</h1>
-                        <p>Reusable definitions</p>
-                      </div>
-                      <button
-                        type="button"
-                        class="quiet-button"
-                        onclick={() => controller.openQuickCreate("component")}
-                        ><Icon name="plus" size={15} /> Add component</button
-                      >
-                    </div>
-                    {#each [...new Set(componentResources.map( (item) => String(item.value.category ?? "Other") ))].sort() as category (category)}
-                      <section class="design-section">
-                        <h2>{category}</h2>
-                        <div class="component-list">
-                          {#each componentResources.filter((item) => String(item.value.category ?? "Other") === category) as component (component.identity)}
-                            {@const children = Array.isArray(
-                              component.value.children,
-                            )
-                              ? component.value.children
-                              : []}
-                            {@const variants = Array.isArray(
-                              component.value.variants,
-                            )
-                              ? component.value.variants
-                              : []}
-                            {@const states = Array.isArray(
-                              component.value.states,
-                            )
-                              ? component.value.states
-                              : []}
-                            <button
-                              type="button"
-                              class="component-list-row"
-                              class:selected={selectedIdentity ===
-                                component.identity}
-                              onclick={() => {
-                                controller.selectedIdentity =
-                                  component.identity;
-                                controller.inspectorOpen = true;
-                              }}
-                              ondblclick={() =>
-                                navigateResource(component.identity)}
-                            >
-                              <span
-                                ><strong>{component.name}</strong><small
-                                  >{String(
-                                    component.value.purpose ??
-                                      component.value.description ??
-                                      "Reusable component",
-                                  )}</small
-                                ></span
-                              >
-                              <span>{children.length} elements</span><span
-                                >{variants.length} variants</span
-                              ><span>{states.length} states</span><span
-                                >{(
-                                  snapshot.reverseReferences[
-                                    component.identity
-                                  ] ?? []
-                                ).length} uses</span
-                              >
-                            </button>
-                          {/each}
-                        </div>
-                      </section>
-                    {:else}<p class="atlas-empty-scope">
-                        No components yet.
-                      </p>{/each}
-                  </div>
+                  <section class="atlas-empty-scope" aria-label="Components">
+                    <h1>Components</h1>
+                    <p>This space is ready for components.</p>
+                  </section>
                 {:else if atlasScope === "design"}
                   <div class="design-document" aria-label="Design system">
                     <div class="design-heading">
@@ -1560,6 +1552,40 @@
                                   }}
                                 >
                                   <strong>{token.name}</strong>
+                                  {#if group === "Typography"}
+                                    <span
+                                      class="type-sample"
+                                      style:font-family={Array.isArray(
+                                        resolved.value,
+                                      )
+                                        ? resolved.value.join(", ")
+                                        : String(
+                                            resolved.value ?? "sans-serif",
+                                          )}>Ag</span
+                                    >
+                                  {:else if group === "Border radii"}
+                                    <span
+                                      class="radius-sample"
+                                      style:border-radius={typeof resolved.value ===
+                                        "string" &&
+                                      /^\d+(\.\d+)?(px|rem|em|%)$/.test(
+                                        resolved.value,
+                                      )
+                                        ? resolved.value
+                                        : "0"}
+                                    ></span>
+                                  {:else if group === "Spacing" || group === "Sizing"}
+                                    <span
+                                      class="dimension-sample"
+                                      style:width={typeof resolved.value ===
+                                        "string" &&
+                                      /^\d+(\.\d+)?(px|rem|em)$/.test(
+                                        resolved.value,
+                                      )
+                                        ? resolved.value
+                                        : "0"}
+                                    ></span>
+                                  {/if}
                                   <span
                                     >{resolved.alias
                                       ? "→ " + resolved.alias
@@ -1644,44 +1670,173 @@
             only this view.
           </p>
         </section>
-        <div class="atlas-edit-tools" role="toolbar" aria-label="Canvas tools">
-          <button
-            type="button"
-            title="Add resource"
-            aria-label="Add resource"
-            onclick={() => controller.openQuickCreate()}
-            ><Icon name="plus" size={18} /></button
+        {#if minimapOpen && minimapBounds && pageFlow}
+          <div class="minimap-panel" aria-label="Page map overview">
+            <div class="minimap-heading">
+              <strong>Overview</strong><button
+                type="button"
+                aria-label="Hide minimap"
+                onclick={() => (minimapOpen = false)}>×</button
+              >
+            </div>
+            <svg
+              viewBox="0 0 180 112"
+              role="button"
+              tabindex="0"
+              aria-label="Click to navigate the page map"
+              onclick={jumpMinimap}
+              onkeydown={centerMinimapWithKeyboard}
+            >
+              {#each minimapBounds.nodes as node (node.page.identity)}
+                <rect
+                  class="minimap-page"
+                  class:selected={selectedIdentity === node.page.identity}
+                  x={8 +
+                    ((node.x - minimapBounds.left) / minimapBounds.width) * 164}
+                  y={8 +
+                    ((node.y - minimapBounds.top) / minimapBounds.height) * 96}
+                  width={Math.max(
+                    3,
+                    (PAGE_FLOW_WIDTH / minimapBounds.width) * 164,
+                  )}
+                  height={Math.max(
+                    2,
+                    (node.height / minimapBounds.height) * 96,
+                  )}
+                  rx="2"
+                />
+              {/each}
+              <rect
+                class="minimap-viewport"
+                x={8 +
+                  ((-graphPanX / graphZoom - minimapBounds.left) /
+                    minimapBounds.width) *
+                    164}
+                y={8 +
+                  ((-graphPanY / graphZoom - minimapBounds.top) /
+                    minimapBounds.height) *
+                    96}
+                width={Math.max(
+                  4,
+                  (graphViewportSize.width / graphZoom / minimapBounds.width) *
+                    164,
+                )}
+                height={Math.max(
+                  4,
+                  (graphViewportSize.height /
+                    graphZoom /
+                    minimapBounds.height) *
+                    96,
+                )}
+              />
+            </svg>
+          </div>
+        {/if}
+        {#if selectedPageNode && selected?.kind === "page" && !groupSelection.length}
+          <div
+            class="contextual-selection-toolbar"
+            style:left={`${Math.max(12, graphPanX + (selectedPageNode.x + 12) * graphZoom)}px`}
+            style:top={`${Math.max(58, 52 + graphPanY + (selectedPageNode.y + selectedPageNode.height) * graphZoom + 8)}px`}
+            aria-label="Selected page actions"
           >
-          <button
-            type="button"
-            title="Undo"
-            aria-label="Undo"
-            disabled={!snapshot.canUndo}
-            onclick={() => void runResourceHistory("undo")}
-            ><Icon name="undo" size={18} /></button
+            <strong>{selected.name}</strong><span
+              >{String(selected.value.route ?? "Route not set")}</span
+            >
+            <button
+              type="button"
+              onclick={() => navigateResource(selected.identity)}
+              >Open page</button
+            >
+            <button type="button" onclick={addSelectedPageElement}
+              >+ Add element</button
+            >
+          </div>
+        {/if}
+        {#if groupSelection.length > 1}
+          <div
+            class="multiselection-toolbar"
+            aria-label="Selected pages actions"
           >
-          <button
-            type="button"
-            title="Redo"
-            aria-label="Redo"
-            disabled={!snapshot.canRedo}
-            onclick={() => void runResourceHistory("redo")}
-            ><Icon name="redo" size={18} /></button
+            <strong>{groupSelection.length} pages</strong>
+            <button type="button" onclick={() => alignPageSelection("left")}
+              >Align left</button
+            >
+            <button type="button" onclick={() => alignPageSelection("top")}
+              >Align top</button
+            >
+            <button
+              type="button"
+              disabled={groupSelection.length < 3}
+              onclick={distributePageSelection}>Distribute</button
+            >
+            <button type="button" onclick={groupSelectedPages}>Group</button>
+            <label class="bulk-page-access"
+              >Access<select
+                bind:value={bulkPageAccess}
+                aria-label="Bulk page access"
+              >
+                <option value="public">Public</option><option value="private"
+                  >Private</option
+                >
+              </select></label
+            >
+            <button
+              type="button"
+              onclick={() => void updateSelectedPagesAccess(bulkPageAccess)}
+              >Apply</button
+            >
+          </div>
+        {/if}
+        {#if atlasScope !== "components"}
+          <div
+            class="atlas-edit-tools"
+            role="toolbar"
+            aria-label="Canvas tools"
           >
-          <button
-            type="button"
-            title={graphFocus
-              ? "Show all resources"
-              : "Focus selected resource"}
-            aria-label={graphFocus
-              ? "Show all resources"
-              : "Focus selected resource"}
-            disabled={!selectedIdentity}
-            aria-pressed={graphFocus}
-            onclick={() => controller.toggleGraphFocus()}
-            ><Icon name="fit" size={18} /></button
-          >
-        </div>
+            {#each [{ id: "select", label: "Select", shortcut: "V", icon: "select" }, { id: "pan", label: "Pan", shortcut: "H / Space", icon: "pan" }, { id: "connect", label: "Connect", shortcut: "C", icon: "connect" }, { id: "insert", label: "Insert", shortcut: "A", icon: "plus" }, { id: "group", label: "Group", shortcut: "G", icon: "group" }, { id: "note", label: "Note", shortcut: "N", icon: "text" }] as const as tool (tool.id)}
+              <button
+                type="button"
+                aria-label={`${tool.label}, ${tool.shortcut}`}
+                aria-describedby={`canvas-tool-${tool.id}-tooltip`}
+                aria-pressed={canvasTool === tool.id}
+                onclick={() => controller.setCanvasTool(tool.id)}
+              >
+                <Icon name={tool.icon} size={17} />
+                <span
+                  class="canvas-tool-tooltip"
+                  role="tooltip"
+                  id={`canvas-tool-${tool.id}-tooltip`}
+                >
+                  {tool.label}<kbd>{tool.shortcut}</kbd>
+                </span>
+              </button>
+            {/each}
+            <button
+              type="button"
+              aria-label="Undo"
+              aria-describedby="canvas-tool-undo-tooltip"
+              disabled={!snapshot.canUndo}
+              onclick={() => void runResourceHistory("undo")}
+              ><Icon name="undo" size={18} /><span
+                class="canvas-tool-tooltip"
+                role="tooltip"
+                id="canvas-tool-undo-tooltip">Undo<kbd>Ctrl+Z</kbd></span
+              ></button
+            >
+            <button
+              type="button"
+              aria-label="Redo"
+              aria-describedby="canvas-tool-redo-tooltip"
+              disabled={!snapshot.canRedo}
+              onclick={() => void runResourceHistory("redo")}
+              ><Icon name="redo" size={18} /><span
+                class="canvas-tool-tooltip"
+                role="tooltip"
+                id="canvas-tool-redo-tooltip">Redo<kbd>Ctrl+Shift+Z</kbd></span
+              ></button
+            >
+          </div>
+        {/if}
         {#if !["design", "assets", "components", "composition"].includes(atlasScope)}
           <div
             class="atlas-canvas-tools"
@@ -1697,10 +1852,39 @@
             >
             <button
               type="button"
-              title="Reset viewport"
-              aria-label="Reset viewport"
+              title="Fit all pages"
+              aria-label="Fit all pages"
               onclick={controller.resetGraphViewport}
+              ><Icon name="fit" size={15} /></button
+            >
+            <button
+              type="button"
+              title="Fit selection"
+              aria-label="Fit selection"
+              disabled={!selectedIdentity && groupSelection.length === 0}
+              onclick={controller.fitGraphSelection}
+              ><Icon name="select" size={15} /></button
+            >
+            <button
+              type="button"
+              title="Reset zoom"
+              aria-label="Reset zoom"
+              onclick={controller.resetGraphZoom}
               >{Math.round(graphZoom * 100)}%</button
+            >
+            <button
+              type="button"
+              title="Center on entry page"
+              aria-label="Center on entry page"
+              onclick={controller.centerGraphOnEntry}>Entry</button
+            >
+            <button
+              type="button"
+              title="Toggle minimap"
+              aria-label="Toggle minimap"
+              aria-pressed={minimapOpen}
+              onclick={() => (minimapOpen = !minimapOpen)}
+              ><Icon name="grid" size={15} /></button
             >
             <button
               type="button"
@@ -2336,24 +2520,6 @@
                     >Add navigation button</button
                   >
                 </form>
-                {#if componentResources.length > 0}
-                  <div class="add-component-form">
-                    <select
-                      bind:value={controller.newComponentTarget}
-                      aria-label="Component to insert"
-                    >
-                      {#each componentResources as component (component.identity)}<option
-                          value={component.identity}>{component.name}</option
-                        >{/each}
-                    </select>
-                    <button
-                      type="button"
-                      class="quiet-button"
-                      onclick={() => void addComponentInstance()}
-                      >Insert component instance</button
-                    >
-                  </div>
-                {/if}
                 <details class="page-advanced">
                   <summary>Nested structure and actions</summary>
                   <p class="muted">
@@ -3459,18 +3625,6 @@
           >
         </div>
         <label>
-          Type
-          <select bind:value={controller.newResourceKind}>
-            <option value="page">Page</option>
-            <option value="component">Component</option>
-            <option value="layout">Layout</option>
-            <option value="token">Design token</option>
-            <option value="asset">Asset reference</option>
-            <option value="model">Data model</option>
-            <option value="documentation">Documentation</option>
-          </select>
-        </label>
-        <label>
           Name
           <input
             bind:value={controller.newResourceName}
@@ -3478,26 +3632,6 @@
             placeholder="Give this resource a name"
           />
         </label>
-        {#if controller.newResourceKind === "component"}
-          <label
-            >Category<select bind:value={controller.newComponentCategory}>
-              <option value="navigation">Navigation</option><option
-                value="action">Action</option
-              ><option value="input">Input</option><option value="content"
-                >Content</option
-              ><option value="layout">Layout</option><option value="overlay"
-                >Overlay</option
-              ><option value="custom">Custom</option>
-            </select></label
-          >
-          <label
-            >Purpose <input
-              bind:value={controller.newComponentPurpose}
-              placeholder="Optional"
-              maxlength="500"
-            /></label
-          >
-        {/if}
         <p class="quick-create-path">
           ID · {newResourceId || "created from name"}
         </p>
@@ -5259,6 +5393,27 @@
     color: #f0f0f0;
     font-weight: 600;
   }
+  .atlas-page-route {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 29px;
+    padding: 0 9px;
+    border: 1px solid #292929;
+    border-radius: 6px;
+    background: #141414;
+    color: #ededed;
+    cursor: pointer;
+    font-size: 12px;
+  }
+  .atlas-page-route:hover {
+    border-color: #574044;
+    background: #211719;
+  }
+  .atlas-page-route code {
+    color: #929292;
+    font: 11px var(--font-mono);
+  }
   .crumb-separator {
     color: #555;
     font-size: 12px;
@@ -5607,12 +5762,82 @@
   .design-row strong {
     color: var(--color-text-primary);
   }
+  .type-sample {
+    color: var(--color-text-primary);
+    font-size: 22px;
+  }
+  .radius-sample {
+    display: block;
+    width: 42px;
+    height: 28px;
+    background: #b95a69;
+  }
+  .dimension-sample {
+    display: block;
+    min-width: 2px;
+    max-width: 120px;
+    height: 12px;
+    background: #b95a69;
+    border-radius: 2px;
+  }
   .design-row span {
     overflow-wrap: anywhere;
   }
   .design-row:hover,
   .design-row.selected {
     background: #211719;
+  }
+  .overview .atlas-navigation,
+  .overview .atlas-tab-rail,
+  .overview .resource-detail {
+    display: none;
+  }
+  .overview {
+    --board-header: 0px;
+    --board-sidebar: 0px;
+    --board-inspector: 0px;
+  }
+  .empty-page-sidebar {
+    position: absolute;
+    z-index: 20;
+    top: 0;
+    bottom: 0;
+    width: 160px;
+    background: var(--color-bg-surface);
+    border-color: var(--color-border-subtle-raw);
+    pointer-events: none;
+  }
+  .empty-page-sidebar-left {
+    left: 0;
+    border-right: 1px solid;
+  }
+  .empty-page-sidebar-right {
+    right: 0;
+    border-left: 1px solid;
+  }
+  @media (min-width: 800px) {
+    .overview {
+      --board-sidebar: 190px;
+      --board-inspector: 250px;
+    }
+    .empty-page-sidebar-left {
+      width: var(--board-sidebar);
+    }
+    .empty-page-sidebar-right {
+      width: var(--board-inspector);
+    }
+  }
+  @media (max-width: 799px) {
+    .empty-page-sidebar {
+      display: none;
+    }
+  }
+  .connection-handle {
+    cursor: crosshair;
+  }
+  .connection-preview {
+    pointer-events: none;
+    stroke-dasharray: 5 4;
   }
   .atlas-content-layer.document-layer {
     inset: 112px 0 0;
@@ -6396,19 +6621,181 @@
     transform: none;
   }
   .overview .atlas-edit-tools {
-    left: calc((100% - var(--board-inspector)) / 2);
+    left: calc((100% + var(--board-sidebar) - var(--board-inspector)) / 2);
     transform: translateX(-50%);
   }
   .atlas-edit-tools button {
+    position: relative;
     display: grid;
     width: 34px;
     height: 32px;
     place-items: center;
+    padding: 0;
     border: 1px solid transparent;
     border-radius: 6px;
     background: transparent;
     color: var(--color-text-secondary);
     cursor: pointer;
+  }
+  .atlas-edit-tools .canvas-tool-tooltip {
+    position: absolute;
+    z-index: 40;
+    left: 50%;
+    bottom: calc(100% + 9px);
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    width: max-content;
+    padding: 6px 9px;
+    border: 1px solid #383838;
+    border-radius: 6px;
+    background: #171717;
+    color: #f2f2f2;
+    box-shadow: 0 6px 18px rgb(0 0 0 / 35%);
+    font-size: 11px;
+    opacity: 0;
+    pointer-events: none;
+    transform: translate(-50%, 3px);
+    transition:
+      opacity 100ms ease-out,
+      transform 100ms ease-out;
+  }
+  .atlas-edit-tools button:hover .canvas-tool-tooltip,
+  .atlas-edit-tools button:focus-visible .canvas-tool-tooltip {
+    opacity: 1;
+    transform: translate(-50%, 0);
+  }
+  .atlas-edit-tools .canvas-tool-tooltip kbd {
+    color: #a2a2a2;
+    font: 10px var(--font-mono);
+    white-space: nowrap;
+  }
+  .atlas-edit-tools button:nth-last-child(-n + 2) {
+    width: 32px;
+    padding: 0;
+  }
+  .atlas-canvas-tools button {
+    min-width: 32px;
+    padding: 0 7px;
+    border: 1px solid transparent;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--color-text-secondary);
+    cursor: pointer;
+  }
+  .atlas-canvas-tools button:hover:not(:disabled),
+  .atlas-canvas-tools button[aria-pressed="true"] {
+    background: var(--board-selection);
+    color: var(--color-text-primary);
+  }
+  .contextual-selection-toolbar,
+  .multiselection-toolbar,
+  .minimap-panel {
+    position: absolute;
+    z-index: 28;
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    padding: 7px;
+    border: 1px solid var(--board-edge);
+    border-radius: 9px;
+    background: rgb(15 15 15 / 96%);
+    box-shadow: 0 8px 24px rgb(0 0 0 / 35%);
+  }
+  .contextual-selection-toolbar strong,
+  .multiselection-toolbar strong {
+    padding: 0 6px;
+    font-size: 11px;
+  }
+  .contextual-selection-toolbar > span {
+    color: var(--color-text-secondary);
+    font: 10px var(--font-mono);
+  }
+  .contextual-selection-toolbar button,
+  .multiselection-toolbar button {
+    min-height: 28px;
+    padding: 0 8px;
+    border: 1px solid #343434;
+    border-radius: 6px;
+    background: #191919;
+    color: var(--color-text-primary);
+    cursor: pointer;
+    white-space: nowrap;
+    font-size: 11px;
+  }
+  .contextual-selection-toolbar button:hover,
+  .multiselection-toolbar button:hover:not(:disabled) {
+    border-color: #69454b;
+    background: #25191b;
+  }
+  .bulk-page-access {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    color: var(--color-text-secondary);
+    font-size: 10px;
+  }
+  .bulk-page-access select {
+    min-height: 28px;
+    border: 1px solid #343434;
+    border-radius: 6px;
+    background: #191919;
+    color: var(--color-text-primary);
+    font: inherit;
+  }
+  .multiselection-toolbar {
+    top: calc(var(--board-header) + 12px);
+    left: 50%;
+    transform: translateX(-50%);
+  }
+  .minimap-panel {
+    right: 18px;
+    bottom: 64px;
+    width: 196px;
+    display: block;
+    padding: 8px;
+  }
+  .minimap-heading {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    color: var(--color-text-secondary);
+    font-size: 10px;
+  }
+  .minimap-heading button {
+    border: 0;
+    background: transparent;
+    color: inherit;
+    cursor: pointer;
+  }
+  .minimap-panel svg {
+    display: block;
+    width: 100%;
+    height: 112px;
+    margin-top: 5px;
+    border-radius: 5px;
+    background: #080808;
+    cursor: crosshair;
+  }
+  .minimap-page {
+    fill: #444;
+    stroke: #686868;
+    stroke-width: 0.8;
+  }
+  .minimap-page.selected {
+    fill: #773843;
+    stroke: #e04455;
+  }
+  .minimap-viewport {
+    fill: rgb(224 68 85 / 8%);
+    stroke: #e04455;
+    stroke-width: 1.4;
+  }
+  .graph-viewport.pan-active {
+    cursor: grabbing;
+  }
+  .graph-viewport.connect-active {
+    cursor: crosshair;
   }
   .atlas-edit-tools button:hover:not(:disabled),
   .atlas-edit-tools button[aria-pressed="true"] {
@@ -6429,11 +6816,6 @@
   }
   .page-flow-wire {
     stroke: #d2c9ca;
-  }
-  @media (min-width: 1320px) {
-    .overview:has(.resource-detail) {
-      --board-inspector: 340px;
-    }
   }
   @media (max-width: 800px) {
     .command-trigger .command-label {

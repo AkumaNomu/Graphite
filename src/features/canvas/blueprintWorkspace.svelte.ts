@@ -57,6 +57,7 @@ import {
 } from "../../lib/errors/appError.ts";
 import {
   applyBlueprintResourcePatch,
+  applyBlueprintResourcePatches,
   closeBlueprintVault,
   createBlueprintResource,
   inspectBlueprintConflict,
@@ -234,6 +235,9 @@ export function createBlueprintWorkspaceController() {
   } | null>(null);
   let assetLoading = $state(false);
   let graphFocus = $state(false);
+  let canvasTool = $state<
+    "select" | "pan" | "connect" | "insert" | "group" | "note"
+  >("select");
   let graphLens = $state<BlueprintGraphLens>("overview");
   let graphViewportSize = $state({ width: 1200, height: 720 });
   let graphViewportElement: HTMLDivElement | undefined = $state();
@@ -283,6 +287,7 @@ export function createBlueprintWorkspaceController() {
   const resources = $derived.by(() => {
     const q = query.trim().toLowerCase();
     return [...(snapshot?.resources ?? [])]
+      .filter((resource) => resource.kind === "page")
       .filter(
         (resource) =>
           !q ||
@@ -311,7 +316,25 @@ export function createBlueprintWorkspaceController() {
     resources.slice(resourceListStart, resourceListEnd),
   );
   const commandResults = $derived(
-    buildBlueprintPaletteResults(snapshot?.resources ?? [], commandQuery),
+    buildBlueprintPaletteResults(
+      (snapshot?.resources ?? []).filter(
+        (resource) => resource.kind === "page",
+      ),
+      commandQuery,
+    ).filter(
+      (result) =>
+        result.id.startsWith("resource:page:") ||
+        [
+          "create:page",
+          "focus",
+          "lens:overview",
+          "lens:pages",
+          "lens:navigation",
+          "lens:composition",
+          "undo",
+          "redo",
+        ].includes(result.id),
+    ),
   );
   const inspectorReferenceGroups = $derived.by(() => {
     if (!snapshot || !selected) return [];
@@ -320,26 +343,12 @@ export function createBlueprintWorkspaceController() {
     );
     const groups = new Map<string, { identity: string; name: string }[]>([
       ["Connected pages", []],
-      ["Used components", []],
-      ["Used assets", []],
-      ["Design system", []],
-      ["Other references", []],
-    ]);
-    const labels = new Map([
-      ["page", "Connected pages"],
-      ["component", "Used components"],
-      ["instance", "Used components"],
-      ["asset", "Used assets"],
-      ["token", "Design system"],
-      ["tokenCollection", "Design system"],
-      ["theme", "Design system"],
     ]);
     for (const identity of selected.references) {
-      const label =
-        labels.get(identity.split(":", 1)[0] ?? "") ?? "Other references";
-      groups
-        .get(label)
-        ?.push({ identity, name: names.get(identity) ?? identity });
+      if (identity.startsWith("page:"))
+        groups
+          .get("Connected pages")
+          ?.push({ identity, name: names.get(identity) ?? identity });
     }
     return [...groups].filter(([, links]) => links.length > 0);
   });
@@ -378,7 +387,7 @@ export function createBlueprintWorkspaceController() {
         snapshot?.resources.find((resource) => resource.identity === identity),
       )
       .filter((resource): resource is NonNullable<typeof resource> =>
-        Boolean(resource),
+        Boolean(resource && resource.kind === "page"),
       ),
   );
   const breadcrumbs = $derived(
@@ -854,6 +863,30 @@ export function createBlueprintWorkspaceController() {
         event.preventDefault();
         const first = commandResults[0];
         if (first) runCommand(first.id);
+      } else if (!event.ctrlKey && !event.metaKey && !event.altKey) {
+        const target = event.target as HTMLElement | null;
+        if (
+          target?.isContentEditable ||
+          ["INPUT", "TEXTAREA", "SELECT", "BUTTON"].includes(
+            target?.tagName ?? "",
+          ) ||
+          target?.closest("[role='button']")
+        )
+          return;
+        const toolKeys: Readonly<Record<string, typeof canvasTool>> = {
+          v: "select",
+          h: "pan",
+          " ": "pan",
+          c: "connect",
+          a: "insert",
+          g: "group",
+          n: "note",
+        };
+        const tool = toolKeys[event.key.toLowerCase()];
+        if (tool && snapshot && atlasScope !== "components") {
+          event.preventDefault();
+          setCanvasTool(tool);
+        }
       }
     };
     window.addEventListener("keydown", handleShortcut);
@@ -896,19 +929,7 @@ export function createBlueprintWorkspaceController() {
 
   function openQuickCreate(requestedKind?: string): void {
     if (!snapshot) return;
-    const defaults: Readonly<Record<AtlasScope, string>> = {
-      overview: "page",
-      pages: "page",
-      composition: "page",
-      components: "component",
-      layouts: "layout",
-      design: "token",
-      assets: "asset",
-      data: "model",
-      behavior: "state",
-      documentation: "documentation",
-    };
-    newResourceKind = requestedKind ?? defaults[atlasScope];
+    newResourceKind = requestedKind === "page" ? requestedKind : "page";
     newResourceName = "";
     quickCreateOpen = true;
   }
@@ -985,6 +1006,13 @@ export function createBlueprintWorkspaceController() {
   }
 
   function navigateAtlasScope(scope: AtlasScope): void {
+    if (
+      scope !== "overview" &&
+      scope !== "pages" &&
+      scope !== "composition" &&
+      scope !== "components"
+    )
+      return;
     if (scope === "overview") {
       if (atlasScope === "overview" && !selectedIdentity) return;
       rememberAtlasLocation();
@@ -1016,6 +1044,11 @@ export function createBlueprintWorkspaceController() {
       (item) => item.identity === identity,
     );
     if (!resource) return;
+    if (resource.kind === "component") {
+      navigateAtlasScope("components");
+      return;
+    }
+    if (resource.kind !== "page") return;
     const scope =
       resource.kind === "page"
         ? "composition"
@@ -1293,36 +1326,14 @@ export function createBlueprintWorkspaceController() {
 
   async function createResource(): Promise<void> {
     if (!snapshot || !newResourceName.trim() || !newResourceId) return;
-    if (
-      newResourceKind === "relationship" &&
-      (!selected || !newRelationshipTarget)
-    ) {
-      return;
-    }
     error = null;
     try {
       const resource: Record<string, unknown> = {
-        kind: newResourceKind,
+        kind: "page",
         id: newResourceId,
         name: newResourceName.trim(),
+        children: [],
       };
-      if (newResourceKind === "page") resource.children = [];
-      if (newResourceKind === "component") {
-        resource.props = {};
-        resource.children = [];
-        resource.category = newComponentCategory;
-        if (newComponentPurpose.trim())
-          resource.purpose = newComponentPurpose.trim();
-      }
-      if (newResourceKind === "token") resource.value = "#b42335";
-      if (newResourceKind === "relationship" && selected) {
-        const target = snapshot.resources.find(
-          (item) => item.identity === newRelationshipTarget,
-        );
-        if (!target) return;
-        resource.from = { kind: selected.kind, id: selected.id };
-        resource.to = { kind: target.kind, id: target.id };
-      }
       const result = await createBlueprintResource(snapshot.handle, resource);
       snapshot = result.snapshot;
       rememberCurrentViewport();
@@ -1637,11 +1648,15 @@ export function createBlueprintWorkspaceController() {
   }
 
   function beginGraphPan(event: PointerEvent): void {
+    const clickedNode = Boolean(
+      (event.target as HTMLElement).closest(".graph-node"),
+    );
     if (
       ["design", "assets", "components", "composition"].includes(atlasScope) ||
       event.button !== 0 ||
+      (clickedNode && canvasTool !== "pan") ||
       (event.target as HTMLElement).closest(
-        ".graph-node, .atlas-collection-card, .schematic-element, button, input, select, a",
+        ".atlas-collection-card, .schematic-element, button, input, select, a",
       )
     ) {
       return;
@@ -1654,6 +1669,60 @@ export function createBlueprintWorkspaceController() {
       panY: graphPanY,
     };
     (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
+  }
+
+  async function connectPageElement(
+    sourceIdentity: string,
+    elementId: string,
+    targetIdentity: string,
+  ): Promise<void> {
+    if (!snapshot || sourceIdentity === targetIdentity) return;
+    const source = snapshot.resources.find(
+      (item) => item.identity === sourceIdentity && item.kind === "page",
+    );
+    const target = snapshot.resources.find(
+      (item) => item.identity === targetIdentity && item.kind === "page",
+    );
+    if (!source || !target || !Array.isArray(source.value.children)) return;
+    const children = source.value.children as Record<string, unknown>[];
+    const element = compositionElementById(children, elementId);
+    if (!element || element.action !== undefined) return;
+    const interactions = Array.isArray(source.value.interactions)
+      ? (source.value.interactions as Record<string, unknown>[])
+      : [];
+    if (interactions.some((item) => item.source === elementId)) {
+      error = classifyError(
+        new ApplicationError(
+          "INTERACTION_EXISTS",
+          "This element already has an interaction. Edit it in the page inspector.",
+        ),
+        { source: "vault:connect" },
+      );
+      return;
+    }
+    const nextChildren = updateBlueprintCompositionElement(
+      children,
+      elementId,
+      (item) => ({
+        ...item,
+        action: { type: "navigate", target: { kind: "page", id: target.id } },
+      }),
+    );
+    try {
+      const result = await applyBlueprintResourcePatch(
+        snapshot.handle,
+        source.identity,
+        source.fingerprint,
+        { children: nextChildren },
+        source.value,
+      );
+      snapshot = result.snapshot;
+      if (result.conflict)
+        refreshNotice =
+          "The page changed externally. Review the conflict before connecting.";
+    } catch (cause) {
+      error = classifyError(cause, { source: "vault:connect" });
+    }
   }
 
   function moveGraphPan(event: PointerEvent): void {
@@ -1685,7 +1754,7 @@ export function createBlueprintWorkspaceController() {
   }
 
   function zoomGraphOut(): void {
-    graphZoom = Math.max(0.25, graphZoom - 0.1);
+    graphZoom = Math.max(0.1, graphZoom - 0.1);
     scheduleSessionSave();
   }
 
@@ -1695,35 +1764,35 @@ export function createBlueprintWorkspaceController() {
   }
 
   function resetGraphViewport(): void {
-    if (pageFlow?.nodes.length) {
+    fitPageNodes(pageFlow?.nodes ?? []);
+  }
+
+  function fitPageNodes(
+    nodes: readonly { x: number; y: number; height: number }[],
+  ): void {
+    if (nodes.length) {
       let left = Infinity;
       let top = Infinity;
       let right = -Infinity;
       let bottom = -Infinity;
-      for (const node of pageFlow.nodes) {
+      for (const node of nodes) {
         left = Math.min(left, node.x);
         top = Math.min(top, node.y);
         right = Math.max(right, node.x + PAGE_FLOW_WIDTH);
         bottom = Math.max(bottom, node.y + node.height);
       }
-      const width = Math.max(1, graphViewportSize.width - 96);
-      const height = Math.max(1, graphViewportSize.height - 170);
-      const fit = Math.min(1, width / (right - left), height / (bottom - top));
-      if (fit < 0.25) {
-        const entry = pageFlow.nodes.find(
-          (node) => node.page.identity === pageFlow.entry,
-        );
-        graphZoom = 0.7;
-        graphPanX = 48 - (entry?.x ?? left) * graphZoom;
-        graphPanY = 110 - (entry?.y ?? top) * graphZoom;
-        scheduleSessionSave();
-        return;
-      }
+      const width = Math.max(1, graphViewportSize.width - 120);
+      const height = Math.max(1, graphViewportSize.height - 190);
+      const fit = Math.min(
+        1.5,
+        width / (right - left),
+        height / (bottom - top),
+      );
       graphZoom = fit;
       graphPanX =
-        48 + (width - (right - left) * graphZoom) / 2 - left * graphZoom;
+        60 + (width - (right - left) * graphZoom) / 2 - left * graphZoom;
       graphPanY =
-        88 + (height - (bottom - top) * graphZoom) / 2 - top * graphZoom;
+        110 + (height - (bottom - top) * graphZoom) / 2 - top * graphZoom;
       scheduleSessionSave();
       return;
     }
@@ -1731,6 +1800,105 @@ export function createBlueprintWorkspaceController() {
     graphPanX = 0;
     graphPanY = 0;
     scheduleSessionSave();
+  }
+
+  function fitGraphSelection(): void {
+    const identities = new Set(
+      groupSelection.length ? groupSelection : [selectedIdentity],
+    );
+    fitPageNodes(
+      pageFlow?.nodes.filter((node) => identities.has(node.page.identity)) ??
+        [],
+    );
+  }
+
+  function resetGraphZoom(): void {
+    graphZoom = 1;
+    scheduleSessionSave();
+  }
+
+  function centerGraphOn(x: number, y: number): void {
+    graphPanX = graphViewportSize.width / 2 - x * graphZoom;
+    graphPanY = graphViewportSize.height / 2 - y * graphZoom;
+    scheduleSessionSave();
+  }
+
+  function centerGraphOnEntry(): void {
+    const entry = pageFlow?.nodes.find(
+      (node) => node.page.identity === pageFlow.entry,
+    );
+    if (entry)
+      centerGraphOn(entry.x + PAGE_FLOW_WIDTH / 2, entry.y + entry.height / 2);
+  }
+
+  function setCanvasTool(tool: typeof canvasTool): void {
+    canvasTool = tool;
+    groupSelectMode = tool === "group";
+    if (tool === "insert") openQuickCreate("page");
+    if (tool === "note") void addCanvasNote();
+  }
+
+  async function addCanvasNote(): Promise<void> {
+    let target = selected?.kind === "page" ? selected.identity : "";
+    if (!target && pageFlow?.entry) target = pageFlow.entry;
+    if (!target) target = pageFlow?.nodes[0]?.page.identity ?? "";
+    if (!target) return;
+    navigateResource(target);
+    newPrimitiveKind = "text";
+    newPrimitiveText = "Note";
+    await tick();
+    await addPagePrimitive();
+    canvasTool = "select";
+  }
+
+  function alignPageSelection(axis: "left" | "top"): void {
+    const selectedNodes =
+      pageFlow?.nodes.filter((node) =>
+        groupSelection.includes(node.page.identity),
+      ) ?? [];
+    if (selectedNodes.length < 2) return;
+    const target =
+      axis === "left"
+        ? Math.min(...selectedNodes.map((node) => node.x))
+        : Math.min(...selectedNodes.map((node) => node.y));
+    layoutPositions = {
+      ...layoutPositions,
+      ...Object.fromEntries(
+        selectedNodes.map((node) => [
+          node.page.identity,
+          {
+            x: axis === "left" ? target : node.x,
+            y: axis === "top" ? target : node.y,
+          },
+        ]),
+      ),
+    };
+    scheduleLayoutSave();
+  }
+
+  function distributePageSelection(): void {
+    const selectedNodes = [
+      ...(pageFlow?.nodes.filter((node) =>
+        groupSelection.includes(node.page.identity),
+      ) ?? []),
+    ].sort((a, b) => a.x - b.x);
+    if (selectedNodes.length < 3) return;
+    const left = selectedNodes[0]!.x;
+    const right = selectedNodes.at(-1)!.x;
+    const step = (right - left) / (selectedNodes.length - 1);
+    layoutPositions = {
+      ...layoutPositions,
+      ...Object.fromEntries(
+        selectedNodes.map((node, index) => [
+          node.page.identity,
+          {
+            x: left + step * index,
+            y: node.y,
+          },
+        ]),
+      ),
+    };
+    scheduleLayoutSave();
   }
 
   function toggleGraphFocus(): void {
@@ -1909,12 +2077,41 @@ export function createBlueprintWorkspaceController() {
     });
   }
 
+  async function updateSelectedPagesAccess(access: string): Promise<void> {
+    if (!snapshot || groupSelection.length < 2) return;
+    const patches = groupSelection.flatMap((identity) => {
+      const page = snapshot?.resources.find(
+        (resource) =>
+          resource.identity === identity && resource.kind === "page",
+      );
+      return page
+        ? [
+            {
+              identity: page.identity,
+              expectedFingerprint: page.fingerprint,
+              patch: { access },
+            },
+          ]
+        : [];
+    });
+    if (patches.length < 2) return;
+    error = null;
+    try {
+      const result = await applyBlueprintResourcePatches(
+        snapshot.handle,
+        patches,
+      );
+      snapshot = result.snapshot;
+      if (result.conflict)
+        refreshNotice =
+          "A selected page changed externally. Review the staged edit.";
+    } catch (cause) {
+      error = classifyError(cause, { source: "vault:bulk-page-access" });
+    }
+  }
+
   async function addPagePrimitive(): Promise<void> {
-    if (
-      !selected ||
-      (selected.kind !== "page" && selected.kind !== "component")
-    )
-      return;
+    if (!selected || selected.kind !== "page") return;
     await savePageChildren(
       addBlueprintCompositionElement(pageChildren, null, createPagePrimitive()),
     );
@@ -3344,6 +3541,12 @@ export function createBlueprintWorkspaceController() {
     get pageFlow() {
       return visiblePageFlow;
     },
+    get allPageFlow() {
+      return pageFlow;
+    },
+    get canvasTool() {
+      return canvasTool;
+    },
     get graphViewportSize() {
       return graphViewportSize;
     },
@@ -3566,12 +3769,20 @@ export function createBlueprintWorkspaceController() {
     previewAsset,
     replaceAsset,
     beginGraphPan,
+    connectPageElement,
     panGraphWithWheel,
     moveGraphPan,
     endGraphPan,
     zoomGraphOut,
     zoomGraphIn,
     resetGraphViewport,
+    fitGraphSelection,
+    resetGraphZoom,
+    centerGraphOnEntry,
+    centerGraphOn,
+    setCanvasTool,
+    alignPageSelection,
+    distributePageSelection,
     toggleGraphFocus,
     toggleGroupSelectionMode,
     activateGraphNode,
@@ -3588,6 +3799,7 @@ export function createBlueprintWorkspaceController() {
     deletePageInteraction,
     savePageStates,
     savePageDetails,
+    updateSelectedPagesAccess,
     addPagePrimitive,
     createPagePrimitive,
     saveTokenValue,

@@ -110,3 +110,44 @@ test("positions remain authoritative when a page is moved", () => {
     ),
   );
 });
+
+test("projects navigation in ordered sequences and conditional branches", () => {
+  const flow = projectPageFlow(
+    [
+      page(
+        "start",
+        "Start",
+        [{ id: "action", type: "button" }],
+        [
+          {
+            source: "action",
+            action: {
+              type: "sequence",
+              actions: [
+                navigate("one"),
+                {
+                  type: "branch",
+                  then: [navigate("two")],
+                  else: { type: "request", onError: [navigate("three")] },
+                },
+              ],
+            },
+          },
+        ],
+      ),
+      page("one", "One"),
+      page("two", "Two"),
+      page("three", "Three"),
+    ],
+    "page:start",
+    {},
+  );
+  assert.deepEqual(
+    flow.edges.map(({ target, conditional }) => [target, conditional]),
+    [
+      ["page:one", false],
+      ["page:two", true],
+      ["page:three", true],
+    ],
+  );
+});
