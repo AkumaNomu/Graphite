@@ -223,26 +223,13 @@
     return String(value ?? "Not set");
   }
 
-  function resolveThemeValue(value: unknown): unknown {
-    let current = value;
-    const visited = new Set<string>();
-    for (let depth = 0; depth < 8; depth += 1) {
-      if (!current || typeof current !== "object") return current;
-      const reference = current as Record<string, unknown>;
-      if (reference.kind !== "token" || typeof reference.id !== "string") {
-        return current;
-      }
-      const identity = `token:${reference.id}`;
-      if (visited.has(identity)) return `Cycle · ${identity}`;
-      visited.add(identity);
-      const token = snapshot?.resources.find(
-        (resource) => resource.identity === identity,
-      );
-      if (!token) return `Missing · ${identity}`;
-      current = token.value.alias ?? token.value.value;
-    }
-    return "Alias depth limit";
-  }
+  const designTokenMap = $derived(
+    new Map(
+      resources
+        .filter((resource) => resource.kind === "token")
+        .map((resource) => [resource.identity, resource]),
+    ),
+  );
 </script>
 
 <svelte:window onkeydown={dismissTransientOverlays} />
@@ -1333,22 +1320,69 @@
                   </div>
                 </div>
               {:else if atlasScope === "assets"}
-                <div class="atlas-asset-grid" aria-label="Asset collection">
-                  {#each currentCollectionResources as asset (asset.identity)}
-                    <AtlasAssetCard
-                      handle={snapshot.handle}
-                      identity={asset.identity}
-                      name={asset.name}
-                      path={String(asset.value.path ?? "Asset path not set")}
-                      assetType={String(asset.value.type ?? "asset")}
-                      selected={selectedIdentity === asset.identity}
-                      onOpen={navigateResource}
-                    />
-                  {:else}
-                    <p class="atlas-empty-scope">
-                      No assets in this vault yet.
-                    </p>
+                <div class="asset-document" aria-label="Asset collection">
+                  <div class="design-heading">
+                    <div>
+                      <h1>Assets</h1>
+                      <p>Project assets</p>
+                    </div>
+                    <button
+                      type="button"
+                      class="quiet-button"
+                      onclick={() => controller.openQuickCreate("asset")}
+                      ><Icon name="plus" size={15} /> Add asset</button
+                    >
+                  </div>
+                  {#each ["Logos", "Icons", "Images", "Illustrations", "Fonts", "Other resources"] as group (group)}
+                    {@const assets = currentCollectionResources.filter(
+                      (asset) => {
+                        const type = String(
+                          asset.value.type ?? "",
+                        ).toLowerCase();
+                        const tags = Array.isArray(asset.value.tags)
+                          ? asset.value.tags.map(String)
+                          : [];
+                        const category = type.includes("logo")
+                          ? "Logos"
+                          : type.includes("icon")
+                            ? "Icons"
+                            : type.includes("font")
+                              ? "Fonts"
+                              : type.includes("illustration") ||
+                                  tags.includes("illustration")
+                                ? "Illustrations"
+                                : type.includes("image")
+                                  ? "Images"
+                                  : "Other resources";
+                        return category === group;
+                      },
+                    )}
+                    {#if assets.length}
+                      <section class="design-section">
+                        <h2>{group}</h2>
+                        <div class="asset-category-grid">
+                          {#each assets as asset (asset.identity)}
+                            <AtlasAssetCard
+                              handle={snapshot.handle}
+                              identity={asset.identity}
+                              name={asset.name}
+                              path={String(
+                                asset.value.path ?? "Asset path not set",
+                              )}
+                              assetType={String(asset.value.type ?? "asset")}
+                              selected={selectedIdentity === asset.identity}
+                              onOpen={navigateResource}
+                            />
+                          {/each}
+                        </div>
+                      </section>
+                    {/if}
                   {/each}
+                  {#if !currentCollectionResources.length}<p
+                      class="atlas-empty-scope"
+                    >
+                      No assets in this vault yet.
+                    </p>{/if}
                 </div>
               {:else if atlasScope === "components"}
                 <div
@@ -1453,11 +1487,6 @@
                       ><Icon name="plus" size={15} /> Add token</button
                     >
                   </div>
-                  {@const tokenMap = new Map(
-                    resources
-                      .filter((resource) => resource.kind === "token")
-                      .map((resource) => [resource.identity, resource]),
-                  )}
                   {#each DESIGN_GROUPS as group (group)}
                     {@const tokens = currentCollectionResources.filter(
                       (resource) =>
@@ -1472,7 +1501,7 @@
                             {#each tokens as token (token.identity)}
                               {@const resolved = resolveDesignToken(
                                 token,
-                                tokenMap,
+                                designTokenMap,
                               )}
                               {@const color = safeCssColor(resolved.value)}
                               <button
@@ -1505,7 +1534,7 @@
                             {#each tokens as token (token.identity)}
                               {@const resolved = resolveDesignToken(
                                 token,
-                                tokenMap,
+                                designTokenMap,
                               )}
                               <button
                                 type="button"
@@ -1538,14 +1567,11 @@
                       </section>
                     {/if}
                   {/each}
-                  {@const themes = currentCollectionResources.filter(
-                    (resource) => resource.kind === "theme",
-                  )}
-                  {#if themes.length}
+                  {#if currentCollectionResources.some((resource) => resource.kind === "theme")}
                     <section class="design-section">
                       <h2>Themes</h2>
                       <div class="design-rows">
-                        {#each themes as theme (theme.identity)}
+                        {#each currentCollectionResources.filter((resource) => resource.kind === "theme") as theme (theme.identity)}
                           <button
                             type="button"
                             class="design-row"
@@ -5383,6 +5409,15 @@
     transform-origin: 0 0;
     pointer-events: none;
   }
+  .asset-document {
+    max-width: 1200px;
+    padding: 26px 32px 100px;
+  }
+  .asset-category-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
+    gap: 14px;
+  }
   .design-document {
     max-width: 1120px;
     padding: 26px 32px 100px;
@@ -5536,9 +5571,7 @@
     letter-spacing: 0.1em;
     text-transform: uppercase;
   }
-  .component-card-name,
-  .atlas-theme-card > strong,
-  .atlas-token-card > strong {
+  .component-card-name {
     overflow: hidden;
     font-size: 13px;
     font-weight: 600;
@@ -5575,9 +5608,7 @@
     color: #777;
   }
   .component-meta,
-  .component-usage,
-  .atlas-theme-card > small,
-  .atlas-token-card > small {
+  .component-usage {
     color: #888;
     font-size: 10px;
   }
@@ -5623,13 +5654,6 @@
     gap: 8px;
     color: #888;
     font-size: 9px;
-  }
-  .theme-mappings code {
-    overflow: hidden;
-    color: #b7b7b7;
-    font: 9px var(--font-mono);
-    text-overflow: ellipsis;
-    white-space: nowrap;
   }
   .theme-component-preview {
     display: flex;

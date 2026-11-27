@@ -46,7 +46,7 @@ export function designGroup(
 export function resolveDesignToken(
   token: BlueprintResource,
   tokens: ReadonlyMap<string, BlueprintResource>,
-): { value: unknown; error?: string; alias?: string } {
+): { value: unknown; error?: string; alias?: string | undefined } {
   const visited = new Set<string>();
   let current = token;
   let alias: string | undefined;
