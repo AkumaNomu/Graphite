@@ -6,6 +6,7 @@ node_modules/
 /dist/
 /src-tauri/target/
 /src-tauri/target-window-chrome/
+/cli/target/
 
 # Environment & local state
 .env
@@ -14,6 +15,7 @@ node_modules/
 
 # Editor & OS files
 .graphite/
+.codex-attachments/
 .DS_Store
 Thumbs.db
 *.log
