@@ -12,7 +12,9 @@
             "kind": "component"
           },
           "id": "instance-mwz2fvxs",
-          "props": {}
+          "props": {
+            "active": "none"
+          }
         }
       ],
       "id": "landing",

@@ -4759,7 +4759,13 @@ mod tests {
 
     #[test]
     fn opens_representative_sample_vault_from_ordinary_files() {
-        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../examples/blueprint-vault");
+        let source = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../examples/blueprint-vault");
+        let root = temp_dir("sample_open");
+        copy_directory_tree(&source, &root).unwrap();
+        let editor_state = root.join(".graphite");
+        if editor_state.exists() {
+            fs::remove_dir_all(editor_state).unwrap();
+        }
         let service = VaultService::default();
         let snapshot = service.open_vault(&root).unwrap();
         assert_eq!(snapshot.entry.as_deref(), Some("page:landing"));
@@ -4780,6 +4786,7 @@ mod tests {
             snapshot.diagnostics
         );
         service.close_vault(&snapshot.handle).unwrap();
+        let _ = fs::remove_dir_all(root);
     }
 
     #[test]
