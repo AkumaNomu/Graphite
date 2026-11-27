@@ -187,9 +187,13 @@ test("representative vault derives a connected graph from source references", ()
   assert.ok(index.resources.has("page:sign-in"));
   assert.ok(index.resources.has("token:color.action.primary"));
   assert.ok(
-    index.references.get("page:landing")?.includes("page:registration"),
+    index.references
+      .get("page:landing")
+      ?.includes("component:bottom-navigation"),
   );
-  assert.ok(index.reverseReferences.get("page:home")?.includes("page:sign-in"));
+  assert.ok(
+    index.reverseReferences.get("page:home")?.includes("page:registration"),
+  );
   assert.equal(
     index.diagnostics.filter((item) => item.code === "MISSING_REFERENCE")
       .length,

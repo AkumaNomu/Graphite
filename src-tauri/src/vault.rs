@@ -4763,7 +4763,7 @@ mod tests {
         let service = VaultService::default();
         let snapshot = service.open_vault(&root).unwrap();
         assert_eq!(snapshot.entry.as_deref(), Some("page:landing"));
-        assert_eq!(snapshot.resources.len(), 36);
+        assert_eq!(snapshot.resources.len(), 37);
         assert!(
             snapshot
                 .resources
@@ -4794,7 +4794,7 @@ mod tests {
             .iter()
             .map(|resource| (resource.identity.clone(), resource.references.clone()))
             .collect();
-        assert_eq!(expected.len(), 36);
+        assert_eq!(expected.len(), 37);
 
         service
             .save_layout(
