@@ -1,0 +1,21 @@
+# Dependencies
+node_modules/
+.pnpm-store/
+
+# Build outputs
+/dist/
+/src-tauri/target/
+/src-tauri/target-window-chrome/
+
+# Environment & local state
+.env
+.env.*
+!.env.example
+
+# Editor & OS files
+.graphite/
+.DS_Store
+Thumbs.db
+*.log
+*.local
+vite.config.ts.timestamp-*
