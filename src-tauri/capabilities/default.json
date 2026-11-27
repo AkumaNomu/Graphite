@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Least-privilege capability for main, viewer, and sticky note windows",
+  "windows": ["main", "viewer_*", "sticky_*"],
+  "permissions": ["core:default", "dialog:default"]
+}
