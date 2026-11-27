@@ -1,0 +1,338 @@
+# Architecture
+
+Graphite uses a **modular monolith** with strict separation between the desktop host layer (Tauri / WebView2), core Rust domain modules, the application shell, and independent vertical features.
+
+## Architectural Layers & Allowed Dependencies
+
+Dependencies flow strictly downward/inward; cross-feature internal imports and UI-to-Tauri imports are forbidden:
+
+| Layer                       | Location                          | May Depend On                                                                                         | Must NOT Depend On                                                             |
+| --------------------------- | --------------------------------- | ----------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------ |
+| **UI Views & Features**     | `src/features/<id>/`              | `src/components/`, `src/lib/errors/`, `src/lib/ipc/` (or feature services), `src/app/featureTypes.ts` | Other `src/features/*` internals, `@tauri-apps/api`, `src/app/shell.svelte.ts` |
+| **Shared UI Primitives**    | `src/components/`                 | `src/styles/tokens.css`, `src/lib/errors/appError.ts` (types)                                         | `src/features/*`, `src/app/*`, `@tauri-apps/api`                               |
+| **App Shell & Navigation**  | `src/app/`, `src/App.svelte`      | `src/features/*/index.ts`, `src/components/`, `src/lib/*`                                             | Internal files inside `src/features/<id>/`                                     |
+| **Frontend Services & IPC** | `src/lib/ipc/`, `src/lib/errors/` | `@tauri-apps/api` (only inside `src/lib/ipc/client.ts`)                                               | `src/app/*`, `src/features/*`, `src/components/`                               |
+| **Tauri Command Adapters**  | `src-tauri/src/commands/`         | `tauri`, `crate::state::AppState`, pure Rust domain modules                                           | Frontend code                                                                  |
+| **Rust Domain Modules**     | `src-tauri/src/*.rs`, `storage/`  | `std`, `serde`, `log`, `rusqlite`, `crate::error`                                                     | `tauri` types (`AppHandle`, `State`, `WebviewWindow`)                          |
+
+## How the Application Shell Works
+
+- **`src/app/shell.svelte.ts`** owns application-level lifecycle (`initialize`, `fatalError`), per-view render error tracking (`renderError`), global keyboard shortcuts (`Alt+1`..`Alt+9` for registered nav views, `Alt+Left` for history back, `Ctrl+Shift+D` for dev tools), and dev-only fault simulation.
+- **`src/App.svelte`** renders the neutral two-pane layout (navigation sidebar + active workspace), handles initialization loading/fatal errors, displays dismissible navigation errors, and wraps the active feature view in `{#key activeFeature.id}` + Svelte 5's `<svelte:boundary>`.
+- If an active feature throws during rendering, `<svelte:boundary>` isolates the crash to the workspace pane via `ErrorState`, leaving navigation and the rest of the shell operational.
+
+## Feature-Oriented Architecture & Registry
+
+Each feature lives in `src/features/<id>/` and exposes only its `FeatureDefinition` barrel (`index.ts`):
+
+- `<Feature>View.svelte` — Primary view receiving `FeatureViewProps` (`{ onNavigate }`).
+- `<feature>.svelte.ts` — Optional feature-scoped reactive controller (`$state` / `$derived`).
+- Optional `types.ts`, `service.ts`, `components/`, and `*.test.ts` kept private to that feature directory.
+
+**Registration (`src/app/registry.ts`):**
+
+- `FEATURE_LIST` is a static `const` array of `FeatureDefinition` objects (`homeFeature`, `diagnosticsFeature`).
+- `buildFeatureRegistry()` in `src/app/registryCore.ts` validates unique non-empty IDs, derives `FeatureId`, sorts entries with `nav` metadata by `nav.order`, and indexes features by ID.
+
+### Example: Adding a New Feature
+
+1. Create `src/features/notes/NotesView.svelte`:
+   ```svelte
+   <script lang="ts">
+     import type { FeatureViewProps } from "../../app/featureTypes.ts";
+     let { onNavigate }: FeatureViewProps = $props();
+   </script>
+
+   <section>
+     <h2>Notes</h2>
+     <button type="button" onclick={() => onNavigate("home")}>Back Home</button>
+   </section>
+   ```
+2. Export its public definition in `src/features/notes/index.ts`:
+   ```ts
+   import type { FeatureDefinition } from "../../app/featureTypes.ts";
+   import NotesView from "./NotesView.svelte";
+
+   export const notesFeature: FeatureDefinition<"notes"> = {
+     id: "notes",
+     name: "Notes",
+     description: "Example workspace feature",
+     nav: { label: "Notes", order: 30, shortcutHint: "Alt+3" },
+     view: NotesView,
+   };
+   ```
+3. Register `notesFeature` in `FEATURE_LIST` inside `src/app/registry.ts`:
+   ```ts
+   const FEATURE_LIST = [
+     homeFeature,
+     diagnosticsFeature,
+     notesFeature,
+   ] as const;
+   ```
+   No changes to `App.svelte`, `navigationCore.ts`, or other features are required.
+
+## Navigation
+
+- **`src/app/navigationCore.ts`** is a pure TypeScript state machine managing `activeId`, a bounded `history` stack, and `lastError`.
+- Invalid destinations (`!isValidDestination(id)`) are rejected cleanly: `activeId` stays unchanged and `lastError` records an `ApplicationError("INVALID_NAVIGATION_TARGET", ...)`.
+- **`src/app/navigation.svelte.ts`** binds reactive `$state` to `navigationCore` and asks `windowService` to synchronize the main window title (`Graphite — <Feature Name>`) after successful navigation.
+- Views trigger programmatic navigation via the `onNavigate(targetId)` prop rather than importing other features.
+
+## State Management & Ownership
+
+Avoid putting all application data into a single global store:
+
+- **Application shell state (`src/app/shell.svelte.ts`):** Initialization, fatal errors, global keyboard shortcuts, render-boundary recovery.
+- **Settings state (`src/app/settings.svelte.ts`):** Theme appearance (`system | light | dark`) and debounced persistence of `lastActiveView`.
+- **Navigation state (`src/app/navigation.svelte.ts`):** Active feature ID, history stack, navigation errors.
+- **Feature-specific state (`src/features/<id>/*.svelte.ts`):** Created per feature (e.g., `createDiagnosticsController()`), isolated from other features.
+- **Native backend state (`src-tauri/src/state.rs`):** `AppState` owns dedicated per-domain structs (`DiagnosticsState`, `StorageService`) managed by Tauri.
+
+## Local Persistence & Storage Conventions
+
+- **Directory separation (`src-tauri/src/storage/paths.rs`):** Platform-aware Tauri paths separate `config` (`settings.json`), `data` (`graphite.db`, `documents/`, `backups/`), `cache` (rebuildable derived data), `logs`, and `temp`. Never hardcode usernames or install paths.
+- **SQLite (`src-tauri/src/storage/db.rs`):** Uses `rusqlite` (`bundled`) with `PRAGMA foreign_keys = ON`, `WAL`, and `busy_timeout = 5000`. Features own their own schemas, queries, and versioned `Migration` slices tracked in `schema_migrations (feature, version)`. When pending migrations apply to an existing database, a consistent `VACUUM INTO` backup is saved under `data_dir/backups/` first.
+- **Documents vs. database:** Keep documents, attachments, and large artifacts as ordinary files; store structured metadata, settings references, and indexes in SQLite.
+- **Configuration (`src-tauri/src/storage/settings.rs`):** `settings.json` is schema-versioned (`schemaVersion`), validated on load/update, written atomically (`write_atomic`), and automatically recovers corrupted JSON by moving the bad file to `settings.corrupted.<ts>.<seq>.json` (never silently deleting user data).
+- **Window geometry:** Main window dimensions/position/maximized state restore on startup and persist debounced on resize/move and close.
+
+## Document Rendering Engine (`src/lib/renderer/`)
+
+- **Layered separation:** Acquisition (`DocumentSource`) -> parsing & security transform (`markdown.ts`, `frontmatter.ts`, `math.ts`, `security.ts`) -> lazy enhancement (`code.ts` Shiki, `math.ts` KaTeX, `diagrams.ts` Mermaid) -> presentation (`DocumentViewer.svelte` + block components).
+- **Decoupled from features:** `src/lib/renderer/` has zero dependencies on projects, agent inbox, or Tauri IPC; callers inject `assetResolver`, `onLinkClick`, and `onOpenExternalAsset`.
+- **On-demand loading:** `katex`, `shiki` (JavaScript regex engine + per-language chunks), and `mermaid` load via dynamic `import(...)` only when a document contains math, code, or diagrams.
+- **Security:** `markdown.ts` + `security.ts` validate link/image URI schemes, disable remote images by default, sanitize SVG and HTML via `DOMPurify`, and prevent documents from invoking privileged Tauri APIs.
+- **Specialized renderers:** `specialized.ts` routes JSON, plain text, and Markdown cleanly without a runtime plugin system.
+
+## Document Workspace & Standalone Viewers (`src/features/documents/`, `src-tauri/src/documents.rs`)
+
+- **File integrity:** `documents.rs` preserves UTF-8 BOM and `LF`/`CRLF` line endings, uses `write_atomic()`, and checks content fingerprints (`EXTERNAL_CONFLICT`) before overwriting.
+- **Asset containment:** `read_document_image_asset()` canonicalizes relative paths against the active document directory, blocking traversal (`PATH_TRAVERSAL_BLOCKED`) and restricting image MIME types/sizes without exposing arbitrary `asset:` filesystem access.
+- **Session & recovery:** Open tabs, recent documents, unsaved recovery drafts (`document_recovery`), and standalone viewer window geometries persist in SQLite under the `"documents"` feature migration namespace.
+- **Editor lazy loading:** `MarkdownEditor.svelte` dynamically imports CodeMirror 6 packages only when `source` or `split` mode is mounted; inactive tabs hold lightweight metadata and text strings without active CodeMirror instances.
+- **Standalone viewer windows:** `open_standalone_viewer` spawns `viewer_<hash>` Tauri windows loading `index.html?mode=viewer&windowId=...`, sharing Rust `AppState` and supporting `set_window_always_on_top`.
+
+## Project Organization (`src/features/projects/`, `src-tauri/src/projects.rs`)
+
+- **Independent of renderer:** `projects` has zero dependency on `src/lib/renderer/` or `src/features/documents/`; opening a project file in Documents goes through `src/app/workspaceIntent.svelte.ts` + `onNavigate("documents")`.
+- **Relational schema:** Projects, additional directories, resources, tasks, and meaningful activity events persist in SQLite (`"projects"` migration namespace) with `ON DELETE CASCADE`. Deleting a project removes only Graphite metadata and never deletes linked files or directories on disk.
+- **Lazy file browser:** `browse_project_directory()` lists one directory level on demand, validates containment inside the project's registered directories, and skips ignored directories (`node_modules`, `target`, `.git`, `dist`, `build`, `.svelte-kit`, `__pycache__`).
+
+## Sticky Notes, Quick Capture & System Tray (`src/features/notes/`, `src-tauri/src/notes.rs`)
+
+- **Lightweight sticky windows:** `src/main.ts` dynamically imports `StickyNoteWindowView.svelte` when `?mode=sticky` is present, keeping `DocumentViewer`, CodeMirror, Shiki, KaTeX, and Mermaid out of sticky-note windows.
+- **Persistence & lifecycle:** Notes persist in SQLite (`sticky_notes` under `"notes"` migrations) with debounced autosave, checklists, colors, always-on-top, and explicit delete only (closing a sticky window sets `is_open = false` without deleting data).
+- **Monitor recovery:** `sanitize_window_placement()` checks `available_monitors()` before restoring main, viewer, or sticky window coordinates so disconnected monitors snap safely onto the active display.
+- **Tray & global shortcut:** System tray (`Open Workspace`, `New Quick Note`, `View Notes`, `Exit Graphite`) distinguishes hide-to-tray from exit. `tauri-plugin-global-shortcut` registers the configurable quick-capture shortcut (`Alt+Shift+N` default) and records conflicts non-fatally in `AppState`.
+
+## Agent Inbox & Artifact Ingestion (`src/features/inbox/`, `src-tauri/src/inbox.rs`)
+
+- **Filesystem integration:** `notify` watches `data_dir/inbox/` with debouncing alongside startup reconciliation (`reconcile_inbox`). Dot-prefixed and `.tmp`/`.part`/`.partial` staging entries are ignored until atomically renamed.
+- **Quarantine & idempotency:** Malformed JSON, unsupported schema versions, missing primary documents, and `..`/absolute path traversals quarantine into `data_dir/inbox_quarantine/` and log to `inbox_failures`. Duplicate `external_id` or content hashes skip idempotently.
+- **Artifact presentation:** Markdown/JSON/text reuse `DocumentViewer` (`untrusted: true`, `allowRemoteImages: false`), CSV/TSV render bounded 200-row tables, and binary/large attachments fall back to external reveal/launch. See [docs/agent-inbox.md](agent-inbox.md).
+
+## Window Management Conventions
+
+- **Identifier convention:** The primary workspace window uses `"main"` (`MAIN_WINDOW_ID`). Future multi-window types will use deterministic prefixed IDs (`viewer:<docId>`, `sticky:<noteId>`, `utility:<name>`) and share Rust `AppState`.
+- **Backend boundary (`src-tauri/src/window.rs` + `commands/window.rs`):** Pure validation (`validate_main_window_id`, `validate_window_title`) lives in `window.rs`; `commands/window.rs` performs native Tauri window calls (`get_window_info`, `set_window_title`).
+- **Frontend boundary (`src/lib/ipc/window.ts` + `src/app/windowService.ts`):** All window operations route through `windowService`, returning explicit `WindowResult<T>` values.
+- **Adding future window operations:**
+  1. Add pure identifier/input validation and tests in `src-tauri/src/window.rs`.
+  2. Expose a thin command in `src-tauri/src/commands/window.rs` and register it in `src-tauri/src/lib.rs`.
+  3. Add typed IPC wrappers in `src/lib/ipc/window.ts` and expose high-level methods on `windowService` in `src/app/windowService.ts`.
+  4. Keep `capabilities/default.json` least-privilege (prefer explicit Rust commands over broad frontend window permissions).
+
+## Error Isolation & Troubleshooting
+
+`src/lib/errors/appError.ts` classifies failures into four explicit domains:
+
+1. **`rendering`**: Thrown while mounting/rendering a Svelte view; caught per-view by `<svelte:boundary>` without crashing navigation or the shell.
+2. **`ipc`**: Transport/bridge failures between WebView2 and Tauri (`IPC_TRANSPORT_ERROR`, `UNKNOWN_IPC_ERROR`).
+3. **`application`**: Invalid navigation targets, Rust input validation errors (`AppError::Application`), or frontend logic errors (`ApplicationError`).
+4. **`native_runtime`**: Rust `AppError::Infrastructure` failures (OS, window handle, or runtime errors).
+
+## IPC & Security Conventions
+
+- **Commands vs. Events:** Use typed commands (`invokeCommand`) for request/response; reserve events for backend-pushed updates.
+- **Naming:** `snake_case` Rust command names, `camelCase` JSON payloads.
+- **Least privilege:** `src-tauri/capabilities/default.json` grants only `"core:default"` to `"main"`. `tauri.conf.json` enforces an explicit CSP and `withGlobalTauri: false`.
+- **Untrusted future inputs:** Future rendered Markdown and external agent outputs must be treated as untrusted input and sanitized/isolated before rendering.
+
+## Local IPC & CLI Integration Layer (Phase 8)
+
+- **Windows Named-Pipe Server (`src-tauri/src/local_ipc.rs`):** Per-user named pipe (`\\.\pipe\graphite-v01-<username>`) running on Tauri's async Tokio runtime, accepting schema-versioned single-line JSON requests (`<= 64 KiB`) for `status`, `diagnostics`, `open_document`, `view_document`, `note_create`, `project_list`, `project_open`, and `send_to_inbox`.
+- **Single-Instance Forwarding (`src-tauri/src/lib.rs`):** Second invocations of `graphite.exe` with a file/directory argument attempt to forward over the named pipe to the active instance rather than mutating shared SQLite/session state concurrently.
+- **Standalone CLI (`cli/src/main.rs`):** Compiles to `graphite-cli.exe` using `clap` v4 + `serde_json`, auto-launching `graphite.exe` when needed (unless `--no-launch` or non-launching `status`), resolving relative paths from caller CWD, and returning deterministic JSON (`--json`) and exit codes (`0` / `1` / `2`).
+- **Safe External Launches (`src-tauri/src/integrations.rs`):** Opens project directories in Windows Terminal / `cmd.exe` or a validated `preferredEditorPath`, and validates `http://` / `https://` URLs before passing to OS handlers without shell interpolation.
+
+## Search Index, Command Palette & Layout Customization (Phase 9)
+
+- **SQLite FTS5 Search (`src-tauri/src/search.rs`, `src-tauri/src/commands/search.rs`):** Feature-owned `"search"` migration creating the `search_index` FTS5 virtual table (`unicode61 remove_diacritics 2`) indexing projects, tasks, sticky notes, project resources, agent inbox outputs, and bounded content (`<= 256 KiB`) of registered/recent and app-owned Markdown/text files without recursive arbitrary disk scanning.
+- **Query Safety:** `build_safe_fts_query` strips FTS syntax characters (`"`, `*`, `^`) and wraps terms as literal `"token"*` prefix clauses so punctuation or boolean words never throw FTS5 syntax errors. Highlight snippets (`[[...]]`) are split in `parseHighlightedSegments` (`src/features/search/searchCore.ts`) and rendered as plain escaped Svelte `<mark>` nodes without `@html`.
+- **Command Palette & Workspace Shortcuts (`src/app/CommandPalette.svelte`, `src/app/paletteCore.ts`, `src/app/shortcutsCore.ts`):** Keyboard-first modal (`Ctrl+K` / `Ctrl+P`) executing strictly typed actions and jumping directly to FTS5 hits. Configurable workspace shortcuts with conflict detection and persistent layout preferences (`density`, `readingWidth`, `editorFontSize`, collapsible sidebar & width) are stored in `settings.json`.
+
+## Portable Backup, Recovery & Maintenance (Phase 10)
+
+- **Backup & Restore (`src-tauri/src/backup.rs`, `src-tauri/src/commands/storage.rs`):** Exports a schema-versioned (`schemaVersion: 1`) atomic JSON bundle containing settings, SQLite metadata (projects, directories, resources, tasks, notes, recent documents), and text contents of app-owned files under `documents_dir` (`<= 5 MiB` per file), while reporting external linked paths in `externalLinkedPaths` rather than copying external folders. Restoring validates schema/filenames first, triggers an automatic `VACUUM INTO` safety snapshot (`pre-restore`), restores rows inside a single transaction, replaces `settings.json` atomically, and rebuilds FTS5.
+- **Bounded File Logging (`src-tauri/src/logging.rs`):** Writes post-initialization `INFO`/`DEBUG` (debug builds) and `WARN`/`ERROR` logs to `logs_dir/graphite.log` and rotates at `1 MiB` (retaining up to 5 rotated files).
+- **Maintenance:** `run_storage_maintenance` clears `cache_dir`, prunes rotated logs, and rebuilds the FTS5 index cleanly.
+
+## Universal Template Engine & Preset Registry (Phase 11)
+
+- **Shared Template Engine (`src/lib/templates/`):** Deterministic schema v1 contracts (`TemplateDefinition`, `TemplateInstance`), typed inputs (including `record`, `table`, `list`, `color`, and safe `asset_ref`), constrained AST/JSON/SVG evaluators with context-specific escaping (Markdown, Mermaid, LaTeX, JSON, sanitized XML/SVG), 17 read-only built-in presets, and a static `TemplateOutputKind` renderer registry keeping `DocumentViewer.svelte` independent.
+- **Portable Preset Persistence (`src-tauri/src/templates.rs`, `src-tauri/src/commands/templates.rs`):** Atomic versioned JSON files under `AppDirectories.templates_dir` (`data_dir/templates/<id>.json`), reconciled into SQLite `template_metadata` via `"templates"` migration v1, enforcing `BUILTIN_READ_ONLY`, `DUPLICATE_TEMPLATE_ID`, `TEMPLATE_REVISION_CONFLICT`, `UNSUPPORTED_TEMPLATE_SCHEMA`, and corrupted-file preservation.
+
+## Template Studio & Preset Authoring (Phase 12)
+
+- **Templates Feature (`src/features/templates/`):** Visual preset browser (search, category/source filters, favorites, archiving), dynamic `TemplateInputForm.svelte` for all 10 typed input kinds, `TemplateOutputPreview.svelte` (lazy DocumentViewer/Mermaid/KaTeX + CSP-safe `data:image/svg+xml` preview + structured JSON), visual field builder (add, edit, reorder, remove), guided selection-to-variable extraction (`extractSelectionToVariable`), bounded 50-step undo/redo (`studioCore.ts`), and Focus Mode.
+- **Drafts & Preferences Persistence (`src-tauri/src/templates.rs` migration v2):** Separates unpublished/invalid Studio drafts (`template_studio_drafts`) from published JSON templates, tracks per-template favorites/archive/recent use (`template_preferences`), checks draft references before deletion, and exports standalone generated outputs via atomic file writes.
+- **Document Handoff:** **Open in Documents** passes generated output through `workspaceIntent.requestNewDraftDocument` into a fresh split-mode tab inside `DocumentsView.svelte` without importing another feature's internals.
+
+## Visual Diagram Builder & Mermaid Authoring (Phase 13)
+
+- **Canonical Graph Model & Codecs (`src/lib/diagrams/`):** Separates versioned `DiagramSpec` (`schemaVersion: 1`, 7 node shapes, directed/undirected/bidirectional/dashed/weighted edges, groups, guided Sequence/ER/Class data) from layout (`layout.ts`: explicit topological layered auto-layout, grid snapping, alignment, distribution), Mermaid codec (`mermaidCodec.ts`: Visual-to-Mermaid export with explicit unsupported-feature warnings + tested subset flowchart importer), and sanitized theme-aware SVG/template exporters (`exporters.ts`).
+- **Interactive SVG Canvas (`src/features/diagrams/DiagramCanvas.svelte`, `DiagramsView.svelte`):** Zero-dependency SVG/HTML workspace supporting drag-to-move, port-based edge connection, double-click inline rename, marquee selection, multi-select, keyboard navigation/copy/paste/undo/redo, zoom/pan/fit, 13 presets, guided Sequence/ER/Class editors, PNG rasterization, and **Save as Template**.
+- **Portable Persistence (`src-tauri/src/diagrams.rs`, `src-tauri/src/commands/diagrams.rs`):** Atomic versioned JSON files in `AppDirectories.diagrams_dir` (`data_dir/diagrams/<id>.json`) indexed into SQLite `diagram_metadata` (`"diagrams"` migration v1), bounded at `<= 1 MiB` and preserving corrupted files via `.corrupted.*` recovery.
+
+## Mathematical, Scientific & Data Visualizations (Phase 14)
+
+- **Restricted Expression Parser (`src/lib/visualizations/exprParser.ts`):** Pure recursive-descent tokenizer, AST compiler (<= 128 nodes, depth <= 24), and bounded evaluator supporting arithmetic, powers, trig/hyperbolic/log/sqrt/activation functions and `x, t, a, b, c` variables — zero `eval`, `Function`, or unrestricted identifiers.
+- **Computation & Plotting (`src/lib/visualizations/compute.ts`, `svgRenderer.ts`, `presets.ts`):** 11 interactive presets across Functions, Calculus (derivative secant/tangent, Riemann sums), Linear Algebra (2x2 matrix determinant scaling, vector dot-product projection), Probability (Normal PDF/CDF vs Binomial PMF), Discrete Math (propositional logic truth tables), Physics (ideal projectile motion with explicit units & assumptions), Data Visualization (CSV line/bar/scatter), and AI/ML (confusion matrix heatmap, gradient descent). Domain holes and asymptotes (such as `1/x`) split polylines cleanly rather than drawing misleading vertical bridges.
+- **Interactive Studio (`src/features/visualizations/VisualizationsView.svelte`):** Sliders/numeric controls, KaTeX formula display, metric chips, SVG/JSON/Markdown export, and **Save as Template** (`chart_json`).
+
+## Algorithm Visualization Studio (Phase 15)
+
+- **Shared Deterministic Trace Engine (`src/lib/algorithms/`):** Versioned `AlgorithmExecutionTrace` (`schemaVersion: 1`, `origin`: `"verified_algorithm"` vs `"authored_demonstration"`), bounded trace safety caps (`<= 5,000` steps, cancellation signal), deterministic seeded array generators, strict negative-weight rejection in Dijkstra, and 12 built-in trace engines across Sorting (`bubble_sort`, `insertion_sort`, `selection_sort`, `merge_sort`, `quicksort`), Search (`binary_search`), Graphs (`bfs`, `dfs`, `dijkstra`), and Dynamic Programming (`fibonacci_dp`, `knapsack_01`, `lcs`).
+- **Reusable Playback & Visualization Primitives (`src/components/algorithms/`):** Shared `TraceVisualizer.svelte` (array bars/pointers, SVG graphs with distances/frontier/shortest path, DP table grids with dependency & reconstruction paths, call stack, auxiliary queues/sets, variables, and operation counters), `PseudocodePanel.svelte` (line synchronization, invariants, complexity, prerequisites), and `TracePlayerControls.svelte` (first/back/play/pause/step/last/milestone-jump/scrubber/speed).
+- **Algorithms Studio (`src/features/algorithms/`):** Registered in `src/app/registry.ts` (`order: 16.7`); runs parameterized traces, saves `algorithm_config` presets via `saveUserTemplate`, and sends study summaries into `DocumentsView` via `workspaceIntent`.
+
+## Custom Visualization & Interactive Block Builder (Phase 16)
+
+- **Storyboard Compiler & Trace Validation (`src/lib/visualBuilder/`):** Compiles manual step-by-step array, graph, and DP table walkthroughs into schema v1 `AlgorithmExecutionTrace` documents tagged `origin: "authored_demonstration"`, validates imported/authored trace JSON within bounded sizes (`<= 512 KiB`, `validateTraceDocument`), and exports `algorithm_config` template definitions or Markdown `workspace-viz` blocks.
+- **Block Builder Studio (`src/features/visualBuilder/`):** Registered in `src/app/registry.ts` (`order: 16.8`); supports storyboard frame authoring (add, duplicate, reorder, remove) with 50-step Undo/Redo (`builderCore.ts`), Declarative Trace JSON editing/validation, and live preview through shared `TraceVisualizer`, `PseudocodePanel`, and `TracePlayerControls`.
+
+## Advanced Document Authoring & Embedded Blocks (Phase 17)
+
+- **Portable `workspace-viz` Fenced Syntax (`src/lib/renderer/vizBlock.ts`, `WorkspaceVizBlock.svelte`):** Parses schema-v1 ```workspace-viz JSON fences (`diagram`, `mermaid`, `latex`, `plot`, `algorithm`, `trace`) inside `parseMarkdownDocument`, enforces strict document-relative `sidecarPath` validation (blocking `..` traversal, absolute paths, and URL schemes), mounts lazily via `IntersectionObserver` or explicit user click inside `DocumentViewer.svelte`, and isolates block-level failures without breaking surrounding Markdown.
+- **Document Authoring Helpers (`src/features/documents/authoringHelpers.ts`, `MarkdownEditor.svelte`, `DocumentsView.svelte`):** Adds an **Insert / Blocks** palette (`Ctrl+/`) with slash-filterable LaTeX helpers (`/frac`, `/integral`, `/matrix`, `/aligned`, `/greek`), Markdown tables/callouts, Mermaid templates, and `workspace-viz` plot/algorithm embeds using CodeMirror cursor insertion (`insertText`), plus **Export Portable MD** rewriting custom blocks to static Markdown + collapsible JSON specs.
+
+## Agent-Generated Artifacts, Schemas & Studio Import (Phase 18)
+
+- **Agent Inbox Retired; Data Preserved (`src-tauri/src/inbox.rs`):** Active Agent Inbox UI (`src/features/inbox/`), IPC commands, watcher/startup ingestion, `SendToInbox` pipe action, and `graphite-cli send` have been removed. `INBOX_MIGRATIONS` (`agent_outputs`, `agent_attachments`, `inbox_failures`) remains in SQLite so existing user data, migration history, and backup compatibility are preserved.
+
+## Canvas-First OLED Startup Shell & Atlas Workspace
+
+- **Custom Windows Chrome (`src/components/WindowChrome.svelte`, `src-tauri/src/commands/window.rs`):** Undecorated main window (`decorations: false`, `resizable: true`) with compact 34px custom title bar, drag region, double-click maximize/restore, keyboard-accessible minimize/maximize/close controls backed by scoped Rust window commands (`window_start_dragging`, `window_minimize`, `window_toggle_maximize`, `window_close`) while keeping `capabilities/default.json` at `core:default` and `dialog:default`. `App.svelte` mounts the chrome around the active feature so window controls remain available during startup, errors, and workspace navigation.
+- **Fullscreen Startup Canvas & Navigation (`src/App.svelte`, `src/features/canvas/`, `src/components/canvas/`):** Registers `canvasFeature` as the sole active view at startup (`DEFAULT_FEATURE_ID = "canvas"`), hiding other feature views while preserving their modules and SQLite data cleanly on disk. Provides `TabRail.svelte` (Zen-inspired collapsible left edge-hover/pinned tab rail supporting pinned tabs and project grouping), `WorkspaceCommandPalette.svelte` (`Ctrl+K` context-aware commands and live entity/port/text search with focus restoration), `FloatingDock.svelte` (grouped icon clusters + zoom/viewport cluster), `EmptyCanvasState.svelte`, `ContextMenu.svelte`, and `AtlasInspector.svelte`.
+- **Restrained OLED-First Styling (`src/styles/tokens.css`):** Uses `#000000` canvas, `#0D0D0D` primary surface, `#151515` elevated, `#262626`/`#383838` borders, `#F2F2F2`/`#A1A1A1`/`#737373` typography, and incarnadine `#B42335`/`#E04455` (`#211014` subtle accent surface + faint selection/port-target/wire glow `--glow-accent-sm`/`--glow-accent-md`), with zero purple and zero `Inter`.
+- **Atlas Universal Map Engine & Persistence (`src/lib/atlas/`, `src-tauri/src/atlas.rs`, `src-tauri/src/commands/atlas.rs`):**
+  - Schema-versioned `AtlasDocument` (`schemaVersion: 1`) unifying freeform `AtlasTextBlock` items, typed `AtlasEntity` nodes (across `compact`, `standard`, and `expanded` detail levels), independently selectable named `AtlasPort`s, entity/port-to-entity/port `AtlasRelationship`s, `AtlasGroup` containers, and per-tab viewport state.
+  - Built-in presets (`general`, `app-map`, `website`, `software`, `film`, `mathematics`, `research`, `algorithm`, `ai-system`, `project`) integrated with the Template Engine via `buildTemplateDefinitionFromAtlasPreset` (`src/lib/atlas/templateBridge.ts`).
+  - Atomic JSON persistence under `data_dir/atlas/*.json` + `workspace.session.json` indexed into SQLite `atlas_metadata` (`"atlas"` migration v1) with `.corrupted.*` file recovery, plus validated local import/export of full Atlas and compact agent-generated Atlas JSON files (`parseAndNormalizeAtlasJson`).
+
+## Atlas Canvas Documents
+
+- **Portable `.atlas` format (`src/lib/atlas/importExport.ts`, `src-tauri/src/atlas.rs`):** Human-readable JSON with `format: "graphite.atlas"`, `formatVersion: 1`, and separate `metadata`, `content`, and `presentation` sections. Content stores entities, relationships, freeform blocks, and groups; presentation stores active view and layout. Entity and relationship structures stay explicit JSON for agent authoring.
+- **Compatibility and persistence:** The app reads legacy flat schema-v1 `.json` documents and `.atlas` files. New saves write `<id>.atlas` atomically; a legacy document is copied into the new format on its next save while its original `.json` remains preserved. The SQLite `atlas_metadata` table remains an index, not the source of document content. Export/import supports `.atlas` and legacy `.json`.
+- **Relationship editing:** `history.ts` owns pure relationship deletion and endpoint reversal operations. The canvas edge menu and inspector target the selected relationship ID directly. Selecting canvas items returns keyboard focus to the canvas for Delete/Backspace handling; text inputs retain their normal editing keys. Directed edges point from `source` to `target`; reverse direction swaps those endpoint references.
+- **Screen previews and quick connections:** Atlas entities can embed a PNG/JPEG/WebP data URL up to 1 MiB as an image preview, rendered at Expanded detail and persisted in the `.atlas` JSON. Left/right hover handles start drag-to-connect interactions. Optional endpoint sides are stored with the relationship so the edge remains attached to the chosen card sides. The inspector owns detail-level changes; there are no cycling `S/M/L` node controls.
+- **Overlay panels and temporary palette hiding:** The pinned/hover tab rail and inspector are absolutely positioned over the canvas, preserving canvas bounds and the bottom dock. The command palette implementation stays in source with `open=false`; no Ctrl+K or visible UI trigger currently opens it.
+
+## Developer workspace increment
+
+The primary canvas creation menu offers development item types. Existing Atlas entity types, presets, and file content remain readable. Ctrl+K opens the workspace palette; selected nodes expose an inline interaction field, and Ctrl+D duplicates a selection. The node context menu can copy a `graphite.agent-context` JSON selection with source references, notes, interactions, properties, and connected relationships. Image payloads are excluded.
+
+This is an incremental UI and workflow change. Project-level shared views, incremental source synchronization, task tracking, graph analysis, and large-project performance work remain unimplemented.
+
+Canvas routing and semantic zoom are derived frontend presentation state. Routes are recomputed from card bounds and connection anchors when graph geometry changes; viewport changes cull rendering without saving presentation detail. Magnetic snapping modifies final positions only during dragging. The router is bounded and prioritizes avoiding cards and earlier wires, but it does not guarantee crossing-free paths in dense or constrained layouts.
+
+## Atlas-First Blueprint Contract (Phase 1)
+
+- `graphite.json` identifies a user-selected vault with `format: "graphite.blueprint"`, `version: 1`, stable vault ID, name, optional platforms, and an optional typed entry reference. It does not enumerate resources.
+- `src/lib/atlas-vault/contract.ts` defines the common `kind` / stable `id` / `name` resource envelope, nested typed-reference discovery, reverse-reference indexing, collection files, token collection projections, duplicate and missing-reference diagnostics, safe relative-path syntax, unknown-kind read-only diagnostics, and unknown-field-preserving edits.
+- `schemas/graphite-vault.schema.json` and `schemas/graphite-resource.schema.json` define portable JSON Schema contracts. The representative `examples/blueprint-vault/` includes seven pages, authentication flow, components, states, tokens, themes, SVG assets, model, endpoints, and requirements. All graph edges derive from typed references in the files.
+- `docs/blueprint-vault.md` specifies file discovery, page composition, declarative actions, components, tokens, assets, data, documentation, path containment, and `.graphite/` state separation.
+- **Historical phase-1 note:** At the contract milestone, the filesystem runtime, watcher, conflicts, IPC, projection/editing, and workspace migration were still pending. The later `Atlas-First Blueprint Workspace (current runtime)` section below supersedes that status.
+
+## Blueprint Vault Runtime (Phase 2 foundation)
+
+- Startup no longer initializes the app-owned Atlas map or session. `CanvasView.svelte` now mounts the vault workspace, which lets users choose an existing project directory or preview and initialize `graphite.json` without overwriting an existing target.
+- `VaultService` is owned by `AppState`. It validates v1 manifests, canonicalizes the selected root, skips symlinks and `.graphite/`, discovers structured JSON envelopes and collection members, projects token collection entries, extracts typed reference objects, indexes reverse references through the snapshot, and reports malformed JSON, duplicate IDs, missing references, and unsupported kinds.
+- The service owns a `notify` watcher and opaque active-vault handle. Commands open/close, preview/create, read a resource by validated identity, retrieve a snapshot, and poll coalesced revision batches. Invalid JSON preserves a prior resource as stale.
+- Historical phase-2 limitation: at that early milestone, watcher batches reparsed the vault and writes/conflict recovery/asset IPC had not been implemented. Later status entries below supersede this snapshot.
+- The obsolete Rust Atlas storage module, Atlas commands, legacy frontend editor/model, and Atlas IPC have been removed. The shared diagram canvas remains for the diagrams feature; the blueprint vault is the sole Atlas runtime.
+
+## Atlas-First Blueprint Workspace (current runtime)
+
+The app's canvas feature now opens a user-selected `graphite.blueprint` v1 vault. `VaultService` in `src-tauri/src/vault.rs` owns the canonical root, indexed resources, typed/reverse references, `notify` watcher, diagnostics, and recoverable conflicts. Project JSON files remain authoritative; `.graphite/recovery/conflicts/` contains recoverable conflict records. Asset reads are constrained to the vault and preview only approved raster formats or SVG sanitized by the frontend. A derived graph projection in `src/lib/atlas-vault/graphProjectionCore.ts` positions resources deterministically and creates one edge per indexed reference.
+
+At the initial workspace milestone, the UI included vault open/create preview, resource search and inspection, a direct-reference graph, page child ordering, navigation buttons, conflict review, and safe asset preview. That milestone snapshot is historical; later implementation and verification are documented below, including graph culling, editing, staged recovery, and the 2,000-resource release smoke.
+
+The workspace has since added persistent `.graphite` layout/session state, draggable graph nodes, generated-path resource creation, page component instances, typed component property editing, token value/typed-alias editing, and semantic diagnostics for duplicate routes, unreachable pages, unused resources, missing asset paths, and token alias cycles. The earlier phase-2 and phase-3 status bullets above are historical; these updates supersede their noted gaps.
+
+The watcher now reparses changed JSON files only, removes resources for deleted/renamed files, keeps last-valid entries stale when changed JSON is invalid, and recomputes reference/semantic diagnostics. Directory events and pre-existing duplicate-ID ambiguity fall back to a full reconciliation. A focused watcher test confirms a newly created resource resolves an earlier missing-reference diagnostic.
+
+### Current implementation status (2026-11-27)
+
+The workspace's state, IPC orchestration, and editing handlers now live in `src/features/canvas/blueprintWorkspace.svelte.ts`, created per view instance. `BlueprintWorkspace.svelte` retains the UI markup/styles, derived display bindings, component imports, and input bindings through the controller interface. This keeps feature behavior out of the Svelte view and follows the existing feature controller pattern.
+
+The editor now has graph lenses, JSON theme overrides, and asset usage inspection. Asset replacement is user-selected, extension/size bounded, vault-contained, and fingerprint checked; on an external-write race, both the existing and selected bytes plus a recovery record are retained in `.graphite/recovery/assets/`. The graph mounts nodes intersecting the viewport plus overscan, while preserving edges that touch visible nodes; the resource rail virtualizes its list and supports Up/Down selection. A final Windows release smoke on a generated 2,000-resource vault mounted four graph nodes and seven edges and exposed 23 resource rows. One-run release startup, open-vault wall time, and process memory are documented in `docs/performance-baselines.md`; isolated IPC/render timings and repeated desktop samples remain outstanding. Other current blueprint gaps include a complete keyboard-only accessibility audit. Graph resource nodes expose an explicit keyboard label, Enter/Space opens or selects for grouping (Shift+Enter selects), and a visible focus ring; this is a partial keyboard-access improvement, not a full accessibility audit.
+
+The page editor now adds primitive insertion, nested composition JSON editing with a safe structural preview, editable page states, and editable declarative interaction arrays. Conflict review has explicit cancel, reload, and merge actions. Arbitrary JSON composition and action fields remain data; the app does not execute them. Component contracts have a validated JSON editor for props, composition, slots, variants, sizes, states, events, references, accessibility, and implementation metadata; dedicated controls remain limited to adding props and editing type/required fields.
+
+The resource rail now includes closable vertical tabs for open resources. Asset replacement selection runs through the native dialog in the thin Tauri command; the frontend passes only the vault handle, resource identity, and expected fingerprint, not an arbitrary source path.
+
+Replacement must retain the asset path's image format so metadata continues to resolve the correct MIME type. Other raster/SVG formats are rejected rather than writing bytes under a misleading extension.
+
+The local session now persists up to 16 open resource tabs and an individual graph viewport for each tab; Rust validates identities, tab uniqueness/count, and finite viewport bounds on both reads and writes. Resource-file patches and resource creation have a 50-entry in-process undo/redo stack. Patch inverses compare fingerprints and use atomic writes; creation undo checks the exact created bytes before removal, and redo uses exclusive file creation. Unexpected changes or path collisions create recovery records and do not overwrite external files. This edit history is scoped to the open session and is not persisted across restart; general resource deletion is not exposed.
+
+In an open vault, `Ctrl+K` / `Cmd+K` now opens a keyboard-searchable palette for resources, graph lenses, focus toggling, and patch undo/redo. Resource navigation still uses the existing per-tab viewport and session persistence.
+
+Single-file patch/create/history writes now reconcile the changed JSON path through `scan_changed_files`; initial open and recovery paths keep full scans. Release evidence shows a 2,000-resource resource save at 20.50 ms. Watcher reindex/semantic diagnostics remain ~666 ms at this size and still require profiling.
+
+Asset metadata editing now covers vault-relative path, tags, license, attribution, and description. Path changes are rejected unless they resolve to a regular file inside the canonical vault; unknown resource fields remain untouched by the patch merge.
+
+The resource creator can now add a `relationship` resource from the selected node to a chosen existing target. Its typed `from`/`to` references create the graph links; the frontend does not persist a second edge copy.
+
+Staged multi-file journals can be reviewed in the workspace by file, comparing the before, intended, and current content. Users can finish the operation or restore files already applied. Resolution rechecks fingerprints before each atomic write and creates a regular conflict record if the current file matches neither staged version. A retry may stop partially again; cross-file transaction atomicity is not promised.
+
+Semantic diagnostics now include missing endpoints and token aliases, nested element ID collisions, unsupported declarative action types, missing page states, and component instance prop contract mismatches in addition to duplicate routes, unreachable pages, unused resources, asset path issues, and token alias cycles.
+
+Historical preliminary release sample: 10/300/2,000 synthetic resources; the early 2,000-resource save measurement was about 712 ms before path-level reconciliation. Current repeated results are in `docs/performance-baselines.md`.
+
+## Atlas-First Blueprint Workspace (current)
+
+- `graphite.json` is the v1 vault manifest. Resource files and supported collection files are authoritative; `kind:id` identities and typed references are indexed from their contents. The frontend projects that index into the existing canvas and never keeps a second semantic graph.
+- `VaultService` in `src-tauri/src/vault.rs` is owned by `AppState`. Thin Tauri commands accept an opaque open-vault handle and validated identity. `notify` changes become revisioned batches; resource edits reconcile changed paths, while open/recovery scans rebuild from ordinary files. Temporarily invalid JSON keeps its last valid resource marked stale.
+- Resource edits compare fingerprints and use atomic replacement. Conflicts retain external and intended content under `.graphite/recovery/conflicts/`; asset replacement conflicts retain both byte versions under `.graphite/recovery/assets/`. Asset paths are canonicalized inside the active root, image reads are bounded, and SVG previews are sanitized.
+- `.graphite/layouts/` stores shared node positions, named graph views, and visual groups; `.graphite/sessions/` stores local tabs/viewports. Layout identities and group members are validated against indexed resources, and saved lenses are allowlisted. These files can be deleted and reconstructed without changing the blueprint. `.graphite/` is ignored by Git and formatting because session/recovery records are runtime state, not vault specification.
+- The workspace has resource tabs, breadcrumbs/back navigation, `Ctrl+K` search/commands, graph lenses/focus, page composition and declarative interaction editing, typed component-contract editing with instance/default compatibility diagnostics, token/theme editing, asset metadata/replacement, and diagnostics. All actions remain declarative and offline.
+- Graph projection labels typed references as direct edges, turns an explicit relationship resource's `from`/`to` into a separate dashed derived edge, and collapses repeated endpoint pairs into a counted aggregate. These aggregate lines are presentation-only and have no edit/delete action.
+- Multi-file resource patch batches are preflighted and fingerprint checked per source, then each file is atomically replaced under a staged journal in `.graphite/recovery/staged/`. If a later write fails or a source changes during the batch, the result reports the applied subset, records before/after files, and exposes a recovery diagnostic after reopening. The UI supports per-file comparison and finish/restore resolution; cross-file atomicity is not claimed. Windows smoke for this panel, full UI profiling, and large-graph desktop interaction testing remain pending.
+- **Page preview and diagnostics update (2026-11-27):** Page composition now has a nested safe structural preview for common text, button, link, asset, layout, collection, and component-instance primitives. Unsupported kinds receive a labeled structural fallback. Buttons are disabled and actions/data remain inert; this is not browser-accurate rendering. The requested semantic diagnostic categories are implemented and tested. Workspace controls now receive a visible keyboard focus ring; a complete keyboard-only audit, repeated desktop sampling, and isolated IPC/render/frame-time measurements remain outstanding.
+- **Baseline update (2026-11-27):** Latest three-run Rust release benchmark medians at 2,000 resources: open/index 675.07 ms, save 19.86 ms, watcher update 13.88 ms, snapshot serialization 1.883 ms, and test-process working set 17.98 MiB. Windows watcher-relative paths normalize separators before hidden-path filtering; existing directories are ignored when file events identify the change, while deleted directory paths still trigger reconciliation. Regression coverage checks suppressed atomic-write events, directory renames by stable identity, and Windows hidden/temp paths. Full desktop measurements remain one-run observations.
+- **Graph-core baseline (2026-11-27):** Latest five Node runs per size measure graph projection and viewport culling plus modeled snapshot bytes. At 2,000 resources the medians are 2.160 ms projection and 0.113 ms culling; this does not measure Tauri wire bytes, Svelte DOM work, SVG paint, or frame time.
+- **Atlas lenses:** Overview, navigation, composition, behavior, components, design, architecture, documentation, tokens, assets, data, and requirements filter projections of the canonical resource/reference index. Saved views validate these lens IDs; legacy `all` remains accepted as the overview alias.
+- **Nested composition editor (2026-11-27):** Page elements can be added under a selected parent, reordered among siblings, indented beneath the previous sibling, outdented after their parent, edited, and removed. Removing a subtree also removes interactions sourced by its local element IDs in the same fingerprint-checked page patch. The primitive picker now covers layout, content, action, form, navigation, overlay, and state shapes; previews remain data-only.
+- **Page details:** Route, purpose, and access are now editable alongside the page title and composition. Route validation and duplicate-route findings remain part of the normal indexed diagnostics.
+- **Interaction outline (2026-11-27):** Page interactions now have safe typed controls for local element source, event, action type, page destination, endpoint operation, notification message, and state name. Add/remove and edits use the existing fingerprint-checked resource patch. Complex action payloads and unsupported action types remain available in the advanced JSON editor; all action descriptions stay inert. Pure helpers and tests ensure unknown action fields and unrelated interaction data survive edits.
+- **Conflict merge (2026-11-27):** Conflict review now extracts resource objects from standalone and collection source files and accepts a base resource snapshot with a typed edit. Non-overlapping JSON-object edits auto-merge; overlapping paths, including concurrently changed arrays, require an explicit external/intended choice. Older or malformed records without extractable resources retain the manual JSON fallback. Rust integration coverage verifies collection-member merge and preservation of sibling metadata.
+- **Editor draft recovery (2026-11-27):** Resource-scoped editor drafts are keyed by vault path and identity, retained across selected-resource changes and vault close/reopen, and paired with their opening fingerprint/base value. A watcher update no longer rehydrates over the active draft. A visible stale-source alert warns that saving will use conflict recovery; successful saves and explicit conflict resolutions advance the stored base.
+- **Lens and relationship completion (2026-11-27):** Atlas implements the requested overview, navigation, composition, behavior, components, design, architecture, and documentation lenses, plus token/assets/data/requirements filters. Explicit relationship resources support fingerprint-checked endpoint/type edits; a typed label appears on the derived graph edge. A copy-and-clean regression test reopens a copied sample vault after deleting `.graphite/` and confirms all 36 identities and reference indexes reconstruct.
+- **Aggregate relationship clarity:** Aggregate edge tooltips identify whether typed references or explicit relationships were combined. Aggregate edges remain presentation-only; the source resources are edited individually.
+- **Generic resource fields:** Known kinds without a dedicated editor expose a JSON field editor gated by the internal resource registry. `kind`, `id`, and `name` remain controlled identity fields; partial patches preserve all unedited and unknown source fields. Unknown kinds are visibly read-only.
+- **Release serialization baseline:** The Rust benchmark now measures serialized `VaultSnapshot` command-result bytes and median `serde_json` serialization time. For 2,000 resources it measured 1,181,730 bytes and 1.823 ms; Tauri/WebView transport, frontend decode, and render remain outside that measurement.
+- **Invalid resource envelopes:** A JSON file or collection member that declares `kind` but fails envelope validation produces `INVALID_RESOURCE`. Incremental scanning retains the last valid indexed resource as stale until the source becomes valid or is removed; unrelated JSON without a resource kind remains ignored. Current release benchmark values and ranges supersede earlier baseline notes in this document and are recorded in `performance-baselines.md`.
+
+### Atlas-first workspace presentation (2026-11-27)
+
+The Atlas board has docked project navigation at desktop widths and a context inspector for the selected resource. Narrow windows keep the rail and inspector as overlays. The canvas continues to own the active view, graph geometry, and viewport. The Atlas view imports a prefixed Tailwind utility stylesheet that scans only its own source. Global styling and semantic tokens continue to use native CSS.
+
+The opening surface is now the application flow. The vault snapshot exposes the manifest's optional entry identity. `pageFlowCore.ts` projects pages and their authored element navigation, including conditional action branches, into directional wires on the shared canvas. Duplicate declarations from the same element to the same destination share a visual wire. The initial arrangement follows navigation from the entry page, and saved positions override the automatic layout. The map fits on opening and preserves in-session scope viewports during navigation.
+
+- The vault chooser opens the full workspace. Atlas presents the application flow first. The top navigation and command palette provide access to contextual views.
+- Collection navigation filters the canvas to the chosen context. Pages open into ordered composition previews, components into a component archive, design tokens/themes into a design board, and assets into safe asset cards. Breadcrumbs, back/forward, resource tabs, and `Ctrl+K` provide navigation; scope navigation keeps its own viewport while resource tabs retain their existing viewport state.
+- Resource details and diagnostics are on-demand overlays. The inspector exposes incoming and outgoing references, with raw source JSON collapsed. Canvas drag/selection remains presentation state until an explicit edit action writes a typed mutation.
+- Color swatches accept only bounded CSS color syntax. Theme previews resolve token references with cycle/depth guards. Asset cards load previews lazily through the vault asset IPC path; SVG continues through the existing sanitizer.
+- The application root mounts `WindowChrome.svelte` because the main Tauri window has native decorations disabled. This provides minimize/maximize/close, double-click maximize, and a draggable header while the window remains resizable.
+- **Current limits:** These contextual views are an initial UX correction, not a finished canvas-native authoring workflow. Inline editing of every page primitive, broad keyboard-only accessibility, small-window and large-graph visual review, and a fresh Windows workflow walkthrough remain unverified. No computer-use automation was used for this increment.
