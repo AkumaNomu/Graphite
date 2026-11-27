@@ -21,9 +21,7 @@
       "name": "Landing",
       "purpose": "Introduce the student community and guide visitors to sign in or register.",
       "route": "/",
-      "states": [
-        "default"
-      ]
+      "states": ["default"]
     },
     {
       "children": [
@@ -41,11 +39,7 @@
       "name": "Sign in",
       "purpose": "Authenticate an existing member.",
       "route": "/sign-in",
-      "states": [
-        "default",
-        "loading",
-        "error"
-      ]
+      "states": ["default", "loading", "error"]
     },
     {
       "children": [
@@ -83,11 +77,7 @@
       "name": "Registration",
       "purpose": "Create a member account.",
       "route": "/register",
-      "states": [
-        "default",
-        "loading",
-        "error"
-      ]
+      "states": ["default", "loading", "error"]
     },
     {
       "access": "authenticated",
@@ -139,12 +129,7 @@
       "kind": "page",
       "name": "Home",
       "route": "/home",
-      "states": [
-        "default",
-        "loading",
-        "empty",
-        "error"
-      ]
+      "states": ["default", "loading", "empty", "error"]
     },
     {
       "children": [
@@ -174,12 +159,7 @@
       "kind": "page",
       "name": "Search",
       "route": "/search",
-      "states": [
-        "default",
-        "loading",
-        "empty",
-        "error"
-      ]
+      "states": ["default", "loading", "empty", "error"]
     },
     {
       "children": [
@@ -198,11 +178,7 @@
       "kind": "page",
       "name": "Profile",
       "route": "/profile/:userId",
-      "states": [
-        "default",
-        "loading",
-        "error"
-      ]
+      "states": ["default", "loading", "error"]
     },
     {
       "children": [
@@ -221,11 +197,7 @@
       "kind": "page",
       "name": "Settings",
       "route": "/settings",
-      "states": [
-        "default",
-        "saving",
-        "error"
-      ]
+      "states": ["default", "saving", "error"]
     }
   ]
 }

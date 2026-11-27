@@ -31,20 +31,14 @@
           "type": "string"
         }
       },
-      "states": [
-        "default",
-        "scrolled"
-      ],
+      "states": ["default", "scrolled"],
       "tokens": {
         "background": {
           "id": "color.surface",
           "kind": "token"
         }
       },
-      "variants": [
-        "default",
-        "compact"
-      ]
+      "variants": ["default", "compact"]
     },
     {
       "category": "navigation",
@@ -110,11 +104,7 @@
           "type": "string"
         }
       },
-      "sizes": [
-        "sm",
-        "md",
-        "lg"
-      ],
+      "sizes": ["sm", "md", "lg"],
       "states": [
         "default",
         "hover",
@@ -133,11 +123,7 @@
           "kind": "token"
         }
       },
-      "variants": [
-        "primary",
-        "secondary",
-        "ghost"
-      ]
+      "variants": ["primary", "secondary", "ghost"]
     },
     {
       "category": "forms",
@@ -172,18 +158,11 @@
           "type": "number"
         }
       },
-      "states": [
-        "default",
-        "loading",
-        "error"
-      ]
+      "states": ["default", "loading", "error"]
     },
     {
       "category": "forms",
-      "events": [
-        "submit",
-        "invalid"
-      ],
+      "events": ["submit", "invalid"],
       "id": "login-form",
       "kind": "component",
       "name": "Login form",
@@ -200,10 +179,7 @@
     },
     {
       "category": "forms",
-      "events": [
-        "submit",
-        "invalid"
-      ],
+      "events": ["submit", "invalid"],
       "id": "registration-form",
       "kind": "component",
       "name": "Registration form",
