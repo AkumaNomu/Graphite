@@ -171,6 +171,13 @@
   const updateComponentProp = controller.updateComponentProp;
   const updateResourceListViewport = controller.updateResourceListViewport;
   let diagnosticsOpen = $state(false);
+  let selectedTheme = $state("");
+  let documentScroll = $state<Record<string, number>>({});
+
+  function restoreDocumentScroll(node: HTMLElement, scope: string) {
+    if (["design", "assets", "components"].includes(scope))
+      node.scrollTop = documentScroll[scope] ?? 0;
+  }
 
   function handleCanvasDoubleClick(event: MouseEvent): void {
     const target = event.target as HTMLElement | null;
@@ -210,7 +217,7 @@
     if (!tokens || typeof tokens !== "object" || Array.isArray(tokens)) {
       return [];
     }
-    return Object.entries(tokens as Record<string, unknown>).slice(0, 6);
+    return Object.entries(tokens as Record<string, unknown>);
   }
 
   function displayTokenValue(value: unknown): string {
@@ -737,15 +744,24 @@
               {/if}
             {/each}
             {#each openTabs as resource (resource.identity)}
-              <button
-                type="button"
-                role="tab"
-                aria-selected={selectedIdentity === resource.identity}
-                class:active={selectedIdentity === resource.identity}
-                title={`${resource.kind}: ${resource.name}`}
-                onclick={() => navigateResource(resource.identity)}
-                >{resource.name}</button
-              >
+              <div class="atlas-open-tab">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={selectedIdentity === resource.identity}
+                  class:active={selectedIdentity === resource.identity}
+                  title={`${resource.kind}: ${resource.name}`}
+                  onclick={() => navigateResource(resource.identity)}
+                  >{resource.name}</button
+                >
+                <button
+                  type="button"
+                  class="atlas-tab-close"
+                  aria-label={`Close ${resource.name}`}
+                  onclick={() => closeResourceTab(resource.identity)}
+                  ><Icon name="close" size={14} /></button
+                >
+              </div>
             {/each}
           </div>
           <section class="atlas-saved-views" aria-label="Saved views">
@@ -1233,369 +1249,395 @@
                 </g>
               </svg>
             {/if}
-            <div
-              class="atlas-content-layer"
-              class:document-layer={["design", "assets", "components"].includes(
-                atlasScope,
-              )}
-              style:transform={["design", "assets", "components"].includes(
-                atlasScope,
-              )
-                ? "none"
-                : "translate(" +
-                  controller.graphPanX +
-                  "px, " +
-                  controller.graphPanY +
-                  "px) scale(" +
-                  graphZoom +
-                  ")"}
-            >
-              {#if pageFlow}
-                {#if !pageFlow.pageCount}<p class="flow-empty">
-                    Double-click the canvas to add a page.
-                  </p>{/if}
-              {:else if atlasScope === "composition" && selected}
-                <div class="composition-canvas">
-                  <div class="composition-canvas-heading">
-                    <span class="composition-route"
-                      >{String(selected.value.route ?? "Route not set")}</span
-                    >
-                    <h1>{selected.name}</h1>
-                    <p>
-                      {String(selected.value.purpose ?? "Page composition")}
-                    </p>
-                    {#if Array.isArray(selected.value.states) && selected.value.states.length > 0}
-                      <div class="composition-states" aria-label="Page states">
-                        {#each selected.value.states as state, stateIndex (`${String((state as Record<string, unknown>)?.id ?? stateIndex)}`)}
-                          <span
-                            >{String(
-                              (state as Record<string, unknown>)?.name ??
-                                (state as Record<string, unknown>)?.id ??
-                                "Unnamed state",
-                            )}</span
-                          >
-                        {/each}
-                      </div>
-                    {/if}
-                  </div>
-                  <div
-                    class="composition-schematic"
-                    aria-label="Ordered page elements"
-                  >
-                    {#if pageChildren.length === 0}
-                      <p class="composition-placeholder">
-                        This page has no elements yet.
+            {#key atlasScope}
+              <div
+                use:restoreDocumentScroll={atlasScope}
+                onscroll={(event) => {
+                  if (["design", "assets", "components"].includes(atlasScope))
+                    documentScroll[atlasScope] = event.currentTarget.scrollTop;
+                }}
+                class="atlas-content-layer"
+                class:document-layer={[
+                  "design",
+                  "assets",
+                  "components",
+                ].includes(atlasScope)}
+                style:transform={["design", "assets", "components"].includes(
+                  atlasScope,
+                )
+                  ? "none"
+                  : "translate(" +
+                    controller.graphPanX +
+                    "px, " +
+                    controller.graphPanY +
+                    "px) scale(" +
+                    graphZoom +
+                    ")"}
+              >
+                {#if pageFlow}
+                  {#if !pageFlow.pageCount}<p class="flow-empty">
+                      Double-click the canvas to add a page.
+                    </p>{/if}
+                {:else if atlasScope === "composition" && selected}
+                  <div class="composition-canvas">
+                    <div class="composition-canvas-heading">
+                      <span class="composition-route"
+                        >{String(selected.value.route ?? "Route not set")}</span
+                      >
+                      <h1>{selected.name}</h1>
+                      <p>
+                        {String(selected.value.purpose ?? "Page composition")}
                       </p>
-                    {:else}
-                      {#key selected.identity}
-                        {@render editCompositionRows(pageChildren, 0)}
-                      {/key}
-                    {/if}
-                    <button
-                      type="button"
-                      class="composition-add"
-                      onclick={() => void addQuickPageButton()}
-                      >+ Add button</button
-                    >
-                    >
-                    {#if componentResources.length}
-                      <label class="composition-insert">
-                        Insert component
-                        <select
-                          onchange={(event) => {
-                            const identity = event.currentTarget.value;
-                            event.currentTarget.value = "";
-                            if (identity) void addComponentInstance(identity);
-                          }}
+                      {#if Array.isArray(selected.value.states) && selected.value.states.length > 0}
+                        <div
+                          class="composition-states"
+                          aria-label="Page states"
                         >
-                          <option value="">Choose a component</option>
-                          {#each componentResources as component (component.identity)}
-                            <option value={component.identity}
-                              >{component.name}</option
+                          {#each selected.value.states as state, stateIndex (`${String((state as Record<string, unknown>)?.id ?? stateIndex)}`)}
+                            <span
+                              >{String(
+                                (state as Record<string, unknown>)?.name ??
+                                  (state as Record<string, unknown>)?.id ??
+                                  "Unnamed state",
+                              )}</span
                             >
                           {/each}
-                        </select>
-                      </label>
-                    {/if}
-                  </div>
-                </div>
-              {:else if atlasScope === "assets"}
-                <div class="asset-document" aria-label="Asset collection">
-                  <div class="design-heading">
-                    <div>
-                      <h1>Assets</h1>
-                      <p>Project assets</p>
+                        </div>
+                      {/if}
                     </div>
-                    <button
-                      type="button"
-                      class="quiet-button"
-                      onclick={() => controller.openQuickCreate("asset")}
-                      ><Icon name="plus" size={15} /> Add asset</button
+                    <div
+                      class="composition-schematic"
+                      aria-label="Ordered page elements"
                     >
+                      {#if pageChildren.length === 0}
+                        <p class="composition-placeholder">
+                          This page has no elements yet.
+                        </p>
+                      {:else}
+                        {#key selected.identity}
+                          {@render editCompositionRows(pageChildren, 0)}
+                        {/key}
+                      {/if}
+                      <button
+                        type="button"
+                        class="composition-add"
+                        onclick={() => void addQuickPageButton()}
+                        >+ Add button</button
+                      >
+                      >
+                      {#if componentResources.length}
+                        <label class="composition-insert">
+                          Insert component
+                          <select
+                            onchange={(event) => {
+                              const identity = event.currentTarget.value;
+                              event.currentTarget.value = "";
+                              if (identity) void addComponentInstance(identity);
+                            }}
+                          >
+                            <option value="">Choose a component</option>
+                            {#each componentResources as component (component.identity)}
+                              <option value={component.identity}
+                                >{component.name}</option
+                              >
+                            {/each}
+                          </select>
+                        </label>
+                      {/if}
+                    </div>
                   </div>
-                  {#each ["Logos", "Icons", "Images", "Illustrations", "Fonts", "Other resources"] as group (group)}
-                    {@const assets = currentCollectionResources.filter(
-                      (asset) => {
-                        const type = String(
-                          asset.value.type ?? "",
-                        ).toLowerCase();
-                        const tags = Array.isArray(asset.value.tags)
-                          ? asset.value.tags.map(String)
-                          : [];
-                        const category = type.includes("logo")
-                          ? "Logos"
-                          : type.includes("icon")
-                            ? "Icons"
-                            : type.includes("font")
-                              ? "Fonts"
-                              : type.includes("illustration") ||
-                                  tags.includes("illustration")
-                                ? "Illustrations"
-                                : type.includes("image")
-                                  ? "Images"
-                                  : "Other resources";
-                        return category === group;
-                      },
-                    )}
-                    {#if assets.length}
+                {:else if atlasScope === "assets"}
+                  <div class="asset-document" aria-label="Asset collection">
+                    <div class="design-heading">
+                      <div>
+                        <h1>Assets</h1>
+                        <p>Project assets</p>
+                      </div>
+                      <button
+                        type="button"
+                        class="quiet-button"
+                        onclick={() => controller.openQuickCreate("asset")}
+                        ><Icon name="plus" size={15} /> Add asset</button
+                      >
+                    </div>
+                    {#each ["Logos", "Icons", "Images", "Illustrations", "Fonts", "Other resources"] as group (group)}
+                      {@const assets = currentCollectionResources.filter(
+                        (asset) => {
+                          const type = String(
+                            asset.value.type ?? "",
+                          ).toLowerCase();
+                          const tags = Array.isArray(asset.value.tags)
+                            ? asset.value.tags.map(String)
+                            : [];
+                          const category = type.includes("logo")
+                            ? "Logos"
+                            : type.includes("icon")
+                              ? "Icons"
+                              : type.includes("font")
+                                ? "Fonts"
+                                : type.includes("illustration") ||
+                                    tags.includes("illustration")
+                                  ? "Illustrations"
+                                  : type.includes("image")
+                                    ? "Images"
+                                    : "Other resources";
+                          return category === group;
+                        },
+                      )}
+                      {#if assets.length}
+                        <section class="design-section">
+                          <h2>{group}</h2>
+                          <div class="asset-category-grid">
+                            {#each assets as asset (asset.identity)}
+                              <AtlasAssetCard
+                                handle={snapshot.handle}
+                                identity={asset.identity}
+                                name={asset.name}
+                                path={String(
+                                  asset.value.path ?? "Asset path not set",
+                                )}
+                                assetType={String(asset.value.type ?? "asset")}
+                                selected={selectedIdentity === asset.identity}
+                                onOpen={navigateResource}
+                              />
+                            {/each}
+                          </div>
+                        </section>
+                      {/if}
+                    {/each}
+                    {#if !currentCollectionResources.length}<p
+                        class="atlas-empty-scope"
+                      >
+                        No assets in this vault yet.
+                      </p>{/if}
+                  </div>
+                {:else if atlasScope === "components"}
+                  <div class="component-document" aria-label="Components">
+                    <div class="design-heading">
+                      <div>
+                        <h1>Components</h1>
+                        <p>Reusable definitions</p>
+                      </div>
+                      <button
+                        type="button"
+                        class="quiet-button"
+                        onclick={() => controller.openQuickCreate("component")}
+                        ><Icon name="plus" size={15} /> Add component</button
+                      >
+                    </div>
+                    {#each [...new Set(componentResources.map( (item) => String(item.value.category ?? "Other") ))].sort() as category (category)}
                       <section class="design-section">
-                        <h2>{group}</h2>
-                        <div class="asset-category-grid">
-                          {#each assets as asset (asset.identity)}
-                            <AtlasAssetCard
-                              handle={snapshot.handle}
-                              identity={asset.identity}
-                              name={asset.name}
-                              path={String(
-                                asset.value.path ?? "Asset path not set",
-                              )}
-                              assetType={String(asset.value.type ?? "asset")}
-                              selected={selectedIdentity === asset.identity}
-                              onOpen={navigateResource}
-                            />
+                        <h2>{category}</h2>
+                        <div class="component-list">
+                          {#each componentResources.filter((item) => String(item.value.category ?? "Other") === category) as component (component.identity)}
+                            {@const children = Array.isArray(
+                              component.value.children,
+                            )
+                              ? component.value.children
+                              : []}
+                            {@const variants = Array.isArray(
+                              component.value.variants,
+                            )
+                              ? component.value.variants
+                              : []}
+                            {@const states = Array.isArray(
+                              component.value.states,
+                            )
+                              ? component.value.states
+                              : []}
+                            <button
+                              type="button"
+                              class="component-list-row"
+                              class:selected={selectedIdentity ===
+                                component.identity}
+                              onclick={() => {
+                                controller.selectedIdentity =
+                                  component.identity;
+                                controller.inspectorOpen = true;
+                              }}
+                              ondblclick={() =>
+                                navigateResource(component.identity)}
+                            >
+                              <span
+                                ><strong>{component.name}</strong><small
+                                  >{String(
+                                    component.value.purpose ??
+                                      component.value.description ??
+                                      "Reusable component",
+                                  )}</small
+                                ></span
+                              >
+                              <span>{children.length} elements</span><span
+                                >{variants.length} variants</span
+                              ><span>{states.length} states</span><span
+                                >{(
+                                  snapshot.reverseReferences[
+                                    component.identity
+                                  ] ?? []
+                                ).length} uses</span
+                              >
+                            </button>
                           {/each}
                         </div>
                       </section>
-                    {/if}
-                  {/each}
-                  {#if !currentCollectionResources.length}<p
-                      class="atlas-empty-scope"
-                    >
-                      No assets in this vault yet.
-                    </p>{/if}
-                </div>
-              {:else if atlasScope === "components"}
-                <div
-                  class="atlas-component-grid"
-                  aria-label="Component archive"
-                >
-                  {#each componentResources as component (component.identity)}
-                    {@const children = Array.isArray(component.value.children)
-                      ? component.value.children.filter(
-                          (item): item is Record<string, unknown> =>
-                            Boolean(item) &&
-                            typeof item === "object" &&
-                            !Array.isArray(item),
-                        )
-                      : []}
-                    {@const variants = Array.isArray(component.value.variants)
-                      ? component.value.variants
-                      : []}
-                    {@const states = Array.isArray(component.value.states)
-                      ? component.value.states
-                      : []}
-                    {@const usages =
-                      snapshot.reverseReferences[component.identity] ?? []}
-                    <button
-                      type="button"
-                      class="atlas-component-card"
-                      class:selected={selectedIdentity === component.identity}
-                      data-resource-identity={component.identity}
-                      aria-label={`Component ${component.name}`}
-                      onclick={() => {
-                        controller.selectedIdentity = component.identity;
-                        controller.inspectorOpen = true;
-                      }}
-                      ondblclick={() => navigateResource(component.identity)}
-                    >
-                      <span class="component-category"
-                        >{String(component.value.category ?? "COMPONENT")}</span
-                      >
-                      <strong class="component-card-name"
-                        >{component.name}</strong
-                      >
-                      <div class="component-mini-preview">
-                        {#if children.length > 0}
-                          {#each children.slice(0, 4) as child, index (`${String(child.id ?? index)}-${index}`)}
-                            <span>
-                              {String(
-                                (
-                                  child.props as
-                                    Record<string, unknown> | undefined
-                                )?.label ??
-                                  (
-                                    child.props as
-                                      Record<string, unknown> | undefined
-                                  )?.text ??
-                                  child.type ??
-                                  (child.component &&
-                                  typeof child.component === "object"
-                                    ? (
-                                        child.component as Record<
-                                          string,
-                                          unknown
-                                        >
-                                      ).id
-                                    : undefined) ??
-                                  "Element",
-                              ).slice(0, 42)}
-                            </span>
-                          {/each}
-                        {:else}
-                          <span class="component-placeholder"
-                            >No structure defined</span
-                          >
-                        {/if}
-                      </div>
-                      <span class="component-meta">
-                        {#if variants.length > 0}{variants.length} variants{/if}
-                        {#if states.length > 0}
-                          · {states.length} states{/if}
-                      </span>
-                      <span class="component-usage"
-                        >{usages.length}
-                        {usages.length === 1 ? "usage" : "usages"}</span
-                      >
-                    </button>
-                  {:else}
-                    <p class="atlas-empty-scope">
-                      No component definitions yet.
-                    </p>
-                  {/each}
-                </div>
-              {:else if atlasScope === "design"}
-                <div class="design-document" aria-label="Design system">
-                  <div class="design-heading">
-                    <div>
-                      <h1>Design system</h1>
-                      <p>Tokens and themes</p>
-                    </div>
-                    <button
-                      type="button"
-                      class="quiet-button"
-                      onclick={() => controller.openQuickCreate("token")}
-                      ><Icon name="plus" size={15} /> Add token</button
-                    >
+                    {:else}<p class="atlas-empty-scope">
+                        No components yet.
+                      </p>{/each}
                   </div>
-                  {#each DESIGN_GROUPS as group (group)}
-                    {@const tokens = currentCollectionResources.filter(
-                      (resource) =>
-                        resource.kind === "token" &&
-                        designGroup(resource) === group,
-                    )}
-                    {#if tokens.length}
+                {:else if atlasScope === "design"}
+                  <div class="design-document" aria-label="Design system">
+                    <div class="design-heading">
+                      <div>
+                        <h1>Design system</h1>
+                        <p>Tokens and themes</p>
+                      </div>
+                      <button
+                        type="button"
+                        class="quiet-button"
+                        onclick={() => controller.openQuickCreate("token")}
+                        ><Icon name="plus" size={15} /> Add token</button
+                      >
+                    </div>
+                    {#each DESIGN_GROUPS as group (group)}
+                      {@const tokens = currentCollectionResources.filter(
+                        (resource) =>
+                          resource.kind === "token" &&
+                          designGroup(resource) === group,
+                      )}
+                      {#if tokens.length}
+                        <section class="design-section">
+                          <h2>{group}</h2>
+                          {#if group.includes("colors")}
+                            <div class="palette-list">
+                              {#each tokens as token (token.identity)}
+                                {@const resolved = resolveDesignToken(
+                                  token,
+                                  designTokenMap,
+                                )}
+                                {@const color = safeCssColor(resolved.value)}
+                                <button
+                                  type="button"
+                                  class="palette-item"
+                                  class:selected={selectedIdentity ===
+                                    token.identity}
+                                  onclick={() => {
+                                    controller.selectedIdentity =
+                                      token.identity;
+                                    controller.inspectorOpen = true;
+                                  }}
+                                >
+                                  <span
+                                    class="palette-swatch"
+                                    style:background={color ?? "transparent"}
+                                  ></span>
+                                  <strong>{token.name}</strong>
+                                  <small
+                                    >{resolved.error ??
+                                      displayTokenValue(resolved.value)}</small
+                                  >
+                                  {#if resolved.alias}<small
+                                      >→ {resolved.alias}</small
+                                    >{/if}
+                                </button>
+                              {/each}
+                            </div>
+                          {:else}
+                            <div class="design-rows">
+                              {#each tokens as token (token.identity)}
+                                {@const resolved = resolveDesignToken(
+                                  token,
+                                  designTokenMap,
+                                )}
+                                <button
+                                  type="button"
+                                  class="design-row"
+                                  class:selected={selectedIdentity ===
+                                    token.identity}
+                                  onclick={() => {
+                                    controller.selectedIdentity =
+                                      token.identity;
+                                    controller.inspectorOpen = true;
+                                  }}
+                                >
+                                  <strong>{token.name}</strong>
+                                  <span
+                                    >{resolved.alias
+                                      ? "→ " + resolved.alias
+                                      : String(
+                                          token.value.type ?? "Value",
+                                        )}</span
+                                  >
+                                  <span
+                                    >{resolved.error ??
+                                      (Array.isArray(resolved.value)
+                                        ? resolved.value.join(", ")
+                                        : displayTokenValue(
+                                            resolved.value,
+                                          ))}</span
+                                  >
+                                </button>
+                              {/each}
+                            </div>
+                          {/if}
+                        </section>
+                      {/if}
+                    {/each}
+                    {#if currentCollectionResources.some((resource) => resource.kind === "theme")}
                       <section class="design-section">
-                        <h2>{group}</h2>
-                        {#if group.includes("colors")}
-                          <div class="palette-list">
-                            {#each tokens as token (token.identity)}
-                              {@const resolved = resolveDesignToken(
-                                token,
-                                designTokenMap,
-                              )}
-                              {@const color = safeCssColor(resolved.value)}
-                              <button
-                                type="button"
-                                class="palette-item"
-                                class:selected={selectedIdentity ===
-                                  token.identity}
-                                onclick={() => {
-                                  controller.selectedIdentity = token.identity;
-                                  controller.inspectorOpen = true;
-                                }}
+                        <h2>Themes</h2>
+                        <label class="theme-selector"
+                          >Theme <select bind:value={selectedTheme}>
+                            <option value="">Choose a theme</option>
+                            {#each currentCollectionResources.filter((resource) => resource.kind === "theme") as theme (theme.identity)}
+                              <option value={theme.identity}
+                                >{theme.name}</option
                               >
-                                <span
-                                  class="palette-swatch"
-                                  style:background={color ?? "transparent"}
-                                ></span>
-                                <strong>{token.name}</strong>
-                                <small
-                                  >{resolved.error ??
-                                    displayTokenValue(resolved.value)}</small
-                                >
-                                {#if resolved.alias}<small
-                                    >→ {resolved.alias}</small
-                                  >{/if}
-                              </button>
                             {/each}
-                          </div>
-                        {:else}
+                          </select></label
+                        >
+                        {#each currentCollectionResources.filter((resource) => resource.identity === selectedTheme && resource.kind === "theme") as theme (theme.identity)}
                           <div class="design-rows">
-                            {#each tokens as token (token.identity)}
-                              {@const resolved = resolveDesignToken(
-                                token,
-                                designTokenMap,
-                              )}
-                              <button
-                                type="button"
-                                class="design-row"
-                                class:selected={selectedIdentity ===
-                                  token.identity}
-                                onclick={() => {
-                                  controller.selectedIdentity = token.identity;
-                                  controller.inspectorOpen = true;
-                                }}
-                              >
-                                <strong>{token.name}</strong>
-                                <span
-                                  >{resolved.alias
-                                    ? "→ " + resolved.alias
-                                    : String(token.value.type ?? "Value")}</span
-                                >
-                                <span
-                                  >{resolved.error ??
-                                    (Array.isArray(resolved.value)
-                                      ? resolved.value.join(", ")
-                                      : displayTokenValue(
-                                          resolved.value,
-                                        ))}</span
-                                >
-                              </button>
+                            {#each themeEntries(theme) as [key, value] (key)}
+                              <div class="design-row">
+                                <strong>{key}</strong>
+                                {#if selectedIdentity === theme.identity}
+                                  <input
+                                    aria-label={`${theme.name} ${key} override`}
+                                    value={displayTokenValue(value)}
+                                    onchange={(event) =>
+                                      void controller.updateThemeToken(
+                                        theme.identity,
+                                        key,
+                                        event.currentTarget.value,
+                                      )}
+                                  />
+                                {:else}
+                                  <span>{displayTokenValue(value)}</span>
+                                  <button
+                                    type="button"
+                                    class="quiet-button"
+                                    onclick={() => {
+                                      controller.selectedIdentity =
+                                        theme.identity;
+                                      controller.inspectorOpen = true;
+                                    }}>Edit theme</button
+                                  >
+                                {/if}
+                              </div>
                             {/each}
                           </div>
-                        {/if}
+                        {/each}
                       </section>
                     {/if}
-                  {/each}
-                  {#if currentCollectionResources.some((resource) => resource.kind === "theme")}
-                    <section class="design-section">
-                      <h2>Themes</h2>
-                      <div class="design-rows">
-                        {#each currentCollectionResources.filter((resource) => resource.kind === "theme") as theme (theme.identity)}
-                          <button
-                            type="button"
-                            class="design-row"
-                            onclick={() => {
-                              controller.selectedIdentity = theme.identity;
-                              controller.inspectorOpen = true;
-                            }}
-                          >
-                            <strong>{theme.name}</strong><span
-                              >{themeEntries(theme).length} mappings</span
-                            ><span>Open theme</span>
-                          </button>
-                        {/each}
-                      </div>
-                    </section>
-                  {/if}
-                </div>
-              {:else if currentCollectionResources.length === 0}
-                <div class="atlas-empty-scope">
-                  <span>{atlasScope}</span>
-                  <p>No resources in this view yet.</p>
-                </div>
-              {/if}
-            </div>
+                  </div>
+                {:else if currentCollectionResources.length === 0}
+                  <div class="atlas-empty-scope">
+                    <span>{atlasScope}</span>
+                    <p>No resources in this view yet.</p>
+                  </div>
+                {/if}
+              </div>
+            {/key}
           </div>
           <p class="graph-caption">
             Lines show direct references. Moving and zooming the canvas changes
@@ -5336,6 +5378,30 @@
     background: #211416;
     color: #f1dddd;
   }
+  .atlas-open-tab {
+    display: flex;
+    align-items: center;
+    min-width: 0;
+  }
+  .atlas-open-tab [role="tab"] {
+    flex: 1;
+    min-width: 0;
+  }
+  .atlas-tab-close {
+    display: grid;
+    place-items: center;
+    flex: 0 0 26px;
+    height: 26px;
+    border: 0;
+    border-radius: 5px;
+    background: transparent;
+    color: var(--color-text-secondary);
+    cursor: pointer;
+  }
+  .atlas-tab-close:hover {
+    background: var(--color-bg-subtle);
+    color: var(--color-text-primary);
+  }
   .atlas-scope-controls {
     display: flex;
     gap: 3px;
@@ -5408,6 +5474,56 @@
     inset: 0;
     transform-origin: 0 0;
     pointer-events: none;
+  }
+  .component-document {
+    max-width: 1200px;
+    padding: 26px 32px 100px;
+  }
+  .component-list-row {
+    display: grid;
+    grid-template-columns: minmax(130px, 1fr) repeat(4, auto);
+    gap: 18px;
+    align-items: center;
+    width: 100%;
+    padding: 14px 8px;
+    border: 0;
+    border-bottom: 1px solid #302c2c;
+    color: var(--color-text-secondary);
+    background: transparent;
+    text-align: left;
+    cursor: pointer;
+  }
+  .component-list-row strong,
+  .component-list-row small {
+    display: block;
+    overflow-wrap: anywhere;
+  }
+  .component-list-row strong {
+    color: var(--color-text-primary);
+    font-size: 14px;
+  }
+  .component-list-row small {
+    margin-top: 4px;
+    font-size: 12px;
+  }
+  .component-list-row:hover,
+  .component-list-row.selected {
+    background: #211719;
+  }
+  .theme-selector {
+    display: flex;
+    gap: 12px;
+    align-items: center;
+  }
+  @media (max-width: 800px) {
+    .component-list-row {
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+    }
+    .design-row {
+      grid-template-columns: 1fr;
+      gap: 4px;
+    }
   }
   .asset-document {
     max-width: 1200px;

@@ -1044,7 +1044,10 @@ export function createBlueprintWorkspaceController() {
           ? "composition"
           : scope;
     inspectorOpen = true;
-    if (!openResourceTabs.includes(identity)) {
+    if (
+      (resource.kind === "page" || resource.kind === "component") &&
+      !openResourceTabs.includes(identity)
+    ) {
       openResourceTabs = [...openResourceTabs, identity].slice(-16);
     }
     activateResource(identity);
@@ -1983,6 +1986,29 @@ export function createBlueprintWorkspaceController() {
     } catch (cause) {
       error = classifyError(cause, { source: "vault:save-theme" });
     }
+  }
+
+  async function updateThemeToken(
+    themeIdentity: string,
+    key: string,
+    value: string,
+  ): Promise<void> {
+    const theme = snapshot?.resources.find(
+      (resource) =>
+        resource.identity === themeIdentity && resource.kind === "theme",
+    );
+    if (!theme || selectedIdentity !== themeIdentity) return;
+    const tokens =
+      theme.value.tokens &&
+      typeof theme.value.tokens === "object" &&
+      !Array.isArray(theme.value.tokens)
+        ? (theme.value.tokens as Record<string, unknown>)
+        : {};
+    const trimmed = value.trim();
+    const next = trimmed.startsWith("token:")
+      ? { kind: "token", id: trimmed.slice(6) }
+      : value;
+    await saveResourcePatch({ tokens: { ...tokens, [key]: next } });
   }
 
   async function saveAssetMetadata(): Promise<void> {
@@ -3566,6 +3592,7 @@ export function createBlueprintWorkspaceController() {
     createPagePrimitive,
     saveTokenValue,
     saveThemeTokens,
+    updateThemeToken,
     saveAssetMetadata,
     parseTokenDraft,
     addComponentProp,
