@@ -3490,7 +3490,7 @@
               )}
               {@const pageAccess = controller.pageAccessDraft}
               {@const pageParentFrameId =
-                boardRead?.board.positions[selected.identity]?.parentFrameId}
+                controller.pageParentFrameId}
               {@const inheritedPageAccess = pageParentFrameId ? pageAccess : null}
               {#if pageInspectorTab === "overview"}
                 <section class="page-spec-summary" aria-label="Page summary">

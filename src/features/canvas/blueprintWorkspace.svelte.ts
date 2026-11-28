@@ -6766,6 +6766,11 @@ export function createBlueprintWorkspaceController() {
     get pageAccessDraft() {
       return selectedPageAccess;
     },
+    get pageParentFrameId() {
+      return selected?.kind === "page"
+        ? (boardRead?.board.positions[selected.identity]?.parentFrameId ?? null)
+        : null;
+    },
     set pageAccessDraft(value: typeof pageAccessDraft) {
       if (
         !selected ||
