@@ -32,7 +32,7 @@ export function compositionComponentIdentity(
 /** Read legacy string variants and named variant records without rewriting either. */
 export function componentVariantOptions(
   value: unknown,
-): { id: string; name: string }[] {
+): { id: string; name: string; description?: string }[] {
   if (!Array.isArray(value)) return [];
   const seen = new Set<string>();
   return value.flatMap((item) => {
@@ -48,6 +48,10 @@ export function componentVariantOptions(
           : "";
     if (!id || seen.has(id)) return [];
     seen.add(id);
+    const description =
+      typeof record?.description === "string" && record.description.trim()
+        ? record.description.trim()
+        : undefined;
     return [
       {
         id,
@@ -55,6 +59,7 @@ export function componentVariantOptions(
           typeof record?.name === "string" && record.name.trim()
             ? record.name
             : id,
+        ...(description ? { description } : {}),
       },
     ];
   });
@@ -121,6 +126,16 @@ export function setCompositionVariant(
   const updated = { ...element };
   if (variantId) updated.variantId = variantId;
   else delete updated.variantId;
+  return updated;
+}
+
+export function setCompositionVisibilityCondition(
+  element: BlueprintCompositionElement,
+  condition: string,
+): BlueprintCompositionElement {
+  const updated = { ...element };
+  if (condition.trim()) updated.visibilityCondition = condition.trim();
+  else delete updated.visibilityCondition;
   return updated;
 }
 
@@ -275,6 +290,7 @@ export const BOARD_ELEMENT_KINDS = [
   ["image", "Image"],
   ["icon", "Icon"],
   ["button", "Action"],
+  ["back", "BACK · Previous page"],
   ["collection", "Collection"],
   ["state", "State"],
   ["component", "Component instance"],

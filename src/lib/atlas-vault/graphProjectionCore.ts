@@ -49,7 +49,8 @@ export type BlueprintGraphLens =
   | "tokens"
   | "assets"
   | "data"
-  | "requirements";
+  | "requirements"
+  | "skills";
 
 /** Stable kind bands keep the first overview legible while the graph grows. */
 const KIND_ORDER = [
@@ -251,6 +252,7 @@ export function applyBlueprintGraphLens(
     assets: ["asset"],
     data: ["data", "model", "endpoint"],
     requirements: ["requirement", "documentation"],
+    skills: ["documentation"],
   };
   const included = new Set(
     graph.nodes

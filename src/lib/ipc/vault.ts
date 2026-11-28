@@ -263,6 +263,16 @@ export function getBlueprintVaultSnapshot(
   );
 }
 
+export function setBlueprintEntryPage(
+  handle: string,
+  identity: string,
+): Promise<BlueprintVaultSnapshot> {
+  return invokeCommand<
+    BlueprintVaultSnapshot,
+    { handle: string; identity: string }
+  >("set_blueprint_entry_page", { handle, identity });
+}
+
 export function closeBlueprintVault(handle: string): Promise<void> {
   return invokeCommand<void, { handle: string }>("close_blueprint_vault", {
     handle,

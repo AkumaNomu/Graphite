@@ -53,6 +53,12 @@ export const ATLAS_COLLECTIONS = [
     description: "Requirements and supporting context",
     kinds: ["documentation", "requirement"],
   },
+  {
+    id: "skills",
+    name: "Skills",
+    description: "Project Markdown rules and skill instructions",
+    kinds: ["documentation"],
+  },
 ] as const;
 
 export type AtlasCollectionId = (typeof ATLAS_COLLECTIONS)[number]["id"];
@@ -103,6 +109,7 @@ const SCOPE_KINDS: Readonly<Record<AtlasCollectionId, readonly string[]>> = {
   data: ["model", "endpoint", "data"],
   behavior: ["page", "flow", "state", "endpoint", "relationship"],
   documentation: ["documentation", "requirement"],
+  skills: ["documentation"],
 };
 
 export function projectAtlasScopeGraph(

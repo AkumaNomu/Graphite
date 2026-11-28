@@ -649,37 +649,57 @@ export function projectPageFlow(
     };
   });
   const byIdentity = new Map(nodes.map((node) => [node.page.identity, node]));
+  const incomingPages = new Map<string, string[]>();
+  for (const node of nodes) {
+    for (const link of node.derivedOutgoing) {
+      const incoming = incomingPages.get(link.identity) ?? [];
+      if (!incoming.includes(node.page.identity))
+        incoming.push(node.page.identity);
+      incomingPages.set(link.identity, incoming);
+    }
+  }
   const edges =
     mode === "structural"
       ? nodes.flatMap((node) =>
           node.rows.flatMap((row, index) =>
             row.destinations.flatMap(({ target, conditional, kind }) => {
-              const destination = byIdentity.get(target);
-              if (!destination) return [];
-              const x1 = node.x + PAGE_FLOW_WIDTH - 1;
-              const y1 = node.y + row.y;
-              const x2 = destination.x - 6;
-              const y2 = destination.y + 37;
-              const curve = Math.max(45, Math.abs(x2 - x1) * 0.43);
-              const path =
-                x2 > x1
-                  ? `M ${x1} ${y1} C ${x1 + curve} ${y1}, ${x2 - curve} ${y2}, ${x2} ${y2}`
-                  : `M ${x1} ${y1} C ${x1 + 76} ${y1}, ${x1 + 76} ${node.y - 28}, ${x1} ${node.y - 28} H ${x2 - 24} Q ${x2 - 52} ${node.y - 28} ${x2 - 52} ${y2} H ${x2}`;
-              return [
-                {
-                  id: JSON.stringify([node.page.identity, index, target, kind]),
-                  source: node.page.identity,
-                  target,
-                  conditional,
-                  kind,
-                  x1,
-                  y1,
-                  x2,
-                  y2,
-                  path,
-                  label: row.label + " → " + destination.page.name,
-                },
-              ];
+              const targets =
+                target === "__back__"
+                  ? (incomingPages.get(node.page.identity) ?? [])
+                  : [target];
+              return targets.flatMap((resolvedTarget) => {
+                const destination = byIdentity.get(resolvedTarget);
+                if (!destination) return [];
+                const x1 = node.x + PAGE_FLOW_WIDTH - 1;
+                const y1 = node.y + row.y;
+                const x2 = destination.x - 6;
+                const y2 = destination.y + 37;
+                const curve = Math.max(45, Math.abs(x2 - x1) * 0.43);
+                const path =
+                  x2 > x1
+                    ? `M ${x1} ${y1} C ${x1 + curve} ${y1}, ${x2 - curve} ${y2}, ${x2} ${y2}`
+                    : `M ${x1} ${y1} C ${x1 + 76} ${y1}, ${x1 + 76} ${node.y - 28}, ${x1} ${node.y - 28} H ${x2 - 24} Q ${x2 - 52} ${node.y - 28} ${x2 - 52} ${y2} H ${x2}`;
+                return [
+                  {
+                    id: JSON.stringify([
+                      node.page.identity,
+                      index,
+                      resolvedTarget,
+                      kind,
+                    ]),
+                    source: node.page.identity,
+                    target: resolvedTarget,
+                    conditional,
+                    kind,
+                    x1,
+                    y1,
+                    x2,
+                    y2,
+                    path,
+                    label: row.label + " → " + destination.page.name,
+                  },
+                ];
+              });
             }),
           ),
         )

@@ -1,0 +1,63 @@
+{
+  "kind": "flow",
+  "id": "moderate-post",
+  "name": "Moderation Action Journey",
+  "description": "Role-gated moderation action from /admin.",
+  "sourcePath": "components/moderation-action.tsx",
+  "entryStepId": "open-dialog",
+  "steps": [
+    {
+      "id": "open-dialog",
+      "label": "Open Moderation Dialog",
+      "page": { "kind": "page", "id": "admin" },
+      "rowId": "mod-action-control"
+    },
+    {
+      "id": "submit-mod",
+      "label": "POST /api/moderation",
+      "endpoint": { "kind": "endpoint", "id": "moderation" },
+      "data": [{ "kind": "data", "id": "moderation-actions", "role": "writes" }]
+    },
+    {
+      "id": "mod-saved",
+      "label": "200 Moderation Saved",
+      "page": { "kind": "page", "id": "admin" },
+      "outcome": "success"
+    },
+    {
+      "id": "mod-cancelled",
+      "label": "Moderator Cancelled",
+      "page": { "kind": "page", "id": "admin" },
+      "outcome": "cancelled"
+    },
+    {
+      "id": "mod-failed",
+      "label": "403 Forbidden / Error",
+      "page": { "kind": "page", "id": "admin" },
+      "outcome": "failure"
+    }
+  ],
+  "transitions": [
+    {
+      "from": "open-dialog",
+      "to": "submit-mod",
+      "label": "Confirm",
+      "condition": "canModerate && valid reason"
+    },
+    {
+      "from": "open-dialog",
+      "to": "mod-cancelled",
+      "label": "Cancel"
+    },
+    {
+      "from": "submit-mod",
+      "to": "mod-saved",
+      "label": "200 OK"
+    },
+    {
+      "from": "submit-mod",
+      "to": "mod-failed",
+      "label": "403 / 500"
+    }
+  ]
+}

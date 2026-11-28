@@ -77,6 +77,32 @@ fn show_main_window(app: &AppHandle) {
     }
 }
 
+#[cfg(target_os = "windows")]
+fn disable_webview_autofill(app: &AppHandle) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Settings9;
+    use windows_core::Interface;
+
+    if let Some(window) = app.get_webview_window(window::MAIN_WINDOW_ID)
+        && let Err(err) = window.with_webview(|webview| unsafe {
+            let settings = webview
+                .controller()
+                .CoreWebView2()
+                .and_then(|core| core.Settings())
+                .and_then(|settings| settings.cast::<ICoreWebView2Settings9>());
+            match settings {
+                Ok(settings) => {
+                    if let Err(err) = settings.SetIsGeneralAutofillEnabled(false) {
+                        log::warn!("Could not disable WebView autofill: {err}");
+                    }
+                }
+                Err(err) => log::warn!("Could not access WebView autofill settings: {err}"),
+            }
+        })
+    {
+        log::warn!("Could not configure WebView autofill: {err}");
+    }
+}
+
 fn apply_saved_window_geometry(app: &AppHandle, geom: &WindowGeometry) {
     let Some(win) = app.get_webview_window(window::MAIN_WINDOW_ID) else {
         return;
@@ -377,6 +403,8 @@ pub fn run() {
 
             let settings_snapshot = storage.settings.get().unwrap_or_default();
             apply_saved_window_geometry(handle, &settings_snapshot.window);
+            #[cfg(target_os = "windows")]
+            disable_webview_autofill(handle);
             show_main_window(handle);
 
             let state = AppState::new(storage);
@@ -560,6 +588,7 @@ pub fn run() {
             commands::vault::initialize_blueprint_vault,
             commands::vault::open_blueprint_vault,
             commands::vault::get_blueprint_vault_snapshot,
+            commands::vault::set_blueprint_entry_page,
             commands::vault::close_blueprint_vault,
             commands::vault::poll_blueprint_vault_changes,
             commands::vault::read_blueprint_resource,

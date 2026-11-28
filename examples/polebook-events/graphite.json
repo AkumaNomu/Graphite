@@ -1,0 +1,9 @@
+{
+  "format": "graphite.blueprint",
+  "version": 1,
+  "id": "polebook-events",
+  "name": "Polebook Events & Moderation",
+  "description": "Reference vault for Polebook's event save journey, event creation, and moderation actions (sourced from Lpole).",
+  "platforms": ["web"],
+  "entry": "page:events"
+}

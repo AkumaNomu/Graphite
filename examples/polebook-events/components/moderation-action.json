@@ -1,0 +1,16 @@
+{
+  "kind": "component",
+  "id": "moderation-action",
+  "name": "ModerationAction Dialog",
+  "category": "Moderation",
+  "description": "Confirmation dialog submitting moderation or report actions.",
+  "sourcePath": "components/moderation-action.tsx",
+  "variants": [
+    { "id": "standard", "name": "Moderator Action", "edits": [] },
+    { "id": "report", "name": "Profile Report", "edits": [] }
+  ],
+  "children": [
+    { "id": "mod-trigger", "type": "button", "name": "Moderation Trigger" },
+    { "id": "mod-dialog", "type": "modal", "name": "Confirmation Dialog" }
+  ]
+}

@@ -1,0 +1,69 @@
+{
+  "kind": "page",
+  "id": "events",
+  "name": "Events Feed",
+  "route": "/events",
+  "access": "public",
+  "purpose": "Browse upcoming social and club events, search, filter saved events, and toggle Save.",
+  "sourcePath": "components/pages/events.tsx",
+  "queryParams": [
+    {
+      "name": "q",
+      "description": "Search query across title, description, area, venue, and club"
+    },
+    {
+      "name": "view",
+      "allowedValues": ["all", "interested"],
+      "default": "all",
+      "description": "Filter to saved events when set to interested"
+    },
+    {
+      "name": "kind",
+      "allowedValues": ["social", "club"],
+      "default": "social",
+      "description": "Event feed tab"
+    },
+    { "name": "page", "description": "1-based pagination index (1..1000)" }
+  ],
+  "redirects": [
+    {
+      "id": "interested-requires-auth",
+      "condition": "view == 'interested' && !user",
+      "target": { "kind": "page", "id": "login" },
+      "paramMappings": { "next": "/events?view=interested" }
+    }
+  ],
+  "data": [{ "kind": "data", "id": "campus-events", "role": "reads" }],
+  "states": [
+    {
+      "id": "default",
+      "name": "Upcoming events list",
+      "summary": "Displays up to 20 event cards per page."
+    },
+    {
+      "id": "empty",
+      "name": "Empty state",
+      "condition": "events.length == 0",
+      "summary": "Displays contextual empty state and reset link."
+    }
+  ],
+  "children": [
+    { "id": "events-header", "type": "header", "name": "Events Header" },
+    {
+      "id": "create-event-link",
+      "type": "button",
+      "name": "Create",
+      "action": {
+        "type": "navigate",
+        "target": { "kind": "page", "id": "events-new" }
+      }
+    },
+    {
+      "id": "event-card-save",
+      "name": "Card Save Button",
+      "component": { "kind": "component", "id": "save-event-button" },
+      "variantId": "icon-only",
+      "visibilityCondition": "event.upcoming || event.interested"
+    }
+  ]
+}

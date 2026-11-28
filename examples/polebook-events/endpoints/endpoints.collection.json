@@ -1,0 +1,37 @@
+{
+  "kind": "collection",
+  "id": "polebook-endpoints",
+  "name": "Polebook API Endpoints",
+  "resources": [
+    {
+      "kind": "endpoint",
+      "id": "event-interest",
+      "name": "POST /api/events/:id/interest",
+      "method": "POST",
+      "path": "/api/events/:id/interest",
+      "sourcePath": "src/events.js",
+      "data": [
+        { "kind": "data", "id": "campus-events", "role": "reads" },
+        { "kind": "data", "id": "event-interests", "role": "writes" }
+      ]
+    },
+    {
+      "kind": "endpoint",
+      "id": "create-event",
+      "name": "POST /api/events",
+      "method": "POST",
+      "path": "/api/events",
+      "sourcePath": "src/events.js",
+      "data": [{ "kind": "data", "id": "campus-events", "role": "writes" }]
+    },
+    {
+      "kind": "endpoint",
+      "id": "moderation",
+      "name": "POST /api/moderation",
+      "method": "POST",
+      "path": "/api/moderation",
+      "sourcePath": "src/moderation.js",
+      "data": [{ "kind": "data", "id": "moderation-actions", "role": "writes" }]
+    }
+  ]
+}

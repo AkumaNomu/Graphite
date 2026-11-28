@@ -81,6 +81,18 @@ pub fn get_blueprint_vault_snapshot(
 }
 
 #[tauri::command]
+pub fn set_blueprint_entry_page(
+    state: State<'_, AppState>,
+    handle: String,
+    identity: String,
+) -> Result<VaultSnapshot, IpcError> {
+    state
+        .vaults
+        .set_entry_page(&handle, &identity)
+        .map_err(IpcError::from)
+}
+
+#[tauri::command]
 pub fn close_blueprint_vault(state: State<'_, AppState>, handle: String) -> Result<(), IpcError> {
     state.vaults.close_vault(&handle).map_err(IpcError::from)
 }

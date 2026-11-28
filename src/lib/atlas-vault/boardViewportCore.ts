@@ -67,7 +67,7 @@ export function applyWheelGesture(
         : 1;
 
   if (input.ctrlKey || input.metaKey) {
-    const targetZoom = viewport.zoom * Math.exp(-input.deltaY * unit * 0.0015);
+    const targetZoom = viewport.zoom * Math.exp(-input.deltaY * unit * 0.0007);
     return zoomBoardAt(viewport, targetZoom, input.anchor);
   }
 

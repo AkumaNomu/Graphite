@@ -1,0 +1,58 @@
+{
+  "kind": "flow",
+  "id": "create-event",
+  "name": "Event Creation Journey",
+  "description": "Validates event form fields and publishes via POST /api/events.",
+  "sourcePath": "src/events.js",
+  "entryStepId": "fill-form",
+  "steps": [
+    {
+      "id": "fill-form",
+      "label": "Fill & Validate Event Form",
+      "page": { "kind": "page", "id": "events-new" },
+      "rowId": "event-form"
+    },
+    {
+      "id": "submit-event",
+      "label": "POST /api/events",
+      "endpoint": { "kind": "endpoint", "id": "create-event" },
+      "data": [{ "kind": "data", "id": "campus-events", "role": "writes" }]
+    },
+    {
+      "id": "published",
+      "label": "200 Published -> /events/[id]",
+      "page": { "kind": "page", "id": "event-detail" },
+      "outcome": "success"
+    },
+    {
+      "id": "create-failed",
+      "label": "400 Validation / 403 Permission / 503",
+      "page": { "kind": "page", "id": "events-new" },
+      "outcome": "failure"
+    }
+  ],
+  "transitions": [
+    {
+      "from": "fill-form",
+      "to": "submit-event",
+      "label": "Client validation passes",
+      "condition": "title 3..120 & valid schedule"
+    },
+    {
+      "from": "fill-form",
+      "to": "create-failed",
+      "label": "Validation error",
+      "condition": "invalid input"
+    },
+    {
+      "from": "submit-event",
+      "to": "published",
+      "label": "200 OK"
+    },
+    {
+      "from": "submit-event",
+      "to": "create-failed",
+      "label": "400 / 403 / 503"
+    }
+  ]
+}

@@ -41,7 +41,8 @@
     | "tree"
     | "timeline"
     | "graph"
-    | "sparkles";
+    | "sparkles"
+    | "settings";
 </script>
 
 <script lang="ts">
@@ -85,6 +86,7 @@
     TreePine,
     ListTree,
     Sparkles,
+    Settings,
   } from "@lucide/svelte";
 
   const icons = {
@@ -130,6 +132,7 @@
     timeline: ListTree,
     graph: Network,
     sparkles: Sparkles,
+    settings: Settings,
   } as const;
 
   let {

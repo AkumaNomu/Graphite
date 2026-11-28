@@ -524,6 +524,51 @@ impl VaultService {
         Ok(snapshot_of(vault))
     }
 
+    pub fn set_entry_page(&self, handle: &str, identity: &str) -> Result<VaultSnapshot, AppError> {
+        let mut active = self
+            .active
+            .lock()
+            .map_err(|_| AppError::internal("vault state is unavailable"))?;
+        let vault = active.as_mut().ok_or_else(|| AppError::Application {
+            code: "NO_OPEN_VAULT",
+            message: "Open a blueprint vault first.".into(),
+        })?;
+        validate_handle(vault, handle)?;
+        if !vault
+            .resources
+            .get(identity)
+            .is_some_and(|page| page.kind == "page")
+        {
+            return Err(AppError::validation(
+                "entry must reference an existing page",
+            ));
+        }
+        let path = vault.root.join(MANIFEST_FILE);
+        let bytes = read_optional_spec_file(&vault.root, &path)?
+            .ok_or_else(|| AppError::validation("vault manifest is missing"))?;
+        let mut manifest: Value = serde_json::from_slice(&bytes)
+            .map_err(|err| AppError::validation(format!("vault manifest is invalid: {err}")))?;
+        let object = manifest
+            .as_object_mut()
+            .ok_or_else(|| AppError::validation("vault manifest must be an object"))?;
+        object.insert("entry".into(), Value::String(identity.to_owned()));
+        let intended =
+            serde_json::to_vec_pretty(&manifest).map_err(|err| AppError::Infrastructure {
+                code: "VAULT_SERIALIZE_ERROR",
+                message: format!("failed to serialize vault manifest: {err}"),
+            })?;
+        let parsed: VaultManifest = serde_json::from_slice(&intended)
+            .map_err(|err| AppError::validation(format!("vault manifest is invalid: {err}")))?;
+        validate_manifest(&parsed)?;
+        crate::storage::atomic::write_atomic(&path, &intended)?;
+        vault.manifest = parsed;
+        vault
+            .self_writes
+            .insert(MANIFEST_FILE.into(), stable_fingerprint(&intended));
+        vault.revision = vault.revision.saturating_add(1);
+        Ok(snapshot_of(vault))
+    }
+
     pub fn close_vault(&self, handle: &str) -> Result<(), AppError> {
         let mut active = self
             .active
@@ -5165,6 +5210,18 @@ fn is_recomputed_diagnostic(code: &str) -> bool {
             | "COMPONENT_CYCLE"
             | "UNDEFINED_INTERACTION"
             | "MISSING_ERROR_STATE"
+            | "UNDECLARED_ROUTE_PARAM"
+            | "DUPLICATE_PATH_PARAM"
+            | "UNUSED_PATH_PARAM"
+            | "INVALID_QUERY_DEFAULT"
+            | "INVALID_REFERENCE_KIND"
+            | "MISSING_COMPOSITION_ROW"
+            | "DUPLICATE_FLOW_STEP_ID"
+            | "INVALID_FLOW_STEP_REF"
+            | "UNREACHABLE_FLOW_STEP"
+            | "UNTERMINATED_FLOW_BRANCH"
+            | "FLOW_CYCLE_WITHOUT_OUTCOME"
+            | "UNSPECIFIED_WRITE_FAILURE"
     )
 }
 
@@ -5217,6 +5274,7 @@ fn add_semantic_diagnostics(
         }
     }
     add_composition_diagnostics(resources, diagnostics);
+    add_behavior_diagnostics(resources, diagnostics);
     let manifest_entry = fs::read_to_string(root.join(MANIFEST_FILE))
         .ok()
         .and_then(|text| serde_json::from_str::<Value>(&text).ok())
@@ -5410,6 +5468,486 @@ fn validate_new_component_cycles(
         }
     }
     Ok(())
+}
+
+fn extract_route_placeholders(pattern: &str) -> Vec<String> {
+    let mut names = Vec::new();
+    let mut seen = BTreeSet::new();
+    for segment in pattern.split('/') {
+        let trimmed = segment.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let extracted = if let Some(inner) = trimmed
+            .strip_prefix("[[...")
+            .and_then(|s| s.strip_suffix("]]"))
+        {
+            Some(inner)
+        } else if let Some(inner) = trimmed
+            .strip_prefix("[...")
+            .and_then(|s| s.strip_suffix(']'))
+        {
+            Some(inner)
+        } else if let Some(inner) = trimmed.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+            Some(inner)
+        } else if let Some(inner) = trimmed.strip_prefix(':') {
+            Some(inner)
+        } else {
+            trimmed.strip_prefix('{').and_then(|s| s.strip_suffix('}'))
+        };
+        if let Some(name) = extracted
+            && !name.is_empty()
+            && name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
+            && seen.insert(name.to_owned())
+        {
+            names.push(name.to_owned());
+        }
+    }
+    names
+}
+
+fn collect_composition_row_ids(value: Option<&Value>, out: &mut BTreeSet<String>, depth: usize) {
+    if depth > 64 {
+        return;
+    }
+    let Some(items) = value.and_then(Value::as_array) else {
+        return;
+    };
+    for item in items {
+        if let Some(id) = item
+            .get("id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            out.insert(id.to_owned());
+        }
+        collect_composition_row_ids(item.get("children"), out, depth + 1);
+        if let Some(template) = item.get("itemTemplate").filter(|v| v.is_object()) {
+            if let Some(id) = template
+                .get("id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                out.insert(id.to_owned());
+            }
+            collect_composition_row_ids(template.get("children"), out, depth + 1);
+        }
+    }
+}
+
+fn add_behavior_diagnostics(
+    resources: &BTreeMap<String, VaultResource>,
+    diagnostics: &mut Vec<VaultDiagnostic>,
+) {
+    for resource in resources.values() {
+        if resource.kind == "page" {
+            let route = resource
+                .value
+                .get("route")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or_default();
+            let placeholders = extract_route_placeholders(route);
+            let mut declared = BTreeSet::new();
+            if let Some(path_params) = resource.value.get("pathParams").and_then(Value::as_array) {
+                for item in path_params {
+                    let name = item
+                        .as_str()
+                        .or_else(|| item.get("name").and_then(Value::as_str))
+                        .map(str::trim)
+                        .unwrap_or_default();
+                    if name.is_empty() {
+                        continue;
+                    }
+                    if !declared.insert(name.to_owned()) {
+                        diagnostics.push(diagnostic(
+                            "DUPLICATE_PATH_PARAM",
+                            format!("path parameter '{name}' is declared more than once"),
+                            resource.relative_path.clone(),
+                            Some(resource.identity.clone()),
+                        ));
+                    }
+                    if !placeholders.iter().any(|p| p == name) {
+                        diagnostics.push(diagnostic(
+                            "UNUSED_PATH_PARAM",
+                            format!(
+                                "declared path parameter '{name}' is absent from route '{}'",
+                                if route.is_empty() { "(none)" } else { route }
+                            ),
+                            resource.relative_path.clone(),
+                            Some(resource.identity.clone()),
+                        ));
+                    }
+                }
+            }
+            let has_structured_params = resource.value.get("pathParams").is_some()
+                || route.contains('[')
+                || route.contains('{');
+            if has_structured_params {
+                for placeholder in &placeholders {
+                    if !declared.contains(placeholder) {
+                        diagnostics.push(diagnostic(
+                            "UNDECLARED_ROUTE_PARAM",
+                            format!(
+                                "route placeholder '{placeholder}' in '{route}' lacks a pathParams declaration"
+                            ),
+                            resource.relative_path.clone(),
+                            Some(resource.identity.clone()),
+                        ));
+                    }
+                }
+            }
+            if let Some(query_params) = resource.value.get("queryParams").and_then(Value::as_array)
+            {
+                for qp in query_params {
+                    let name = qp
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .unwrap_or_default();
+                    if name.is_empty() {
+                        continue;
+                    }
+                    if let Some(default_val) = qp.get("default").and_then(Value::as_str)
+                        && let Some(allowed) = qp.get("allowedValues").and_then(Value::as_array)
+                    {
+                        let values: Vec<&str> = allowed
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .collect();
+                        if !values.is_empty() && !values.contains(&default_val.trim()) {
+                            diagnostics.push(diagnostic(
+                                "INVALID_QUERY_DEFAULT",
+                                format!(
+                                    "query parameter '{name}' default '{default_val}' is outside allowedValues"
+                                ),
+                                resource.relative_path.clone(),
+                                Some(resource.identity.clone()),
+                            ));
+                        }
+                    }
+                }
+            }
+            if let Some(redirects) = resource.value.get("redirects").and_then(Value::as_array) {
+                for redir in redirects {
+                    if let Some(target) = redir.get("target")
+                        && let (Some(kind), Some(id)) = (
+                            target.get("kind").and_then(Value::as_str),
+                            target.get("id").and_then(Value::as_str),
+                        )
+                        && kind != "page"
+                    {
+                        diagnostics.push(diagnostic(
+                            "INVALID_REFERENCE_KIND",
+                            format!("redirect target '{kind}:{id}' must reference a page"),
+                            resource.relative_path.clone(),
+                            Some(resource.identity.clone()),
+                        ));
+                    }
+                }
+            }
+            let mut row_ids = BTreeSet::new();
+            collect_composition_row_ids(resource.value.get("children"), &mut row_ids, 0);
+            if let Some(states) = resource.value.get("states").and_then(Value::as_array) {
+                for state in states {
+                    if let Some(affected) = state
+                        .get("affectedRowIds")
+                        .or_else(|| state.get("affectedRows"))
+                        .and_then(Value::as_array)
+                    {
+                        for row_id in affected.iter().filter_map(Value::as_str).map(str::trim) {
+                            if !row_id.is_empty() && !row_ids.contains(row_id) {
+                                diagnostics.push(diagnostic(
+                                    "MISSING_COMPOSITION_ROW",
+                                    format!(
+                                        "page state references missing composition row '{row_id}'"
+                                    ),
+                                    resource.relative_path.clone(),
+                                    Some(resource.identity.clone()),
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if resource.kind == "flow" {
+            let steps = resource
+                .value
+                .get("steps")
+                .and_then(Value::as_array)
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
+            let transitions = resource
+                .value
+                .get("transitions")
+                .and_then(Value::as_array)
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
+            let entry_step_id = resource
+                .value
+                .get("entryStepId")
+                .or_else(|| resource.value.get("entry"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+
+            let mut step_ids = BTreeSet::new();
+            let mut step_labels = BTreeMap::<String, String>::new();
+            let mut step_outcomes = BTreeMap::<String, String>::new();
+            let mut has_write = false;
+
+            for step in steps {
+                let Some(id) = step
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                else {
+                    continue;
+                };
+                let label = step
+                    .get("label")
+                    .or_else(|| step.get("name"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(id);
+                if !step_ids.insert(id.to_owned()) {
+                    diagnostics.push(diagnostic(
+                        "DUPLICATE_FLOW_STEP_ID",
+                        format!("flow step ID '{id}' is duplicated"),
+                        resource.relative_path.clone(),
+                        Some(resource.identity.clone()),
+                    ));
+                } else {
+                    step_labels.insert(id.to_owned(), label.to_owned());
+                    if let Some(outcome) = step
+                        .get("outcome")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| matches!(*s, "success" | "failure" | "cancelled"))
+                    {
+                        step_outcomes.insert(id.to_owned(), outcome.to_owned());
+                    }
+                }
+
+                let row_id = step
+                    .get("rowId")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                if let Some(page_ref) = step.get("page") {
+                    let kind = page_ref
+                        .get("kind")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default();
+                    let pid = page_ref
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default();
+                    if kind != "page" {
+                        diagnostics.push(diagnostic(
+                            "INVALID_REFERENCE_KIND",
+                            format!("flow step '{id}' page reference '{kind}:{pid}' must have kind 'page'"),
+                            resource.relative_path.clone(),
+                            Some(resource.identity.clone()),
+                        ));
+                    } else if let Some(row_id) = row_id
+                        && let Some(page) = resources.get(&format!("page:{pid}"))
+                    {
+                        let mut page_rows = BTreeSet::new();
+                        collect_composition_row_ids(page.value.get("children"), &mut page_rows, 0);
+                        if !page_rows.contains(row_id) {
+                            diagnostics.push(diagnostic(
+                                "MISSING_COMPOSITION_ROW",
+                                format!(
+                                    "flow step '{id}' references missing composition row '{row_id}' on '{}'",
+                                    page.name
+                                ),
+                                resource.relative_path.clone(),
+                                Some(resource.identity.clone()),
+                            ));
+                        }
+                    }
+                } else if let Some(row_id) = row_id {
+                    diagnostics.push(diagnostic(
+                        "MISSING_COMPOSITION_ROW",
+                        format!(
+                            "flow step '{id}' specifies rowId '{row_id}' without a page reference"
+                        ),
+                        resource.relative_path.clone(),
+                        Some(resource.identity.clone()),
+                    ));
+                }
+
+                if let Some(ep_ref) = step.get("endpoint")
+                    && ep_ref.get("kind").and_then(Value::as_str) != Some("endpoint")
+                {
+                    diagnostics.push(diagnostic(
+                        "INVALID_REFERENCE_KIND",
+                        format!("flow step '{id}' endpoint reference must have kind 'endpoint'"),
+                        resource.relative_path.clone(),
+                        Some(resource.identity.clone()),
+                    ));
+                }
+
+                if let Some(data_refs) = step.get("data").and_then(Value::as_array) {
+                    for data_ref in data_refs {
+                        if data_ref.get("role").and_then(Value::as_str) == Some("writes") {
+                            has_write = true;
+                        }
+                    }
+                }
+            }
+
+            if let Some(entry) = entry_step_id
+                && !step_ids.contains(entry)
+            {
+                diagnostics.push(diagnostic(
+                    "INVALID_FLOW_STEP_REF",
+                    format!("flow entryStepId '{entry}' does not match any step"),
+                    resource.relative_path.clone(),
+                    Some(resource.identity.clone()),
+                ));
+            }
+
+            let mut adj = BTreeMap::<String, Vec<String>>::new();
+            for tr in transitions {
+                let from = tr
+                    .get("from")
+                    .or_else(|| tr.get("source"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .unwrap_or_default();
+                let to = tr
+                    .get("to")
+                    .or_else(|| tr.get("target"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .unwrap_or_default();
+                if from.is_empty() || to.is_empty() {
+                    continue;
+                }
+                if !step_ids.contains(from) || !step_ids.contains(to) {
+                    diagnostics.push(diagnostic(
+                        "INVALID_FLOW_STEP_REF",
+                        format!("flow transition '{from} -> {to}' references a missing step"),
+                        resource.relative_path.clone(),
+                        Some(resource.identity.clone()),
+                    ));
+                    continue;
+                }
+                adj.entry(from.to_owned()).or_default().push(to.to_owned());
+            }
+
+            if !step_ids.is_empty()
+                && let Some(entry) = entry_step_id
+                && step_ids.contains(entry)
+            {
+                let mut reachable = BTreeSet::new();
+                let mut queue = std::collections::VecDeque::from([entry.to_owned()]);
+                while let Some(cur) = queue.pop_front() {
+                    if !reachable.insert(cur.clone()) {
+                        continue;
+                    }
+                    if let Some(nexts) = adj.get(&cur) {
+                        for next in nexts {
+                            if !reachable.contains(next) {
+                                queue.push_back(next.clone());
+                            }
+                        }
+                    }
+                }
+
+                for id in &step_ids {
+                    if !reachable.contains(id) {
+                        let label = step_labels.get(id).map(String::as_str).unwrap_or(id);
+                        diagnostics.push(diagnostic(
+                            "UNREACHABLE_FLOW_STEP",
+                            format!(
+                                "flow step '{label}' ({id}) is unreachable from entry '{entry}'"
+                            ),
+                            resource.relative_path.clone(),
+                            Some(resource.identity.clone()),
+                        ));
+                    }
+                }
+
+                let mut can_reach_outcome: BTreeSet<String> = step_outcomes
+                    .keys()
+                    .filter(|id| reachable.contains(*id))
+                    .cloned()
+                    .collect();
+                loop {
+                    let mut changed = false;
+                    for id in &reachable {
+                        if can_reach_outcome.contains(id) {
+                            continue;
+                        }
+                        if adj.get(id).is_some_and(|nexts| {
+                            nexts.iter().any(|n| can_reach_outcome.contains(n))
+                        }) {
+                            can_reach_outcome.insert(id.clone());
+                            changed = true;
+                        }
+                    }
+                    if !changed {
+                        break;
+                    }
+                }
+
+                for id in &reachable {
+                    let label = step_labels.get(id).map(String::as_str).unwrap_or(id);
+                    let outs_len = adj.get(id).map_or(0, Vec::len);
+                    if outs_len == 0 && !step_outcomes.contains_key(id) {
+                        diagnostics.push(diagnostic(
+                            "UNTERMINATED_FLOW_BRANCH",
+                            format!("reachable flow step '{label}' ({id}) stops without an explicit outcome"),
+                            resource.relative_path.clone(),
+                            Some(resource.identity.clone()),
+                        ));
+                    } else if outs_len > 0 && !can_reach_outcome.contains(id) {
+                        diagnostics.push(diagnostic(
+                            "FLOW_CYCLE_WITHOUT_OUTCOME",
+                            format!(
+                                "reachable flow step '{label}' ({id}) is in a branch or cycle with no route to an outcome"
+                            ),
+                            resource.relative_path.clone(),
+                            Some(resource.identity.clone()),
+                        ));
+                    }
+                }
+
+                if has_write {
+                    let has_success = reachable
+                        .iter()
+                        .any(|id| step_outcomes.get(id).map(String::as_str) == Some("success"));
+                    let has_failure = reachable
+                        .iter()
+                        .any(|id| step_outcomes.get(id).map(String::as_str) == Some("failure"));
+                    if has_success && !has_failure {
+                        diagnostics.push(diagnostic(
+                            "UNSPECIFIED_WRITE_FAILURE",
+                            format!(
+                                "flow '{}' documents a write with success outcome but no failure outcome",
+                                resource.name
+                            ),
+                            resource.relative_path.clone(),
+                            Some(resource.identity.clone()),
+                        ));
+                    }
+                }
+            }
+        }
+    }
 }
 
 fn add_composition_diagnostics(
@@ -9159,5 +9697,94 @@ mod tests {
             service.close_vault(&opened.handle).unwrap();
             let _ = fs::remove_dir_all(root);
         }
+    }
+
+    #[test]
+    fn diagnoses_structured_route_flow_state_and_coverage_rules() {
+        let root = temp_dir("behavior_diagnostics");
+        fs::write(
+            root.join(MANIFEST_FILE),
+            br#"{"format":"graphite.blueprint","version":1,"id":"diag-test","name":"Diag Test"}"#,
+        )
+        .unwrap();
+        fs::create_dir_all(root.join("pages")).unwrap();
+        fs::create_dir_all(root.join("flows")).unwrap();
+        fs::write(
+                root.join("pages/event.json"),
+                br#"{
+                  "kind": "page",
+                  "id": "event-detail",
+                  "name": "Event Detail",
+                  "route": "/events/[id]",
+                  "pathParams": [{"name": "other"}],
+                  "queryParams": [{"name": "tab", "allowedValues": ["info", "comments"], "default": "bad"}],
+                  "redirects": [{"target": {"kind": "data", "id": "events"}}],
+                  "states": [{"id": "s1", "name": "Cancelled", "affectedRowIds": ["missing-row"]}],
+                  "children": []
+                }"#,
+            )
+            .unwrap();
+        fs::write(
+                root.join("flows/save.json"),
+                br#"{
+                  "kind": "flow",
+                  "id": "save-event",
+                  "name": "Save Event",
+                  "entryStepId": "start",
+                  "steps": [
+                    {"id": "start", "label": "Start", "page": {"kind": "page", "id": "event-detail"}, "rowId": "missing-row"},
+                    {"id": "write-ok", "label": "Write OK", "data": [{"kind": "data", "id": "events", "role": "writes"}], "outcome": "success"},
+                    {"id": "orphan", "label": "Orphan"}
+                  ],
+                  "transitions": [
+                    {"from": "start", "to": "write-ok"},
+                    {"from": "start", "to": "missing-step"}
+                  ]
+                }"#,
+            )
+            .unwrap();
+
+        let service = VaultService::default();
+        let snapshot = service.open_vault(&root).unwrap();
+        let codes: BTreeSet<_> = snapshot
+            .diagnostics
+            .iter()
+            .map(|d| d.code.as_str())
+            .collect();
+        for expected in [
+            "UNDECLARED_ROUTE_PARAM",
+            "UNUSED_PATH_PARAM",
+            "INVALID_QUERY_DEFAULT",
+            "INVALID_REFERENCE_KIND",
+            "MISSING_COMPOSITION_ROW",
+            "INVALID_FLOW_STEP_REF",
+            "UNREACHABLE_FLOW_STEP",
+            "UNSPECIFIED_WRITE_FAILURE",
+        ] {
+            assert!(codes.contains(expected), "missing {expected} in {codes:?}");
+        }
+        service.close_vault(&snapshot.handle).unwrap();
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn opens_polebook_events_reference_vault_without_errors() {
+        let source = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../examples/polebook-events");
+        let root = temp_dir("polebook_open");
+        copy_directory_tree(&source, &root).unwrap();
+        let service = VaultService::default();
+        let snapshot = service.open_vault(&root).unwrap();
+        assert_eq!(snapshot.entry.as_deref(), Some("page:events"));
+        assert_eq!(snapshot.resources.len(), 17);
+        assert!(
+            snapshot
+                .diagnostics
+                .iter()
+                .all(|diagnostic| diagnostic.code == "UNUSED_RESOURCE"),
+            "unexpected diagnostics in polebook-events: {:?}",
+            snapshot.diagnostics
+        );
+        service.close_vault(&snapshot.handle).unwrap();
+        let _ = fs::remove_dir_all(root);
     }
 }

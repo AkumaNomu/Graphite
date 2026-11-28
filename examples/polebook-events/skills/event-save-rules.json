@@ -1,0 +1,9 @@
+{
+  "kind": "documentation",
+  "id": "skill-event-save",
+  "name": "Event Save & Auth Rules",
+  "category": "skill",
+  "description": "Domain rules for Polebook's event saving, login redirect, and moderation flows.",
+  "sourcePath": "components/pages/events.tsx",
+  "content": "# Event Save & Auth Rules\n\n## Anonymous Save Flow\n- When an anonymous visitor clicks **Save** (`InterestButton`), navigate to `/login?next=/events/[id]`.\n- Returning from `/login` **does not** automatically save the event; the visitor must press **Save** again.\n\n## Signed-in Save Flow\n- Signed-in users toggle saved state via `POST /api/events/:id/interest` with `{ intent: \"add\" | \"remove\" }`.\n- Cancelled or past events return `409 Conflict` (`This event is no longer upcoming.`).\n\n## Moderation Guard\n- `/admin` requires both an authenticated session and `canModerate`; otherwise `notFound()` is returned.\n"
+}

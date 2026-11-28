@@ -14,9 +14,11 @@ export interface BoardLayerVisibility {
 }
 
 export interface PageStateSpec {
+  readonly id?: string;
   readonly name: string;
   readonly condition?: string;
   readonly summary?: string;
+  readonly affectedRowIds?: readonly string[];
 }
 
 export interface PageLayoutHints {
@@ -99,7 +101,7 @@ export function pageStateSpecs(
       return [{ name: item.trim() }];
     }
     const rec = asRecord(item);
-    const name = String(rec.name ?? rec.id ?? "").trim();
+    const name = String(rec.name ?? rec.label ?? rec.id ?? "").trim();
     if (!name) return [];
     const condition =
       typeof rec.condition === "string" && rec.condition.trim()
@@ -111,11 +113,25 @@ export function pageStateSpecs(
         : typeof rec.description === "string" && rec.description.trim()
           ? rec.description.trim()
           : undefined;
+    const rawAffected = Array.isArray(rec.affectedRowIds)
+      ? rec.affectedRowIds
+      : Array.isArray(rec.affectedRows)
+        ? rec.affectedRows
+        : [];
+    const affectedRowIds = rawAffected
+      .filter(
+        (id): id is string => typeof id === "string" && id.trim().length > 0,
+      )
+      .map((id) => id.trim());
     return [
       {
+        ...(typeof rec.id === "string" && rec.id.trim()
+          ? { id: rec.id.trim() }
+          : {}),
         name,
         ...(condition ? { condition } : {}),
         ...(summary ? { summary } : {}),
+        ...(affectedRowIds.length > 0 ? { affectedRowIds } : {}),
       },
     ];
   });
@@ -348,6 +364,28 @@ function collectPageOutgoing(
     }
   };
   walkElements(page.value.children);
+  if (Array.isArray(page.value.redirects)) {
+    for (const raw of page.value.redirects) {
+      const redir = asRecord(raw);
+      const target = asRecord(redir.target);
+      if (
+        target.kind === "page" &&
+        typeof target.id === "string" &&
+        target.id.trim()
+      ) {
+        const cond =
+          typeof redir.condition === "string" && redir.condition.trim()
+            ? redir.condition.trim()
+            : "";
+        addLink(
+          `page:${target.id.trim()}`,
+          "navigate",
+          Boolean(cond),
+          cond ? `Redirect (${cond})` : "Redirect",
+        );
+      }
+    }
+  }
   return [...byKey.values()];
 }
 
@@ -502,7 +540,10 @@ export function diagnosticSeverity(code: string): "error" | "advisory" {
     case "UNUSED_RESOURCE":
     case "MISSING_STATES":
     case "MISSING_ERROR_STATE":
-    case "MISSING_COMPONENT_VARIANT":
+    case "UNREACHABLE_FLOW_STEP":
+    case "UNTERMINATED_FLOW_BRANCH":
+    case "FLOW_CYCLE_WITHOUT_OUTCOME":
+    case "UNSPECIFIED_WRITE_FAILURE":
       return "advisory";
     default:
       return "error";

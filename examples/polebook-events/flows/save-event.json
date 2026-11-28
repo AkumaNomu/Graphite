@@ -1,0 +1,83 @@
+{
+  "kind": "flow",
+  "id": "save-event",
+  "name": "Save Event Journey",
+  "description": "Two-branch journey from InterestButton on Event Detail. Returning from /login?next=/events/[id] does NOT auto-save; the visitor must press Save again.",
+  "sourcePath": "components/pages/events.tsx",
+  "entryStepId": "press-save",
+  "steps": [
+    {
+      "id": "press-save",
+      "label": "Press Save Control",
+      "page": { "kind": "page", "id": "event-detail" },
+      "rowId": "save-control"
+    },
+    {
+      "id": "redirect-login",
+      "label": "Sign In (/login?next=/events/[id])",
+      "page": { "kind": "page", "id": "login" },
+      "rowId": "login-submit"
+    },
+    {
+      "id": "return-manual-save",
+      "label": "Return to Event (Must Press Save Again)",
+      "page": { "kind": "page", "id": "event-detail" },
+      "rowId": "save-control",
+      "outcome": "cancelled"
+    },
+    {
+      "id": "post-interest",
+      "label": "POST /api/events/:id/interest",
+      "endpoint": { "kind": "endpoint", "id": "event-interest" },
+      "data": [{ "kind": "data", "id": "event-interests", "role": "writes" }]
+    },
+    {
+      "id": "saved-ok",
+      "label": "200 Saved / Removed",
+      "page": { "kind": "page", "id": "event-detail" },
+      "outcome": "success"
+    },
+    {
+      "id": "save-failed",
+      "label": "401 / 409 / 404 / Network Error",
+      "page": { "kind": "page", "id": "event-detail" },
+      "outcome": "failure"
+    }
+  ],
+  "transitions": [
+    {
+      "id": "anon-branch",
+      "from": "press-save",
+      "to": "redirect-login",
+      "label": "Anonymous",
+      "condition": "!userId"
+    },
+    {
+      "id": "return-after-login",
+      "from": "redirect-login",
+      "to": "return-manual-save",
+      "label": "Login succeeds -> redirect next (no auto-save)"
+    },
+    {
+      "id": "signed-in-branch",
+      "from": "press-save",
+      "to": "post-interest",
+      "label": "Signed in",
+      "condition": "userId != null"
+    },
+    {
+      "id": "interest-ok",
+      "from": "post-interest",
+      "to": "saved-ok",
+      "label": "200 OK",
+      "condition": "event.upcoming"
+    },
+    {
+      "id": "interest-err",
+      "from": "post-interest",
+      "to": "save-failed",
+      "label": "Error",
+      "condition": "401 | 404 | 409 | 503 | network"
+    }
+  ]
+}

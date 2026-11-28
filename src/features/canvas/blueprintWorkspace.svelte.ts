@@ -72,6 +72,7 @@ import {
   setComponentSlotOverride,
   setComponentStateBinding,
   setCompositionVariant,
+  setCompositionVisibilityCondition,
   duplicateBlueprintCompositionElement,
   filterBoardElementKinds,
   isBlueprintCompositionTree,
@@ -137,9 +138,11 @@ import {
   redoBlueprintResourceEdit,
   saveBlueprintLayout,
   saveBlueprintBoard,
+  setBlueprintEntryPage,
   saveBlueprintSession,
   type BlueprintConflictReview,
   type BlueprintBoardRead,
+  type BlueprintResource,
   type BlueprintStagedOperationReview,
   type BlueprintSavedView,
   type BlueprintVisualGroup,
@@ -159,6 +162,7 @@ export function createBlueprintWorkspaceController() {
     pageRouteDraft: string;
     pagePurposeDraft: string;
     pageAccessDraft: string;
+    promptsDraft: string;
     pageStatesDraft: string;
     interactionsDraft: string;
     compositionDraft: string;
@@ -254,6 +258,7 @@ export function createBlueprintWorkspaceController() {
   let pageStatesDraft = $state("");
   let pageRouteDraft = $state("");
   let pagePurposeDraft = $state("");
+  let promptsDraft = $state("");
   let pageAccessDraft = $state("public");
   let interactionsDraft = $state("[]");
   let newInteractionSource = $state("");
@@ -386,6 +391,7 @@ export function createBlueprintWorkspaceController() {
     value: Readonly<Record<string, unknown>>;
     component: string;
     variantId: string;
+    visibilityCondition: string;
   } | null>(null);
   let variantSaving = $state(false);
   let variantEditIndex = $state(-1);
@@ -439,6 +445,7 @@ export function createBlueprintWorkspaceController() {
   let savedViews = $state<BlueprintSavedView[]>([]);
   let visualGroups = $state<BlueprintVisualGroup[]>([]);
   let groupSelection = $state<string[]>([]);
+  let boardCompositionClipboard: Record<string, unknown> | null = null;
   let groupSelectMode = $state(false);
   let newSavedViewName = $state("");
   let selectedSavedViewId = $state("");
@@ -669,7 +676,8 @@ export function createBlueprintWorkspaceController() {
       (frame) => frame.id === parentFrameId,
     )?.access;
     return String(
-      parentAccess ?? (parentFrameId ? "public" : selected.value.access ?? "public"),
+      parentAccess ??
+        (parentFrameId ? "public" : (selected.value.access ?? "public")),
     );
   });
   const pageResources = $derived(
@@ -1014,6 +1022,7 @@ export function createBlueprintWorkspaceController() {
       pageRouteDraft,
       pagePurposeDraft,
       pageAccessDraft,
+      promptsDraft,
       pageStatesDraft,
       interactionsDraft,
       compositionDraft,
@@ -1037,6 +1046,7 @@ export function createBlueprintWorkspaceController() {
     pageRouteDraft = draft.pageRouteDraft;
     pagePurposeDraft = draft.pagePurposeDraft;
     pageAccessDraft = draft.pageAccessDraft;
+    promptsDraft = draft.promptsDraft;
     pageStatesDraft = draft.pageStatesDraft;
     interactionsDraft = draft.interactionsDraft;
     compositionDraft = draft.compositionDraft;
@@ -1161,15 +1171,21 @@ export function createBlueprintWorkspaceController() {
       pagePurposeDraft = String(selected.value.purpose ?? "");
       pageAccessDraft = String(
         boardRead?.board.positions[selected.identity]?.parentFrameId
-          ? boardFrames.find(
+          ? (boardFrames.find(
               (frame) =>
                 frame.id ===
                 boardRead?.board.positions[selected.identity]?.parentFrameId,
-            )?.access ?? "public"
-          : selected.value.access ?? "public",
+            )?.access ?? "public")
+          : (selected.value.access ?? "public"),
       );
       pageStatesDraft = Array.isArray(selected.value.states)
-        ? selected.value.states.map(String).join(", ")
+        ? JSON.stringify(
+            selected.value.states.map((state) =>
+              typeof state === "string" ? { name: state } : state,
+            ),
+            null,
+            2,
+          )
         : "";
       interactionsDraft = JSON.stringify(
         selected.value.interactions ?? [],
@@ -1181,6 +1197,9 @@ export function createBlueprintWorkspaceController() {
         null,
         2,
       );
+      promptsDraft = Array.isArray(selected.value.prompts)
+        ? selected.value.prompts.map(String).join("\n")
+        : String(selected.value.prompts ?? "");
     }
     if (
       shouldHydrateDraft &&
@@ -1206,6 +1225,9 @@ export function createBlueprintWorkspaceController() {
           .map((field) => [field, selected.value[field]]),
       );
       componentFieldsDraft = JSON.stringify(componentFields, null, 2);
+      promptsDraft = Array.isArray(selected.value.prompts)
+        ? selected.value.prompts.map(String).join("\n")
+        : String(selected.value.prompts ?? "");
     }
     if (
       shouldHydrateDraft &&
@@ -2068,6 +2090,53 @@ export function createBlueprintWorkspaceController() {
     }
   }
 
+  async function copyBoardCompositionRow(
+    identity: string,
+    rowId: string,
+    cut = false,
+  ): Promise<void> {
+    const page = snapshot?.resources.find(
+      (resource) => resource.identity === identity && resource.kind === "page",
+    );
+    const children = page?.value.children;
+    if (!children || !isBlueprintCompositionTree(children)) return;
+    const row = compositionElementById(children, rowId);
+    if (!row) return;
+    boardCompositionClipboard = structuredClone(row);
+    if (cut) await editBoardRow(identity, rowId, "remove");
+  }
+
+  async function pasteBoardCompositionRow(): Promise<void> {
+    if (
+      !selected ||
+      (selected.kind !== "page" && selected.kind !== "component") ||
+      !boardCompositionClipboard
+    )
+      return;
+    const nextId = () =>
+      `paste-${Date.now().toString(36)}-${(++primitiveCounter).toString(36)}`;
+    const cloneWithFreshIds = (value: unknown): unknown => {
+      if (Array.isArray(value)) return value.map(cloneWithFreshIds);
+      if (!value || typeof value !== "object") return value;
+      const object = value as Record<string, unknown>;
+      return Object.fromEntries(
+        Object.entries(object).map(([key, item]) => [
+          key,
+          key === "id" && typeof item === "string"
+            ? nextId()
+            : cloneWithFreshIds(item),
+        ]),
+      );
+    };
+    const clone = cloneWithFreshIds(boardCompositionClipboard) as Record<
+      string,
+      unknown
+    >;
+    await savePageChildren(
+      addBlueprintCompositionElement(pageChildren, null, clone),
+    );
+  }
+
   function openBoardComponentDefinition(identity: string, rowId: string): void {
     const source = snapshot?.resources.find(
       (item) => item.identity === identity && item.kind === "page",
@@ -2409,6 +2478,10 @@ export function createBlueprintWorkspaceController() {
       value: base.value,
       component,
       variantId: typeof row.variantId === "string" ? row.variantId : "",
+      visibilityCondition:
+        typeof row.visibilityCondition === "string"
+          ? row.visibilityCondition
+          : "",
     };
     error = null;
   }
@@ -2464,7 +2537,11 @@ export function createBlueprintWorkspaceController() {
           children: updateBlueprintCompositionElement(
             children,
             editor.rowId,
-            (item) => setCompositionVariant(item, editor.variantId),
+            (item) =>
+              setCompositionVisibilityCondition(
+                setCompositionVariant(item, editor.variantId),
+                editor.visibilityCondition,
+              ),
           ),
         },
         editor.value,
@@ -3185,6 +3262,66 @@ export function createBlueprintWorkspaceController() {
     }
   }
 
+  async function createSkillResource(
+    skillName: string,
+  ): Promise<string | null> {
+    if (!snapshot || !skillName.trim()) return null;
+    const trimmed = skillName.trim();
+    const stem =
+      trimmed
+        .toLowerCase()
+        .replace(/[^a-z0-9._-]+/g, "-")
+        .replace(/^-+|-+$/g, "")
+        .slice(0, 64) || "skill";
+    const existing = new Set(snapshot.resources.map((r) => r.id));
+    let id = `skill-${stem}`;
+    for (let i = 2; existing.has(id); i += 1) {
+      id = `skill-${stem}-${i}`;
+    }
+    error = null;
+    try {
+      const result = await createBlueprintResource(snapshot.handle, {
+        kind: "documentation",
+        id,
+        name: trimmed,
+        category: "skill",
+        content: `# ${trimmed}\n\n## Rules\n- Describe the rules and conventions for this skill.\n`,
+      });
+      snapshot = result.snapshot;
+      if (result.conflict) {
+        await compareConflict(result.conflict.id);
+        return null;
+      }
+      return result.identity;
+    } catch (cause) {
+      error = classifyError(cause, { source: "vault:skill-create" });
+      return null;
+    }
+  }
+
+  async function saveSkillResource(
+    skill: BlueprintResource,
+    patch: Record<string, unknown>,
+  ): Promise<void> {
+    if (!snapshot) return;
+    error = null;
+    try {
+      const result = await applyBlueprintResourcePatch(
+        snapshot.handle,
+        skill.identity,
+        skill.fingerprint,
+        patch,
+        skill.value,
+      );
+      snapshot = result.snapshot;
+      if (result.conflict) {
+        await compareConflict(result.conflict.id);
+      }
+    } catch (cause) {
+      error = classifyError(cause, { source: "vault:skill-save" });
+    }
+  }
+
   async function saveResourcePatch(
     patch: Readonly<Record<string, unknown>>,
   ): Promise<void> {
@@ -3256,7 +3393,7 @@ export function createBlueprintWorkspaceController() {
       };
       if (newResourceKind === "overlay") resource.presentation = "overlay";
       else if (newResourceKind === "page" && newResourceRoute.trim())
-        resource.route = newResourceRoute.trim();
+        resource.route = `/${newResourceRoute.trim().replace(/^\/+/, "")}`;
       const result = await createBlueprintResource(snapshot.handle, resource);
       snapshot = result.snapshot;
       if (result.conflict) {
@@ -3723,7 +3860,7 @@ export function createBlueprintWorkspaceController() {
     const clickedNodeOrContent = Boolean(
       target.closest(".graph-node, .atlas-collection-card, .schematic-element"),
     );
-    if (!panModeActive && clickedNodeOrContent) return;
+    if (!panModeActive || clickedNodeOrContent) return;
 
     if (isMiddleMouse) event.preventDefault();
     graphDrag = {
@@ -4477,22 +4614,34 @@ export function createBlueprintWorkspaceController() {
 
   async function savePageStates(): Promise<void> {
     if (!selected || selected.kind !== "page") return;
-    const states = pageStatesDraft
-      .split(",")
-      .map((state) => state.trim())
-      .filter(Boolean);
-    await saveResourcePatch({ states });
+    const parsed: unknown = JSON.parse(pageStatesDraft || "[]");
+    if (!Array.isArray(parsed))
+      throw new TypeError("Page states must be a JSON array.");
+    await saveResourcePatch({ states: parsed });
   }
 
   async function savePageDetails(): Promise<void> {
     if (!selected || selected.kind !== "page") return;
+    const route = pageRouteDraft.trim();
     await saveResourcePatch({
       ...(selected.value.presentation === "overlay"
         ? {}
-        : { route: pageRouteDraft.trim() }),
+        : { route: route ? `/${route.replace(/^\/+/, "")}` : "" }),
       purpose: pagePurposeDraft.trim(),
       access: pageAccessDraft,
     });
+  }
+
+  async function setEntryPage(identity: string): Promise<void> {
+    if (!snapshot || !pageResources.some((page) => page.identity === identity))
+      return;
+    const handle = snapshot.handle;
+    try {
+      snapshot = await setBlueprintEntryPage(handle, identity);
+      centerGraphOnEntry();
+    } catch (cause) {
+      error = classifyError(cause, { source: "vault:set-entry-page" });
+    }
   }
 
   async function savePageRequires(requires: readonly string[]): Promise<void> {
@@ -4519,6 +4668,15 @@ export function createBlueprintWorkspaceController() {
     const normalized = value.trim();
     if (normalized === String(selected.value[field] ?? "")) return;
     await saveResourcePatch({ [field]: normalized });
+  }
+
+  async function savePrompts(): Promise<void> {
+    if (!selected || !["page", "component"].includes(selected.kind)) return;
+    const prompts = promptsDraft
+      .split("\n")
+      .map((prompt) => prompt.trim())
+      .filter(Boolean);
+    await saveResourcePatch({ prompts });
   }
 
   async function updateSelectedPagesAccess(access: string): Promise<void> {
@@ -4575,8 +4733,9 @@ export function createBlueprintWorkspaceController() {
     const element: Record<string, unknown> = {
       id: `${type}-${Date.now().toString(36)}-${primitiveCounter.toString(36)}`,
       type,
-      props: { text },
+      props: { text: type === "back" ? "Back" : text },
     };
+    if (type === "back") element.action = { type: "back" };
     if (
       [
         "div",
@@ -5461,6 +5620,7 @@ export function createBlueprintWorkspaceController() {
       "label",
       "richText",
       "button",
+      "back",
       "iconButton",
       "menuItem",
       "link",
@@ -6260,6 +6420,7 @@ export function createBlueprintWorkspaceController() {
   ): void {
     const node = position ?? graphNodesById.get(identity);
     if (!node || event.button !== 0 || boardBlocked) return;
+    event.preventDefault();
     if (event.shiftKey || groupSelectMode) {
       event.stopPropagation();
       return;
@@ -6765,6 +6926,12 @@ export function createBlueprintWorkspaceController() {
     },
     get pageAccessDraft() {
       return selectedPageAccess;
+    },
+    get promptsDraft() {
+      return promptsDraft;
+    },
+    set promptsDraft(value: string) {
+      promptsDraft = value;
     },
     get pageParentFrameId() {
       return selected?.kind === "page"
@@ -7472,6 +7639,8 @@ export function createBlueprintWorkspaceController() {
     focusBoardResource,
     toggleBoardRow,
     editBoardRow,
+    copyBoardCompositionRow,
+    pasteBoardCompositionRow,
     openCollectionEditor,
     closeCollectionEditor,
     saveCollectionEditor,
@@ -7560,7 +7729,11 @@ export function createBlueprintWorkspaceController() {
     addPageInteraction,
     deletePageInteraction,
     savePageStates,
+    createSkillResource,
+    saveSkillResource,
     savePageDetails,
+    setEntryPage,
+    savePrompts,
     savePageRequires,
     savePageRequirements,
     updateSelectedPagesAccess,

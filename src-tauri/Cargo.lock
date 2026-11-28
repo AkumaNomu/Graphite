@@ -1463,6 +1463,8 @@ dependencies = [
  "tauri-plugin-global-shortcut",
  "tauri-plugin-notification",
  "tokio",
+ "webview2-com",
+ "windows-core",
 ]
 
 [[package]]
