@@ -12,7 +12,6 @@
     compositionTreeKeyAction,
     type VisibleCompositionRow,
   } from "../../lib/atlas-vault/compositionCore.ts";
-  import ErrorState from "../../components/ErrorState.svelte";
   import Icon from "../../components/Icon.svelte";
   import AtlasAssetCard from "./components/AtlasAssetCard.svelte";
   import { blueprintInteractionAction } from "../../lib/atlas-vault/interactionCore.ts";
@@ -596,6 +595,7 @@
   }
 
   let diagnosticsOpen = $state(false);
+  let errorDialogElement: HTMLDialogElement | undefined = $state();
   let selectedTheme = $state("");
   let documentScroll = $state<Record<string, number>>({});
 
@@ -906,10 +906,16 @@
     {/if}
   </header>
 
-  {#if error}
-    <div class="error-banner">
-      <ErrorState {error} title="Vault operation failed" />
-    </div>
+  {#if error && !snapshot}
+    <button
+      type="button"
+      class="atlas-error-button atlas-error-button-floating"
+      aria-haspopup="dialog"
+      aria-label="Open error details"
+      title="Open error details"
+      onclick={() => errorDialogElement?.showModal()}
+      ><span class="atlas-error-mark" aria-hidden="true">!</span>Error</button
+    >
   {/if}
 
   {#if loading}
@@ -1219,6 +1225,17 @@
               <span class="issue-dot" aria-hidden="true"></span>
               {snapshot.diagnostics.length}
             </button>
+            {#if error}
+              <button
+                type="button"
+                class="atlas-error-button"
+                aria-haspopup="dialog"
+                aria-label="Open error details"
+                title="Open error details"
+                onclick={() => errorDialogElement?.showModal()}
+                ><span class="atlas-error-mark" aria-hidden="true">!</span>Error</button
+              >
+            {/if}
             <button
               type="button"
               class="atlas-action-button"
@@ -4711,9 +4728,6 @@
             />
           </label>
         {/if}
-        {#if error && error.source === "vault:create-resource"}
-          <p role="alert">{error.message}</p>
-        {/if}
         <p class="quick-create-path">
           ID · {newResourceId || "created from name"}
         </p>
@@ -4792,11 +4806,6 @@
             </select>
           </label>
         {/if}
-        {#if error && error.source === "vault:create-board-element"}<p
-            role="alert"
-          >
-            {error.message}
-          </p>{/if}
         <div class="quick-create-actions">
           <button
             type="button"
@@ -4856,9 +4865,6 @@
             ? "The item template contents will be replaced by a component instance."
             : "The selected row will be replaced in its current position by a component instance."}
         </p>
-        {#if error && error.source === "vault:extract"}<p role="alert">
-            {error.message}
-          </p>{/if}
         <div class="quick-create-actions">
           <button
             type="button"
@@ -4961,9 +4967,6 @@
                 ? "states"
                 : "props"}.
           </p>{/if}
-        {#if error && error.source === "vault:override"}<p role="alert">
-            {error.message}
-          </p>{/if}
         <div class="quick-create-actions">
           <button
             type="button"
@@ -5016,9 +5019,6 @@
               >{/each}
           </select></label
         >
-        {#if error && error.source === "vault:variant"}<p role="alert">
-            {error.message}
-          </p>{/if}
         <div class="quick-create-actions">
           <button
             type="button"
@@ -5207,9 +5207,6 @@
               empty state</label
             >{/if}
         </div>
-        {#if error && error.source === "vault:collection"}<p role="alert">
-            {error.message}
-          </p>{/if}
         <div class="quick-create-actions">
           <button
             type="button"
@@ -5352,9 +5349,6 @@
             This action has multiple or non-navigation behaviors. Edit its
             interaction in the inspector.
           </p>{/if}
-        {#if error && error.source === "vault:connect"}<p role="alert">
-            {error.message}
-          </p>{/if}
         <div class="quick-create-actions">
           <button
             type="button"
@@ -5389,6 +5383,48 @@
       </form>
     </div>
   {/if}
+  <dialog
+    bind:this={errorDialogElement}
+    class="atlas-error-dialog"
+    aria-labelledby="atlas-error-title"
+  >
+    {#if error}
+      <div class="atlas-error-dialog-content">
+        <header class="atlas-error-dialog-heading">
+          <div>
+            <p>Atlas error</p>
+            <h2 id="atlas-error-title">Operation failed</h2>
+          </div>
+          <button
+            type="button"
+            class="atlas-error-dialog-close"
+            aria-label="Close error details"
+            onclick={() => errorDialogElement?.close()}>×</button
+          >
+        </header>
+        <p class="atlas-error-message">{error.message}</p>
+        <dl class="atlas-error-meta">
+          <div><dt>Code</dt><dd>{error.code}</dd></div>
+          <div><dt>Source</dt><dd>{error.source}</dd></div>
+          <div><dt>Category</dt><dd>{error.category.replaceAll("_", " ")}</dd></div>
+          <div><dt>Time</dt><dd>{new Date(error.timestamp).toLocaleString()}</dd></div>
+        </dl>
+        {#if error.details}
+          <details class="atlas-error-technical">
+            <summary>Technical details</summary>
+            <pre>{error.details}</pre>
+          </details>
+        {/if}
+        <footer>
+          <button
+            type="button"
+            class="quiet-button"
+            onclick={() => errorDialogElement?.close()}>Close</button
+          >
+        </footer>
+      </div>
+    {/if}
+  </dialog>
 </section>
 
 <style>
@@ -6679,17 +6715,6 @@
     display: grid;
     place-items: center;
     color: #929292;
-  }
-  .error-banner {
-    position: absolute;
-    z-index: 2;
-    top: 58px;
-    left: 50%;
-    transform: translateX(-50%);
-    width: min(600px, 90vw);
-    background: #200f12;
-    border: 1px solid #642530;
-    border-radius: 8px;
   }
   .empty-filter {
     color: #777;
@@ -8311,13 +8336,139 @@
     background: #101010;
     box-shadow: 0 20px 60px rgb(0 0 0 / 70%);
   }
-  .error-banner {
+  .atlas-error-button {
+    min-height: 29px;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 0 9px;
+    border: 1px solid #5a3036;
+    border-radius: 6px;
+    background: #211215;
+    color: #edb9bf;
+    font: 11px var(--font-mono);
+    cursor: pointer;
+  }
+  .atlas-error-button:hover,
+  .atlas-error-button:focus-visible {
+    border-color: #a94b58;
+    background: #32181d;
+    color: #fff;
+  }
+  .atlas-error-mark {
+    width: 15px;
+    height: 15px;
+    display: grid;
+    place-items: center;
+    border: 1px solid currentColor;
+    border-radius: 50%;
+    font: 10px/1 var(--font-sans);
+    font-weight: 700;
+  }
+  .atlas-error-button-floating {
     position: absolute;
-    z-index: 60;
+    z-index: 70;
     top: 12px;
-    left: 50%;
-    width: min(640px, calc(100% - 32px));
-    transform: translateX(-50%);
+    right: 16px;
+  }
+  .atlas-error-dialog {
+    width: min(520px, calc(100vw - 32px));
+    max-height: min(80vh, 680px);
+    margin: auto;
+    padding: 0;
+    overflow: auto;
+    border: 1px solid #493137;
+    border-radius: 12px;
+    background: #111;
+    color: #eee;
+    box-shadow: 0 24px 80px rgb(0 0 0 / 65%);
+  }
+  .atlas-error-dialog::backdrop {
+    background: rgb(0 0 0 / 66%);
+    backdrop-filter: blur(2px);
+  }
+  .atlas-error-dialog-content {
+    display: grid;
+    gap: 16px;
+    padding: 22px;
+  }
+  .atlas-error-dialog-heading {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 16px;
+  }
+  .atlas-error-dialog-heading p {
+    margin: 0 0 4px;
+    color: #cf8d96;
+    font: 10px var(--font-mono);
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+  }
+  .atlas-error-dialog-heading h2 {
+    margin: 0;
+    font-size: 18px;
+  }
+  .atlas-error-dialog-close {
+    width: 30px;
+    height: 30px;
+    flex: none;
+    border: 1px solid #373737;
+    border-radius: 6px;
+    background: #171717;
+    color: #ccc;
+    font-size: 18px;
+    cursor: pointer;
+  }
+  .atlas-error-message {
+    margin: 0;
+    color: #eee;
+    line-height: 1.55;
+    overflow-wrap: anywhere;
+  }
+  .atlas-error-meta {
+    display: grid;
+    gap: 8px;
+    margin: 0;
+    padding: 12px;
+    border: 1px solid #292929;
+    border-radius: 8px;
+    background: #0c0c0c;
+  }
+  .atlas-error-meta div {
+    display: grid;
+    grid-template-columns: 82px minmax(0, 1fr);
+    gap: 10px;
+  }
+  .atlas-error-meta dt {
+    color: #888;
+  }
+  .atlas-error-meta dd {
+    margin: 0;
+    color: #ccc;
+    overflow-wrap: anywhere;
+    font: 11px var(--font-mono);
+  }
+  .atlas-error-technical summary {
+    color: #aaa;
+    cursor: pointer;
+    font-size: 12px;
+  }
+  .atlas-error-technical pre {
+    max-height: 180px;
+    overflow: auto;
+    padding: 10px;
+    border: 1px solid #292929;
+    border-radius: 6px;
+    background: #090909;
+    color: #999;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    font: 10px/1.5 var(--font-mono);
+  }
+  .atlas-error-dialog footer {
+    display: flex;
+    justify-content: flex-end;
   }
   .overview {
     --board-sidebar: 0px;
