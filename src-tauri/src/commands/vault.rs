@@ -7,9 +7,9 @@ use crate::state::AppState;
 use serde_json::Value;
 
 use crate::vault::{
-    VaultBatchMutationResult, VaultCanvasLayout, VaultChangeBatch, VaultConflictReview,
-    VaultInitPreview, VaultManifest, VaultMutationResult, VaultResourcePatch, VaultSessionState,
-    VaultSnapshot, VaultStagedOperationReview,
+    VaultBatchMutationResult, VaultBoard, VaultBoardRead, VaultBoardWrite, VaultCanvasLayout,
+    VaultChangeBatch, VaultConflictReview, VaultInitPreview, VaultManifest, VaultMutationResult,
+    VaultResourcePatch, VaultSessionState, VaultSnapshot, VaultStagedOperationReview,
 };
 
 #[tauri::command]
@@ -185,6 +185,36 @@ pub fn apply_blueprint_resource_patches(
 }
 
 #[tauri::command]
+pub fn create_blueprint_page_and_connect(
+    state: State<'_, AppState>,
+    handle: String,
+    resource: Value,
+    patch: VaultResourcePatch,
+    board: VaultBoard,
+    expected_board_fingerprint: Option<String>,
+) -> Result<VaultBatchMutationResult, IpcError> {
+    state
+        .vaults
+        .create_page_and_connect(&handle, resource, patch, board, expected_board_fingerprint)
+        .map_err(IpcError::from)
+}
+
+#[tauri::command]
+pub fn create_blueprint_component_and_extract(
+    state: State<'_, AppState>,
+    handle: String,
+    resource: Value,
+    patch: VaultResourcePatch,
+    board: VaultBoard,
+    expected_board_fingerprint: Option<String>,
+) -> Result<VaultBatchMutationResult, IpcError> {
+    state
+        .vaults
+        .create_component_and_extract(&handle, resource, patch, board, expected_board_fingerprint)
+        .map_err(IpcError::from)
+}
+
+#[tauri::command]
 pub fn undo_blueprint_resource_edit(
     state: State<'_, AppState>,
     handle: String,
@@ -215,6 +245,27 @@ pub fn create_blueprint_resource(
     state
         .vaults
         .create_resource(&handle, resource)
+        .map_err(IpcError::from)
+}
+
+#[tauri::command]
+pub fn read_blueprint_board(
+    state: State<'_, AppState>,
+    handle: String,
+) -> Result<VaultBoardRead, IpcError> {
+    state.vaults.read_board(&handle).map_err(IpcError::from)
+}
+
+#[tauri::command]
+pub fn save_blueprint_board(
+    state: State<'_, AppState>,
+    handle: String,
+    board: VaultBoard,
+    expected_fingerprint: Option<String>,
+) -> Result<VaultBoardWrite, IpcError> {
+    state
+        .vaults
+        .save_board(&handle, board, expected_fingerprint)
         .map_err(IpcError::from)
 }
 

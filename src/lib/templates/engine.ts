@@ -445,7 +445,7 @@ function renderSvgElement(
       const fontSize = Math.max(8, Math.min(72, el.fontSize ?? 14));
       const anchor = el.textAnchor ?? "start";
       const content = interpolateSvgLabel(el.text ?? "", scope);
-      return `<text x="${x}" y="${y}" fill="${fill}" font-size="${fontSize}" text-anchor="${anchor}" font-family="system-ui, sans-serif">${content}</text>`;
+      return `<text x="${x}" y="${y}" fill="${fill}" font-size="${fontSize}" text-anchor="${anchor}" font-family="Cantarell">${content}</text>`;
     }
   }
 }

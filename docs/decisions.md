@@ -329,6 +329,12 @@ The first semantic diagnostic pass derives duplicate routes, entry-unreachable p
 
 ## Blueprint workspace controller boundary (2026-11-27)
 
+Page routes are validated at the vault mutation boundary. Empty routes remain valid, conflicting new routes are rejected, and an unchanged externally duplicated route remains editable so users can repair the source. Overlays use the existing page envelope with `presentation: "overlay"` and no nonempty route.
+
+Shared board placement belongs in versioned root `board.json`; personal camera remains in the session layer. Board reads do not write files. A first placement edit imports legacy positions and groups, while later saves compare the observed fingerprint and use the existing conflict review path. Resource indexing excludes the board file. More frame controls and multi-file staged history remain outstanding.
+
+Composition expansion is local session state, while nested elements remain in the page resource. Collapsed page rows project descendant navigation at the nearest visible container so expanding or collapsing does not change stored interactions.
+
 - **Decision:** Keep vault state, lifecycle, IPC orchestration, and editing handlers in a per-view `blueprintWorkspace.svelte.ts` controller. Keep `BlueprintWorkspace.svelte` focused on the workspace presentation and bindings.
 - **Reason:** The workspace's behavior grew beyond a maintainable view component; the feature's controller boundary matches existing Svelte 5 feature patterns without adding dependencies or changing IPC.
 - **Evidence:** `pnpm verify` passes after the extraction, and the optimized `pnpm tauri build` rebuilt the executable and both Windows installers successfully.
@@ -338,3 +344,127 @@ The first semantic diagnostic pass derives duplicate routes, entry-unreachable p
 - **Decision:** Normalize watcher-relative separators before excluding hidden/runtime paths. Ignore existing directory events when the batch also identifies changed files; retain deleted-directory paths as full-reconciliation triggers so directory renames and removals remain discoverable.
 - **Reason:** Windows atomic replacements and recursive watch notifications can report parent directories and temporary files along with the actual source file. Treating these as file changes caused a full scan on ordinary updates.
 - **Evidence:** Focused Rust tests verify Graphite atomic-write suppression, stable-identity reconciliation after a directory rename, and filtering of Windows `.graphite`/temporary paths. `pnpm verify` passes (100 Node, 66 Rust plus one ignored baseline, 4 CLI). Three release runs put 2,000-resource watcher update at 13.88 ms median (13.81–14.83 ms), versus a previous 661.87 ms full-scan sample. Full timings and limits are recorded in `docs/performance-baselines.md`.
+
+## Page connection replacement (2026-11-27)
+
+- **Decision:** Permit picker-based replacement only for a single direct navigation or overlay action; preserve ambiguous and complex behavior without mutation.
+- **Reason:** A canvas wire must not silently discard authored interaction logic.
+- **Evidence:** Pure connection tests cover nested elements, field preservation, and ambiguous actions; a Windows smoke saved a wire and reopened its replacement warning using Enter.
+
+## Frame subtree movement (2026-11-27)
+
+- **Decision:** Move descendant frames and explicit member positions from the drag-start board, then choose a parent outside the moved subtree on drop.
+- **Reason:** Absolute coordinates require each descendant to move exactly once, while excluding the subtree prevents cycles.
+- **Evidence:** A pure test covers nested movement, preserved position extensions, and reparenting.
+
+## Frame fit and resize (2026-11-27)
+
+- **Decision:** Fit a frame around direct child frames and cards with 24 px padding; leave member coordinates unchanged. Refuse to fit when a member is unavailable.
+- **Reason:** Missing resources must not silently disappear from bounds.
+- **Evidence:** A pure test covers mixed child bounds, padding, and unavailable members.
+
+## Collapsed frame presentation (2026-11-27)
+
+- **Decision:** Store collapse in the local session, hide descendants under the outermost collapsed frame, and project external navigation to its header.
+- **Reason:** Collapse is personal presentation and must not alter shared placements or semantic actions.
+- **Evidence:** Tests cover outermost ancestor selection and session round-trip; visual wire projection remains to be reviewed on Windows.
+
+## Staged new-file recovery foundation (2026-11-27)
+
+- **Decision:** Represent a previously absent file with the `absent` before fingerprint. Recovery distinguishes absence from empty content, creates exclusively, and removes only matching staged bytes.
+- **Reason:** Partial multi-file creation must preserve external edits and support Finish or Restore.
+- **Evidence:** A Rust test constructs absent-before journals and checks finish, restore, and conflicts. The staged writer and grouped history still require implementation.
+
+## Staged create and patch preparation (2026-11-27)
+
+- **Decision:** Extend the existing batch writer to journal a new resource with an absent-before marker ahead of dependent source patches. Keep this path internal until grouped history and board writes are ready.
+- **Reason:** Recovery must know the intended full write set before any dependent reference is saved.
+- **Evidence:** An injected failure after creation verifies Finish and Restore after reopening.
+
+## Grouped staged history (2026-11-27)
+
+- **Decision:** Treat a completed staged batch as one session history entry and replay it through a fresh recovery journal. Block new resource history edits while replay recovery is pending.
+- **Reason:** Undo and redo must preserve the same file ordering, fingerprint checks, and recoverability as the original multi-file edit.
+- **Evidence:** Rust tests cover create-and-patch undo/redo, external conflict, recovery, and undo after finishing a batch following reopen.
+
+## Staged board participation (2026-11-27)
+
+- **Decision:** Add the shared board as the last staged file, with the same before/after fingerprints and recovery ordering as resource files.
+- **Reason:** Placement must not precede the resource it represents, and undo must restore presentation with the semantic edit.
+- **Evidence:** Rust tests cover existing and absent boards, interruption, grouped undo/redo, and a concurrent board edit.
+
+## Create and connect (2026-11-27)
+
+- **Decision:** Route new destinations through the staged resource, source patch, and board operation, and retain the picker on conflicts or partial writes.
+- **Reason:** A new wire and its destination must recover and undo together.
+- **Evidence:** A Rust command test covers the three-file edit and undo; a Windows temporary-vault smoke created a page from a bound port and undid it. Drag-to-blank, overlay creation, restart, and keyboard-only flows still need review.
+
+## First-page entry (2026-11-27)
+
+- **Decision:** Journal resource creation and the first-page manifest entry together, preserving unknown manifest fields. Keep overlays from assigning the entry.
+- **Reason:** The entry must not point to an uncreated page, and undo or recovery must restore both files consistently.
+- **Evidence:** Rust tests cover overlay-first creation, unknown fields, grouped undo/redo, and interrupted manifest writes after reopening.
+
+## Page row duplication (2026-11-27)
+
+- **Decision:** Copy a subtree with fresh local row and interaction IDs, preserving typed resource references and remapping only locally owned interaction sources.
+- **Reason:** Duplicates must not share local IDs or rewrite identifiers owned by referenced component definitions.
+- **Evidence:** Pure tests cover nested rows, ID collisions, extensions, inline actions, and occurrence paths.
+
+## Stale session references (2026-11-27)
+
+- **Decision:** Filter missing resource tabs, selection, and their viewports in the returned session without rewriting the stored file.
+- **Reason:** Undo or external deletion must not prevent board presentation from reopening.
+- **Evidence:** A Rust test saves a session, undoes its selected resource, and verifies a valid read and unchanged session bytes.
+
+- **Collection authoring:** Keep collection definitions inside their owning page and use the existing fingerprint-checked patch and conflict review. Preserve unknown fields, reject unsupported shapes instead of rewriting them, and validate template-local IDs and model references. The editor supports root additions and ordinary nested-row edits; nested collection drafts apply to their parent before the page save.
+
+- **Collection outline preview:** Project the item template into its owning collection row without creating graph resources or executing actions; preview actions open the collection editor.
+
+Page component instances can select a declared string or named-record variant, or reset to Base, through a fingerprint-checked edit that preserves other occurrence fields. Missing selected variants remain visible. Variant inheritance, definition editing, occurrence overrides, and complete runtime review remain outstanding.
+
+Page component instances can edit one declared prop override at a time as JSON, see the component default, and reset that prop while preserving other fields. Existing diagnostics report contract mismatches. Variant-derived inherited values, action overrides, and component state bindings remain outstanding.
+
+Declared component slots can be edited or reset on a page occurrence as JSON, preserving other occurrence fields. The editor displays base defaults; variant inheritance and action bindings are not yet resolved.
+
+New component variants use stable IDs and empty edit lists; renaming a legacy string preserves its ID. Deleting a variant checks indexed composition occurrences, asks for Base or another variant when used, and stages replacement patches with the definition. Variant edit authoring and inheritance remain outstanding; variants with edits cannot yet be duplicated safely.
+
+Component Base outline editing reads and writes the established `children` or legacy `composition` field. Invalid existing outlines are not overwritten by structural edits. Variant-specific inheritance and inline board editing remain outstanding.
+
+Component variant outlines resolve ordered label/prop updates, hide operations, and inserted text rows over the current Base. The component inspector can add or reset these edits and shows unresolved edit counts; unknown edits are retained. Instance preview, arbitrary inserted row types, occurrence override resolution, backend variant diagnostics, and Windows review remain outstanding.
+
+Expanded page component instances show their selected variant outline, with Base fallback for missing variants and an unresolved-edit warning. Each occurrence has separate preview rows. Preview rows open the definition; nested component expansion, occurrence override resolution, and reusable action wires remain outstanding.
+
+Reusable component actions and page interactions with two-part source paths now project separately for each page occurrence. Duplicate destinations are merged; collapsed instances or ancestor rows carry their visible wires. Nested component paths, occurrence action-binding replacement, missing-target warnings, and interactive instance ports remain outstanding.
+
+Component instance previews and wires now traverse nested component occurrences and page source paths. Traversal stops on component cycles and marks the preview; a depth bound limits recursion. Definition-owned nested source paths, occurrence binding replacement, interactive ports, and Windows review remain outstanding.
+
+Definition-owned nested source-path rules now project within each component occurrence, alongside page-owned rules, including when collapsed. Occurrence binding replacement, interactive instance ports, and Windows review remain outstanding.
+
+Occurrence `actionBindings` accept ordered records with relative `sourcePath`, `event`, and `action`. Projection replaces inherited actions for the same path and trigger, with outer occurrence bindings taking precedence; explicit page rules remain independent. Binding authoring, instance ports, and Windows review remain outstanding.
+
+Interactive rows in expanded component occurrences expose connection ports. Selecting or creating a destination writes a click binding on the page occurrence, retaining unrelated bindings and shared definitions; create-and-connect uses the staged writer. Existing complex or duplicate bindings remain protected. Windows interaction review remains outstanding.
+
+Instance connection pickers can reset a direct click navigation binding to reveal the inherited action. Other bindings are retained; complex or duplicate matching bindings remain protected. Windows review remains outstanding.
+
+Rust semantic diagnostics now report missing component variants, malformed interaction or binding source paths, and invalid structured variant edits. Component diagnostics also inspect legacy `composition` outlines. Diagnostics retain source data; full path resolution and variant-cycle validation remain outstanding.
+
+Component references are checked at the Rust boundary for newly introduced cycles across single edits and staged batches, including variant-inserted rows. Externally authored cycles remain readable and produce `COMPONENT_CYCLE` diagnostics. Windows review and large-vault performance measurements remain outstanding.
+
+Rust diagnostics resolve interaction and occurrence-binding source paths through nested component instances, including selected-variant inserted rows. Unresolved paths remain stored and receive `UNRESOLVED_SOURCE_PATH`. Windows review and broader path edge-case coverage remain outstanding.
+
+Component extraction groundwork now includes a pure contiguous-sibling transformation with interaction source-path remapping and a staged create/patch/board IPC operation with grouped undo. Extraction UI, page-state binding migration, conflict walkthrough, and complete extraction verification remain outstanding. Board element creation also refuses malformed composition trees rather than replacing them.
+
+Page section and group row menus now offer component extraction with a named confirmation, collision-aware placement, staged source/definition/board writes, and grouped undo. Rows with page-state dependencies are refused until binding migration exists. Template-root and multi-row extraction, full state migration, and Windows walkthrough remain outstanding.
+
+Section/group extraction now declares recognized referenced page states on the new component and records occurrence `stateBindings` from component-local IDs to page state IDs. Unsupported or undeclared state references still block extraction. Binding-aware editing and projection, template-root and multi-row extraction, and Windows review remain outstanding.
+
+Collection row menus can extract the named item-template root into a component while retaining the collection template envelope, remapping page interaction sources, and carrying recognized state bindings. Multi-row selection, template-contained instance wires, and a Windows walkthrough remain outstanding.
+
+Collection template previews now include contained component occurrences and their inherited or page-owned navigation wires. Collapsed collections aggregate those wires; occurrence ports edit the template-contained instance without changing its envelope. Multi-row extraction and Windows interaction review remain outstanding.
+
+Board rows support multi-selection with Control-click or Space. Contiguous siblings can be extracted together; selection resets when changing vaults. A Windows walkthrough remains outstanding.
+
+Collection rows in component Base outlines can use the collection editor, including legacy `composition` storage and component-declared state filters. Windows walkthrough and instance-level state-binding editing remain outstanding.
+
+Page component instances can bind or reset a declared component state to a declared page state. Component collections can edit filters against their owning component states. Windows interaction review remains outstanding.

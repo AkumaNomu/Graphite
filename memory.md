@@ -166,3 +166,111 @@ The latest visual direction uses the user's three sample images. The application
 The active workspace now starts an open vault at derived collection cards and moves into focused scopes instead of presenting the old all-resource dashboard. Page composition displays ordered elements and page states; component and design collections have focused previews; asset cards lazy-load vault-contained previews; the selected-resource inspector and diagnostics stay closed until invoked. Selected resources expose incoming references, and theme previews resolve token aliases with cycle/depth protection and validated CSS swatches. Atlas navigation tracks breadcrumbs and back/forward separately from resource-tab viewports. The root mounts the existing window chrome so the undecorated main window has controls and a drag surface.
 
 Verification for this increment: `pnpm check` reports zero Svelte/TypeScript errors or warnings; `pnpm test:unit` passes 104 tests. Full `pnpm verify` and an isolated-target optimized Tauri rebuild are still pending. No computer-use automation or new Windows visual walkthrough was performed, per user instruction. Full canvas-native editing of all page primitives and the keyboard-only audit remain outstanding.
+
+Unified-board work in progress (2026-11-27): page creation has a name and optional route form, overlay creation uses a route-free page envelope, and Rust validates new or changed routes across create, single patch, and batch patch. Existing external duplicate routes remain repairable. The first-page manifest entry and grouped create-and-connect remain outstanding. Page-flow projection handles sequence and branch navigation and overlay opens; navigation wires are solid and overlay wires dashed. The page-flow card width is 288 logical pixels. Full unified board, Polebook walkthrough, and Windows review remain outstanding.
+
+Verification for this increment: `pnpm verify` passes with 109 Node tests, 68 Rust tests plus one ignored, and 4 CLI tests. The running Windows baseline captured the vault chooser only; the new page and overlay forms and connections have not yet had a Windows walkthrough.
+
+Shared board work in progress: `board.json` version 1 now stores explicit positions and frame records, excludes itself from resource indexing, validates frame parents/cycles, preserves unknown fields and unresolved placements, and enters conflict review on fingerprint divergence. Legacy layout positions and groups seed an absent board without writing; the first placement edit writes the shared file. External invalid board reads retain loaded canvas positions and surface an error. Saved camera state restores on later visits; a first visit fits the entry page and its immediate destinations, or all pages without an entry. The page flow displays frames and can frame selected pages or ungroup them. Frame movement, resize, collapse, and nesting controls; transactional board/resource operations; complete legacy group bounds; and Windows/scale verification remain outstanding.
+
+Board increment verification: `pnpm verify` passes with 111 Node tests, 72 Rust tests plus one ignored, and 4 CLI tests. One earlier verification exposed repeated Windows watcher notifications after a self-write; self-write fingerprints now remain until file content changes, and the watcher test checks a subsequent external edit is still detected. The new board and frame controls have not had a Windows UI walkthrough.
+
+Unified overview work in progress: page-flow cards and all other indexed resources now appear together, with 288 px cards (336 px for design/asset collections), stable in-session automatic placement, viewport culling, and explicit shared positions. The outline and command search include all kinds; palette arrows and Escape focus restoration are available. Component creation is exposed from the canvas menu, and selected pages or resources can share a frame. Type filters, full inline card editors, and Windows walkthrough remain outstanding.
+
+The latest `pnpm verify` passed with 114 Node tests, 72 Rust tests plus one ignored, and 4 CLI tests. A subsequent placement-density adjustment passed the Node suite. `Ctrl+wheel` zooms around the pointer and dock zoom keeps the viewport center fixed. Unified-board controls still need a Windows smoke test and scale measurements.
+
+Page-card composition work: sections and nested elements can be created from visible card controls, with searchable primitive types and component references. Rows expand and collapse using local session state; descendant wires remain visible from a collapsed ancestor. Removing sourced interactions now requires a count confirmation. A Windows development smoke opened a temporary empty vault, created Latest at `/`, added Header, and added a nested Search action. Full keyboard, connection, conflict, restart, scale, and Polebook walkthroughs remain outstanding; the temporary smoke vault is in the system Temp directory.
+
+Verification: `pnpm verify` passed with 116 Node tests, 72 Rust tests plus one ignored, and 4 CLI tests. A subsequent focused Rust test confirmed expanded rows survive a session reload.
+
+The board command palette now indexes page and component composition rows by name and type. Page-row results expand ancestors and center the selected row; component-row focus remains limited to the component card and inspector until component outlines are rendered inline.
+
+After nested search, `pnpm verify` passed; the added ancestor-path assertion also passed its focused Node test. A Windows smoke verified that Header and its nested Search action were written to the temporary vault, but did not cover the complete acceptance walkthrough.
+
+Page connection increment: existing page and overlay destinations are searchable from a page-row port. Single direct navigation actions can be replaced explicitly; ambiguous or complex actions are preserved and refused. Fingerprint conflicts use existing review. A Windows test vault saved Latest/Header/Search → Search, and Enter reopened the picker with its replacement warning. Blank-space destination creation, staged create-and-connect, grouped history, and the complete keyboard and Polebook walkthrough remain outstanding. `pnpm verify` passed (72 Rust tests plus one ignored, 4 CLI tests; Svelte and formatting clean).
+
+Arrange selection now places selected page and supplementary cards in a deterministic grid using the largest width and height plus 24 px gaps, preserving existing frame membership. Frame selection and subtree movement are not implemented, so arrangement of selected frames remains outstanding.
+
+Frame headers now support pointer and arrow-key subtree movement, including nested frames, member cards, and cycle-safe parent selection. The focused pure test covers nested movement and extension preservation; resize, collapse, multi-selection of frames, and a Windows walkthrough remain outstanding.
+
+Frame focus, fit-to-contents, and lower-right resize controls are implemented. Fit retains member positions and refuses unavailable members; resize also supports arrow keys. Collapse, frame selection arrangement, and Windows review remain outstanding.
+
+Frame collapse is local session state. Nested cards and frames hide beneath the outermost collapsed ancestor; external navigation projects to the header and coincident projected links show counts. Resource focus reopens ancestors. Ancestor selection and session round-trip are tested; Windows review and complete wire behavior remain outstanding.
+
+Selected card dragging now moves all selected cards from their original positions and recalculates frame membership on drop; pointer cancellation restores prior positions. Pure translation has a test. Frame multi-selection and a Windows walkthrough remain outstanding.
+
+Windows smoke (temporary vault): grouped Latest and Search, collapsed and moved the frame, expanded it, then dragged both selected cards. The visible cards moved together and board.json recorded their coordinates and frame memberships. Resize, projected external wires, keyboard-only operation, restart, and the complete Polebook walkthrough remain unverified.
+
+Staged recovery foundation recognizes absent-before resource records, exclusively creates on Finish, and removes only matching staged bytes on Restore. Rust coverage exercises finish, restore, and external conflicts. The writer does not yet produce absent-before records; first-page entry, create-and-connect, board participation, and grouped history remain outstanding.
+
+The internal staged writer now prepares one exclusive create before dependent patches and emits an absent-before journal record. An injected patch failure followed by reopen tests both Finish and Restore. This path is not exposed to users; grouped history, board writes, first-page entry, and create-and-connect remain outstanding.
+
+Staged batch history is grouped: undo and redo create fresh recovery journals, block history changes while a replay is unresolved, and retain a completed recovered batch as one session history entry. Rust tests cover create plus patch, external conflict, recovery, and undo after reopening and finishing. UI create-and-connect, board participation, and first-page entry remain outstanding.
+
+Staged write sets can now include board.json last, with absent-before support and fingerprint conflict checks. Tests cover existing/new board undo/redo, interrupted board writes, and external board races. The internal path is not yet exposed for create-and-connect; first-page manifest transactions remain outstanding.
+
+Create-and-connect now routes a new page or overlay, its source patch, and board placement through the staged journal and grouped history. Picker drafts remain on conflict or partial recovery; history and recovery refresh the shared board. A Rust command test verifies the edit and undo; a Windows temporary-vault smoke created a page from a bound port and undid it. Blank-drop position, overlay creation, restart, and keyboard-only flows remain unverified. First-page manifest entry remains outstanding.
+
+Resource creation now uses staged history. The first non-overlay page sets an empty manifest entry in the same recoverable operation, preserving unknown manifest fields; overlay creation leaves it alone. Rust tests cover undo/redo and interrupted manifest Finish/Restore after reopen. Empty-vault Windows confirmation remains outstanding.
+
+Page-card row actions now expose duplicate, move, indent, outdent, and delete. Duplicate remaps copied local IDs and interaction sources, preserving referenced component IDs and unknown fields; deletion accounts for sourcePath. Pure tests cover duplication and invalid trees. Row drag/drop, complete keyboard tree navigation, and Windows UI review remain outstanding.
+
+Page rows now expose tree semantics, arrow navigation, Enter actions, and Ctrl+D. Windows inspection exposed a stale-session error after undo removed a selected page; session reads now filter missing resource references without rewriting the file, and history/watch updates reconcile live tabs. Full Windows keyboard-only review remains outstanding.
+
+Collection row authoring now supports source model/label, ordering, page-state filter, item-template naming and root additions, and adding loading/empty states while preserving supported extension data. Conflict review retains the editor draft; backend diagnostics validate source and template IDs. Component-instance state bindings, other expanded previews, and complete Windows verification remain outstanding.
+
+Expanded collection cards now show the named item-template outline and allow opening its editor. Other expanded card previews and the full Windows walkthrough remain outstanding.
+
+Board command search indexes collection item-template outlines and expands their owning page rows before focusing the matching preview.
+
+Nested collections can be edited inside a parent collection draft. Applying a nested draft changes only the parent draft until the owning page is saved.
+
+Page component-instance row actions can focus their referenced component definition on the board; missing or invalid references report an error. Variant selection, occurrence overrides, and back-to-source navigation remain outstanding.
+
+Page component instances can select a declared string or named-record variant, or reset to Base, through a fingerprint-checked edit that preserves other occurrence fields. Missing selected variants remain visible. Variant inheritance, definition editing, occurrence overrides, and complete runtime review remain outstanding.
+
+Page component instances can edit one declared prop override at a time as JSON, see the component default, and reset that prop while preserving other fields. Existing diagnostics report contract mismatches. Variant-derived inherited values, action overrides, and component state bindings remain outstanding.
+
+Declared component slots can be edited or reset on a page occurrence as JSON, preserving other occurrence fields. The editor displays base defaults; variant inheritance and action bindings are not yet resolved.
+
+New component variants use stable IDs and empty edit lists; renaming a legacy string preserves its ID. Deleting a variant checks indexed composition occurrences, asks for Base or another variant when used, and stages replacement patches with the definition. Variant edit authoring and inheritance remain outstanding; variants with edits cannot yet be duplicated safely.
+
+Component Base outline editing reads and writes the established `children` or legacy `composition` field. Invalid existing outlines are not overwritten by structural edits. Variant-specific inheritance and inline board editing remain outstanding.
+
+Component variant outlines resolve ordered label/prop updates, hide operations, and inserted text rows over the current Base. The component inspector can add or reset these edits and shows unresolved edit counts; unknown edits are retained. Instance preview, arbitrary inserted row types, occurrence override resolution, backend variant diagnostics, and Windows review remain outstanding.
+
+Expanded page component instances show their selected variant outline, with Base fallback for missing variants and an unresolved-edit warning. Each occurrence has separate preview rows. Preview rows open the definition; nested component expansion, occurrence override resolution, and reusable action wires remain outstanding.
+
+Reusable component actions and page interactions with two-part source paths now project separately for each page occurrence. Duplicate destinations are merged; collapsed instances or ancestor rows carry their visible wires. Nested component paths, occurrence action-binding replacement, missing-target warnings, and interactive instance ports remain outstanding.
+
+Component instance previews and wires now traverse nested component occurrences and page source paths. Traversal stops on component cycles and marks the preview; a depth bound limits recursion. Definition-owned nested source paths, occurrence binding replacement, interactive ports, and Windows review remain outstanding.
+
+Definition-owned nested source-path rules now project within each component occurrence, alongside page-owned rules, including when collapsed. Occurrence binding replacement, interactive instance ports, and Windows review remain outstanding.
+
+Occurrence `actionBindings` accept ordered records with relative `sourcePath`, `event`, and `action`. Projection replaces inherited actions for the same path and trigger, with outer occurrence bindings taking precedence; explicit page rules remain independent. Binding authoring, instance ports, and Windows review remain outstanding.
+
+Interactive rows in expanded component occurrences expose connection ports. Selecting or creating a destination writes a click binding on the page occurrence, retaining unrelated bindings and shared definitions; create-and-connect uses the staged writer. Existing complex or duplicate bindings remain protected. Windows interaction review remains outstanding.
+
+Instance connection pickers can reset a direct click navigation binding to reveal the inherited action. Other bindings are retained; complex or duplicate matching bindings remain protected. Windows review remains outstanding.
+
+Rust semantic diagnostics now report missing component variants, malformed interaction or binding source paths, and invalid structured variant edits. Component diagnostics also inspect legacy `composition` outlines. Diagnostics retain source data; full path resolution and variant-cycle validation remain outstanding.
+
+Component references are checked at the Rust boundary for newly introduced cycles across single edits and staged batches, including variant-inserted rows. Externally authored cycles remain readable and produce `COMPONENT_CYCLE` diagnostics. Windows review and large-vault performance measurements remain outstanding.
+
+Rust diagnostics resolve interaction and occurrence-binding source paths through nested component instances, including selected-variant inserted rows. Unresolved paths remain stored and receive `UNRESOLVED_SOURCE_PATH`. Windows review and broader path edge-case coverage remain outstanding.
+
+Component extraction groundwork now includes a pure contiguous-sibling transformation with interaction source-path remapping and a staged create/patch/board IPC operation with grouped undo. Extraction UI, page-state binding migration, conflict walkthrough, and complete extraction verification remain outstanding. Board element creation also refuses malformed composition trees rather than replacing them.
+
+Page section and group row menus now offer component extraction with a named confirmation, collision-aware placement, staged source/definition/board writes, and grouped undo. Rows with page-state dependencies are refused until binding migration exists. Template-root and multi-row extraction, full state migration, and Windows walkthrough remain outstanding.
+
+Section/group extraction now declares recognized referenced page states on the new component and records occurrence `stateBindings` from component-local IDs to page state IDs. Unsupported or undeclared state references still block extraction. Binding-aware editing and projection, template-root and multi-row extraction, and Windows review remain outstanding.
+
+Collection row menus can extract the named item-template root into a component while retaining the collection template envelope, remapping page interaction sources, and carrying recognized state bindings. Multi-row selection, template-contained instance wires, and a Windows walkthrough remain outstanding.
+
+Collection template previews now include contained component occurrences and their inherited or page-owned navigation wires. Collapsed collections aggregate those wires; occurrence ports edit the template-contained instance without changing its envelope. Multi-row extraction and Windows interaction review remain outstanding.
+
+Board rows support multi-selection with Control-click or Space. Contiguous siblings can be extracted together; selection resets when changing vaults. A Windows walkthrough remains outstanding.
+
+Collection rows in component Base outlines can use the collection editor, including legacy `composition` storage and component-declared state filters. Windows walkthrough and instance-level state-binding editing remain outstanding.
+
+Page component instances can bind or reset a declared component state to a declared page state. Component collections can edit filters against their owning component states. Windows interaction review remains outstanding.

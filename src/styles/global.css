@@ -1,4 +1,10 @@
-@import url("https://fonts.googleapis.com/css2?family=Cantarell:ital,wght@0,400;0,700;1,400;1,700&display=swap");
+@font-face {
+  font-family: "Cantarell";
+  src: url("/fonts/Cantarell-VF.otf") format("opentype");
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+}
 
 *,
 *::before,
@@ -40,6 +46,12 @@ button {
   font-weight: var(--weight-medium);
   line-height: var(--leading-tight);
   cursor: pointer;
+}
+
+input,
+select,
+textarea {
+  font-family: inherit;
 }
 
 button:focus-visible,

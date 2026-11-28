@@ -6,7 +6,7 @@ The visual and interaction guidance below describes the retired standalone `.atl
 
 ## Visual direction
 
-Build a calm, spacious Windows desktop workspace. Use pure black for the canvas, neutral graphite surfaces, off-white primary text, muted gray secondary text, thin borders, and geometric icons. Use incarnadine for primary actions, focus, and active selection. Starting colors are `#000000`, `#0D0D0D`, `#151515`, `#F2F2F2`, `#A1A1A1`, and `#B42335` with a brighter `#E04455` where contrast requires it. Use a readable sans serif such as Geist or IBM Plex Sans. Avoid Inter and purple.
+Build a calm, spacious Windows desktop workspace. Use pure black for the canvas, neutral graphite surfaces, off-white primary text, muted gray secondary text, thin borders, and geometric icons. Use incarnadine for primary actions, focus, and active selection. Starting colors are `#000000`, `#0D0D0D`, `#151515`, `#F2F2F2`, `#A1A1A1`, and `#B42335` with a brighter `#E04455` where contrast requires it. Use the bundled Cantarell typeface throughout the application. Avoid Inter and purple.
 
 Use crisp outlines and restrained tinted surfaces for selection and focus. Keep idle surfaces visually quiet, without glow or gradients. Use brief transitions and respect reduced motion.
 

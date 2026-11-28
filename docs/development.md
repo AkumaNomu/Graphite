@@ -227,12 +227,106 @@ The page-focused board keeps Pages and an empty Components tab. Use the `/pages`
 
 Asset import and design-system editing remain in the vault service but are not currently exposed in the page-focused workspace. Existing vault resources are preserved.
 
+The page rail's Add page control opens a form with an optional route. The blank-canvas context menu also offers Create overlay. Failed creation keeps the form values; duplicate routes and invalid routes are reported in the form. The first-page manifest entry is not yet set automatically.
+
+The overview shows pages beside other indexed resources. Search the outline or use `Ctrl+K` to focus a card; the palette supports arrow keys and restores focus on Escape. The blank-canvas context menu also offers Create component. Shared placement is written only after an explicit layout edit; automatically assigned positions remain session-only until moved or framed.
+
+On the canvas, the wheel pans and `Ctrl+wheel` zooms around the pointer. The zoom buttons preserve the board point at the viewport center.
+
+Use Add section on a page card, then its plus control to add a named nested element. The type picker searches primitive names. A section chevron expands or collapses its rows; expansion is restored from the local session. `Ctrl+Z` and `Ctrl+Shift+Z` invoke vault history outside text controls.
+
+`Ctrl+K` also finds named composition rows. Choosing a page row expands its ancestors and centers the row on the board.
+
 Atlas board controls can use `tw:` utilities from `src/styles/atlas-utilities.css`. The stylesheet scans `BlueprintWorkspace.svelte` and omits Tailwind Preflight. Reuse the existing Graphite components and semantic tokens when styling adjacent surfaces.
 
 Open the Polebook example at `examples/blueprint-vault/` to inspect the application flow. It shows the current vault contents, including connections from Landing's buttons and both authentication forms' success branches. Double-click a page to enter composition, then use the `/pages` route to return to the map. Use Fit all, Fit selection, Center on entry, and the minimap toggle to navigate the canvas.
 
 Open a vault from Atlas using the project folder picker or initialize `graphite.json` in a chosen directory. Use breadcrumbs and Back/Forward to return to Flow, resource tabs to revisit opened resources, and `Ctrl+K` to search or invoke commands. Open the inspector from a selected resource and the validation panel from the workspace header.
 
-The vault files remain authoritative. `.graphite/` contains rebuildable shared layouts and local session state. Removing that directory must not remove blueprint resources or their semantic relationships. Page composition and resource-specific editors save through the vault service, which checks source fingerprints and exposes external-edit conflicts for resolution.
+The vault files remain authoritative. Root `board.json` stores shared placements after an explicit move; `.graphite/` retains local session state and legacy layout data. Removing either presentation layer must not remove blueprint resources or their semantic relationships. Page composition, resource-specific editors, and board placements save through the vault service, which checks source fingerprints and exposes external-edit conflicts for resolution.
 
 This workspace presentation update has Svelte/TypeScript and unit-test coverage. Windows visual review, keyboard-only accessibility, and full canvas-native editing of all primitive types have not been verified in this increment.
+
+Use a page element’s connection port to search existing pages and overlays and save a destination. Enter opens the picker from a focused port. Replacing a direct link requires an explicit save; complex actions cannot yet be edited here. Blank-space create-and-connect and a complete keyboard walkthrough remain outstanding.
+
+Select multiple cards and choose Arrange to place them in a grid with 24 px gaps. Existing frame membership is retained. Frame selection and arrangement remain outstanding.
+
+Drag a frame header to move its subtree. Focus its header and use arrows (Shift for larger steps) for keyboard movement. Frame resize, collapse, and selection arrangement are still outstanding.
+
+Use the frame controls to focus or fit a frame. Drag its lower-right handle or use arrow keys on the focused handle to resize. Frame collapse, frame selection arrangement, and Windows walkthrough remain outstanding.
+
+Use a frame header chevron to collapse or expand it. Focusing a resource opens its ancestor frames. Collapsed frame rendering and projected wires still need a Windows walkthrough.
+
+Shift-click card headers to select multiple cards, then drag one selected card to move them together. The drop updates each card’s frame membership. Frame multi-selection is still outstanding.
+
+Staged recovery supports absent-before resource records; the current staged batch writer still handles patches only. First-page manifest updates and create-and-connect are not yet transactional.
+
+The internal staged writer supports one create plus patches and has interruption tests. User-facing create-and-connect, board placement, and grouped history remain unfinished.
+
+Staged batches now undo and redo together through recovery journals. Create-and-connect and shared board participation remain unexposed and unfinished.
+
+The internal staged writer can journal board placement after resources; grouped undo/redo includes it. The create-and-connect UI and first-page manifest transaction remain unfinished.
+
+Choose Create page or Create overlay in an action destination picker, enter a name, and select Create and connect. Dragging a port to blank canvas uses the drop position; keyboard picker creation uses the viewport center. The Windows smoke covered page creation and one-step undo, not the full keyboard and recovery walkthrough.
+
+Creating the first page sets an empty manifest entry; creating an overlay does not. Creation uses staged recovery and retains the form if it stops partially. The Windows empty-vault walkthrough remains to be repeated.
+
+Use a page row’s actions menu to edit details, duplicate, move, indent, outdent, or delete. The menu supports arrow keys and Escape. Drag reordering, complete tree keyboard navigation, and Windows review are still outstanding.
+
+Page composition rows support arrow navigation, expand/collapse, Enter for row actions, and Ctrl+D duplication. Missing resources are ignored when restoring local tabs. Full Windows keyboard-only and outline navigation reviews remain outstanding.
+
+Collection authoring is in progress: the board editor covers source, ordering, page-state filter, named item template with root additions, and loading/empty states. Component-instance state bindings, other expanded previews, and a complete Windows walkthrough remain to be verified or implemented.
+
+Expanded collection cards now show the named item-template outline and allow opening its editor. Other expanded card previews and the full Windows walkthrough remain outstanding.
+
+Board command search indexes collection item-template outlines and expands their owning page rows before focusing the matching preview.
+
+Page component-instance row actions can focus their referenced component definition on the board; missing or invalid references report an error. Variant selection, occurrence overrides, and back-to-source navigation remain outstanding.
+
+Page component instances can select a declared string or named-record variant, or reset to Base, through a fingerprint-checked edit that preserves other occurrence fields. Missing selected variants remain visible. Variant inheritance, definition editing, occurrence overrides, and complete runtime review remain outstanding.
+
+Page component instances can edit one declared prop override at a time as JSON, see the component default, and reset that prop while preserving other fields. Existing diagnostics report contract mismatches. Variant-derived inherited values, action overrides, and component state bindings remain outstanding.
+
+Declared component slots can be edited or reset on a page occurrence as JSON, preserving other occurrence fields. The editor displays base defaults; variant inheritance and action bindings are not yet resolved.
+
+New component variants use stable IDs and empty edit lists; renaming a legacy string preserves its ID. Deleting a variant checks indexed composition occurrences, asks for Base or another variant when used, and stages replacement patches with the definition. Variant edit authoring and inheritance remain outstanding; variants with edits cannot yet be duplicated safely.
+
+Component Base outline editing reads and writes the established `children` or legacy `composition` field. Invalid existing outlines are not overwritten by structural edits. Variant-specific inheritance and inline board editing remain outstanding.
+
+Component variant outlines resolve ordered label/prop updates, hide operations, and inserted text rows over the current Base. The component inspector can add or reset these edits and shows unresolved edit counts; unknown edits are retained. Instance preview, arbitrary inserted row types, occurrence override resolution, backend variant diagnostics, and Windows review remain outstanding.
+
+Expanded page component instances show their selected variant outline, with Base fallback for missing variants and an unresolved-edit warning. Each occurrence has separate preview rows. Preview rows open the definition; nested component expansion, occurrence override resolution, and reusable action wires remain outstanding.
+
+Reusable component actions and page interactions with two-part source paths now project separately for each page occurrence. Duplicate destinations are merged; collapsed instances or ancestor rows carry their visible wires. Nested component paths, occurrence action-binding replacement, missing-target warnings, and interactive instance ports remain outstanding.
+
+Component instance previews and wires now traverse nested component occurrences and page source paths. Traversal stops on component cycles and marks the preview; a depth bound limits recursion. Definition-owned nested source paths, occurrence binding replacement, interactive ports, and Windows review remain outstanding.
+
+Definition-owned nested source-path rules now project within each component occurrence, alongside page-owned rules, including when collapsed. Occurrence binding replacement, interactive instance ports, and Windows review remain outstanding.
+
+Occurrence `actionBindings` accept ordered records with relative `sourcePath`, `event`, and `action`. Projection replaces inherited actions for the same path and trigger, with outer occurrence bindings taking precedence; explicit page rules remain independent. Binding authoring, instance ports, and Windows review remain outstanding.
+
+Interactive rows in expanded component occurrences expose connection ports. Selecting or creating a destination writes a click binding on the page occurrence, retaining unrelated bindings and shared definitions; create-and-connect uses the staged writer. Existing complex or duplicate bindings remain protected. Windows interaction review remains outstanding.
+
+Instance connection pickers can reset a direct click navigation binding to reveal the inherited action. Other bindings are retained; complex or duplicate matching bindings remain protected. Windows review remains outstanding.
+
+Rust semantic diagnostics now report missing component variants, malformed interaction or binding source paths, and invalid structured variant edits. Component diagnostics also inspect legacy `composition` outlines. Diagnostics retain source data; full path resolution and variant-cycle validation remain outstanding.
+
+Component references are checked at the Rust boundary for newly introduced cycles across single edits and staged batches, including variant-inserted rows. Externally authored cycles remain readable and produce `COMPONENT_CYCLE` diagnostics. Windows review and large-vault performance measurements remain outstanding.
+
+Rust diagnostics resolve interaction and occurrence-binding source paths through nested component instances, including selected-variant inserted rows. Unresolved paths remain stored and receive `UNRESOLVED_SOURCE_PATH`. Windows review and broader path edge-case coverage remain outstanding.
+
+Component extraction groundwork now includes a pure contiguous-sibling transformation with interaction source-path remapping and a staged create/patch/board IPC operation with grouped undo. Extraction UI, page-state binding migration, conflict walkthrough, and complete extraction verification remain outstanding. Board element creation also refuses malformed composition trees rather than replacing them.
+
+Page section and group row menus now offer component extraction with a named confirmation, collision-aware placement, staged source/definition/board writes, and grouped undo. Rows with page-state dependencies are refused until binding migration exists. Template-root and multi-row extraction, full state migration, and Windows walkthrough remain outstanding.
+
+Section/group extraction now declares recognized referenced page states on the new component and records occurrence `stateBindings` from component-local IDs to page state IDs. Unsupported or undeclared state references still block extraction. Binding-aware editing and projection, template-root and multi-row extraction, and Windows review remain outstanding.
+
+Collection row menus can extract the named item-template root into a component while retaining the collection template envelope, remapping page interaction sources, and carrying recognized state bindings. Multi-row selection, template-contained instance wires, and a Windows walkthrough remain outstanding.
+
+Collection template previews now include contained component occurrences and their inherited or page-owned navigation wires. Collapsed collections aggregate those wires; occurrence ports edit the template-contained instance without changing its envelope. Multi-row extraction and Windows interaction review remain outstanding.
+
+Board rows support multi-selection with Control-click or Space. Contiguous siblings can be extracted together; selection resets when changing vaults. A Windows walkthrough remains outstanding.
+
+Collection rows in component Base outlines can use the collection editor, including legacy `composition` storage and component-declared state filters. Windows walkthrough and instance-level state-binding editing remain outstanding.
+
+Page component instances can bind or reset a declared component state to a declared page state. Component collections can edit filters against their owning component states. Windows interaction review remains outstanding.

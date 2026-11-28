@@ -51,7 +51,7 @@ function renderNodeSvg(
       break;
   }
 
-  return `${shapeSvg}<text x="${cx}" y="${cy + 4}" text-anchor="middle" fill="${textColor}" font-size="13" font-family="system-ui, sans-serif">${label}</text>`;
+  return `${shapeSvg}<text x="${cx}" y="${cy + 4}" text-anchor="middle" fill="${textColor}" font-size="13" font-family="Cantarell">${label}</text>`;
 }
 
 /**
@@ -75,7 +75,7 @@ export function exportDiagramToSvg(
   const groupsSvg = spec.groups
     .map(
       (g) =>
-        `<rect x="${g.x}" y="${g.y}" width="${g.width}" height="${g.height}" rx="8" fill="${g.fill ?? groupFill}" stroke="${groupStroke}" stroke-dasharray="4 3" /><text x="${g.x + 10}" y="${g.y + 18}" fill="${textColor}" font-size="12" font-weight="600" font-family="system-ui, sans-serif">${escapeXmlText(g.label)}</text>`,
+        `<rect x="${g.x}" y="${g.y}" width="${g.width}" height="${g.height}" rx="8" fill="${g.fill ?? groupFill}" stroke="${groupStroke}" stroke-dasharray="4 3" /><text x="${g.x + 10}" y="${g.y + 18}" fill="${textColor}" font-size="12" font-weight="600" font-family="Cantarell">${escapeXmlText(g.label)}</text>`,
     )
     .join("");
 
@@ -100,7 +100,7 @@ export function exportDiagramToSvg(
         .filter(Boolean)
         .join(" ");
       const labelSvg = labelText
-        ? `<text x="${(x1 + x2) / 2}" y="${(y1 + y2) / 2 - 6}" text-anchor="middle" fill="${textColor}" font-size="11" font-family="system-ui, sans-serif">${escapeXmlText(labelText)}</text>`
+        ? `<text x="${(x1 + x2) / 2}" y="${(y1 + y2) / 2 - 6}" text-anchor="middle" fill="${textColor}" font-size="11" font-family="Cantarell">${escapeXmlText(labelText)}</text>`
         : "";
       return `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${stroke}" stroke-width="1.6"${dash}${markerEnd}${markerStart} />${labelSvg}`;
     })

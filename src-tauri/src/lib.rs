@@ -377,6 +377,7 @@ pub fn run() {
 
             let settings_snapshot = storage.settings.get().unwrap_or_default();
             apply_saved_window_geometry(handle, &settings_snapshot.window);
+            show_main_window(handle);
 
             let state = AppState::new(storage);
 
@@ -566,10 +567,14 @@ pub fn run() {
             commands::vault::replace_blueprint_asset,
             commands::vault::apply_blueprint_resource_patch,
             commands::vault::apply_blueprint_resource_patches,
+            commands::vault::create_blueprint_page_and_connect,
+            commands::vault::create_blueprint_component_and_extract,
             commands::vault::undo_blueprint_resource_edit,
             commands::vault::redo_blueprint_resource_edit,
             commands::vault::create_blueprint_resource,
             commands::vault::read_blueprint_layout,
+            commands::vault::read_blueprint_board,
+            commands::vault::save_blueprint_board,
             commands::vault::save_blueprint_layout,
             commands::vault::read_blueprint_session,
             commands::vault::save_blueprint_session,

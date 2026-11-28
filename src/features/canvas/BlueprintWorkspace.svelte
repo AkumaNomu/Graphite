@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { tick } from "svelte";
   import {
     DESIGN_GROUPS,
     designGroup,
@@ -6,30 +7,262 @@
   } from "../../lib/atlas-vault/designSystemCore.ts";
   import "../../styles/atlas-utilities.css";
   import { PAGE_FLOW_WIDTH } from "../../lib/atlas-vault/pageFlowCore.ts";
+  import {
+    BOARD_ELEMENT_KINDS,
+    compositionTreeKeyAction,
+    type VisibleCompositionRow,
+  } from "../../lib/atlas-vault/compositionCore.ts";
   import ErrorState from "../../components/ErrorState.svelte";
   import Icon from "../../components/Icon.svelte";
   import AtlasAssetCard from "./components/AtlasAssetCard.svelte";
-  import {
-    blueprintInteractionAction,
-    blueprintInteractionOperationId,
-    blueprintInteractionTargetId,
-  } from "../../lib/atlas-vault/interactionCore.ts";
+  import { blueprintInteractionAction } from "../../lib/atlas-vault/interactionCore.ts";
   import type { BlueprintMergeChoice } from "../../lib/atlas-vault/conflictMergeCore.ts";
   import {
     atlasNodeDescription,
     safeCssColor,
     tokenSwatchValue,
   } from "../../lib/atlas-vault/atlasPresentationCore.ts";
+  import {
+    derivePageNavigation,
+    diagnosticSeverity,
+  } from "../../lib/atlas-vault/pageSpecCore.ts";
+  import { ZOOM_PRESETS } from "../../lib/atlas-vault/boardViewportCore.ts";
   import { createBlueprintWorkspaceController } from "./blueprintWorkspace.svelte.ts";
 
   const controller = createBlueprintWorkspaceController();
+  const componentDragType = "application/x-graphite-component";
+  let componentDropTarget = $state("");
+  let componentInspectorTab = $state<"overview" | "relations" | "advanced">(
+    "overview",
+  );
   let bulkPageAccess = $state("public");
   let contextMenu = $state<{
     readonly x: number;
     readonly y: number;
     readonly identity: string | null;
   } | null>(null);
-  let minimapOpen = $state(false);
+  let boardRowMenu = $state<{
+    identity: string;
+    rowId: string;
+    label: string;
+    kind: string;
+    x: number;
+    y: number;
+  } | null>(null);
+  let selectedBoardRows = $state<{ identity: string; ids: string[] } | null>(
+    null,
+  );
+
+  function componentDropKey(pageIdentity: string, parentId?: string): string {
+    return parentId ? `${pageIdentity}::${parentId}` : pageIdentity;
+  }
+
+  function handleComponentDragOver(
+    event: DragEvent,
+    pageIdentity: string,
+    parentId?: string,
+  ): void {
+    if (
+      !Array.from(event.dataTransfer?.types ?? []).includes(componentDragType)
+    )
+      return;
+    event.preventDefault();
+    if (event.dataTransfer) event.dataTransfer.dropEffect = "copy";
+    componentDropTarget = componentDropKey(pageIdentity, parentId);
+  }
+
+  function handleComponentDragLeave(
+    event: DragEvent,
+    pageIdentity: string,
+    parentId?: string,
+  ): void {
+    const target = event.relatedTarget;
+    if (
+      target instanceof Node &&
+      (event.currentTarget as Element).contains(target)
+    )
+      return;
+    if (componentDropTarget === componentDropKey(pageIdentity, parentId))
+      componentDropTarget = "";
+  }
+
+  function handleComponentDrop(
+    event: DragEvent,
+    pageIdentity: string,
+    parentId?: string,
+  ): void {
+    const componentIdentity =
+      event.dataTransfer?.getData(componentDragType) ?? "";
+    if (!componentIdentity) return;
+    event.preventDefault();
+    event.stopPropagation();
+    componentDropTarget = "";
+    controller.addComponentToPage(pageIdentity, componentIdentity, parentId);
+  }
+
+  function selectBoardRow(
+    identity: string,
+    rowId: string,
+    additive: boolean,
+  ): void {
+    const previous =
+      selectedBoardRows?.identity === identity ? selectedBoardRows.ids : [];
+    const ids = additive
+      ? previous.includes(rowId)
+        ? previous.filter((id) => id !== rowId)
+        : [...previous, rowId]
+      : [rowId];
+    selectedBoardRows = ids.length ? { identity, ids } : null;
+  }
+
+  function openBoardRowMenu(
+    event: MouseEvent,
+    identity: string,
+    rowId: string,
+    label: string,
+    kind: string,
+  ): void {
+    event.stopPropagation();
+    showBoardRowMenu(
+      event.currentTarget as Element,
+      identity,
+      rowId,
+      label,
+      kind,
+    );
+  }
+
+  function showBoardRowMenu(
+    anchor: Element,
+    identity: string,
+    rowId: string,
+    label: string,
+    kind: string,
+  ): void {
+    const bounds = anchor.getBoundingClientRect();
+    boardRowMenu = {
+      identity,
+      rowId,
+      label,
+      kind,
+      x: bounds.left,
+      y: bounds.bottom,
+    };
+    requestAnimationFrame(() =>
+      document.getElementById("board-row-menu-first")?.focus(),
+    );
+  }
+
+  function handleBoardRowKey(
+    event: KeyboardEvent,
+    identity: string,
+    row: VisibleCompositionRow & {
+      readonly label: string;
+      readonly kind: string;
+      readonly templateOwner?: string;
+      readonly instanceOwner?: string;
+    },
+    rows: readonly VisibleCompositionRow[],
+  ): void {
+    if (event.target !== event.currentTarget) return;
+    if (!row.templateOwner && !row.instanceOwner && event.key === " ") {
+      event.preventDefault();
+      event.stopPropagation();
+      selectBoardRow(identity, row.id, true);
+      return;
+    }
+    if (row.templateOwner && event.key === "Enter") {
+      event.preventDefault();
+      event.stopPropagation();
+      controller.openCollectionEditor(identity, row.templateOwner);
+      return;
+    }
+    if (row.instanceOwner && event.key === "Enter") {
+      event.preventDefault();
+      event.stopPropagation();
+      controller.openBoardComponentDefinition(identity, row.instanceOwner);
+      return;
+    }
+    if (
+      !row.templateOwner &&
+      !row.instanceOwner &&
+      (event.ctrlKey || event.metaKey) &&
+      event.key.toLowerCase() === "d"
+    ) {
+      event.preventDefault();
+      event.stopPropagation();
+      void controller.editBoardRow(identity, row.id, "duplicate");
+      return;
+    }
+    if (event.key === "Enter") {
+      event.preventDefault();
+      event.stopPropagation();
+      showBoardRowMenu(
+        event.currentTarget as Element,
+        identity,
+        row.id,
+        row.label,
+        row.kind,
+      );
+      return;
+    }
+    if (
+      !["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(event.key)
+    )
+      return;
+    event.preventDefault();
+    event.stopPropagation();
+    const action = compositionTreeKeyAction(rows, row.id, event.key);
+    if (action?.type === "toggle")
+      controller.toggleBoardRow(identity, action.id);
+    else if (action?.type === "focus")
+      document
+        .getElementById(
+          `board-row-${encodeURIComponent(identity)}-${encodeURIComponent(action.id)}`,
+        )
+        ?.focus();
+  }
+
+  function handleBoardRowMenuKey(event: KeyboardEvent): void {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      const menu = boardRowMenu;
+      boardRowMenu = null;
+      if (menu)
+        requestAnimationFrame(() =>
+          document
+            .getElementById(
+              `board-row-menu-${encodeURIComponent(menu.identity)}-${encodeURIComponent(menu.rowId)}`,
+            )
+            ?.focus(),
+        );
+    } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      const buttons = Array.from(
+        (
+          event.currentTarget as HTMLElement
+        ).querySelectorAll<HTMLButtonElement>("button"),
+      );
+      const index = buttons.indexOf(
+        document.activeElement as HTMLButtonElement,
+      );
+      buttons[
+        (index + (event.key === "ArrowDown" ? 1 : -1) + buttons.length) %
+          buttons.length
+      ]?.focus();
+    }
+  }
+  let minimapOpen = $derived(controller.minimapOpen);
+  let pageNodeMode = $derived(controller.pageNodeMode);
+  let boardLayers = $derived(controller.boardLayers);
+  let zoomMenuOpen = $state(false);
+  let pageInspectorTab = $state<"overview" | "relations" | "advanced">(
+    "overview",
+  );
+  let pageEditingRoute = $state(false);
+  let compositionDragId = $state("");
+  let pageAddingElement = $state(false);
+  let pageAddingInteraction = $state(false);
   let assetLoading = $derived(controller.assetLoading);
   let assetPreview = $derived(controller.assetPreview);
   let atlasScope = $derived(controller.atlasScope);
@@ -39,7 +272,6 @@
   let commandPaletteOpen = $derived(controller.commandPaletteOpen);
   let quickCreateOpen = $derived(controller.quickCreateOpen);
   let commandResults = $derived(controller.commandResults);
-  let componentPropName = $derived(controller.componentPropName);
   let componentResources = $derived(controller.componentResources);
   let conflictMerge = $derived(controller.conflictMerge);
   let conflictReview = $derived(controller.conflictReview);
@@ -63,8 +295,6 @@
   let mergeChoices = $derived(controller.mergeChoices);
   let name = $derived(controller.name);
   let navigationHistory = $derived(controller.navigationHistory);
-  let newButtonLabel = $derived(controller.newButtonLabel);
-  let newButtonTarget = $derived(controller.newButtonTarget);
   let newInteractionAction = $derived(controller.newInteractionAction);
   let newInteractionSource = $derived(controller.newInteractionSource);
   let newInteractionTarget = $derived(controller.newInteractionTarget);
@@ -74,11 +304,9 @@
   let newVisualGroupName = $derived(controller.newVisualGroupName);
   let openTabs = $derived(controller.openTabs);
   let pageChildren = $derived(controller.pageChildren);
-  let pageDetailsDirty = $derived(controller.pageDetailsDirty);
   let pageInteractionSources = $derived(controller.pageInteractionSources);
   let pageInteractions = $derived(controller.pageInteractions);
   let pageResources = $derived(controller.pageResources);
-  let pageRouteDraft = $derived(controller.pageRouteDraft);
   let preview = $derived(controller.preview);
   let refreshNotice = $derived(controller.refreshNotice);
   let relationshipFromDraft = $derived(controller.relationshipFromDraft);
@@ -116,6 +344,14 @@
   let tabsRailOpen = $derived(controller.tabsRailOpen);
   let selectedSavedViewId = $derived(controller.selectedSavedViewId);
   let snapshot = $derived(controller.snapshot);
+  let selectionVault = "";
+  $effect(() => {
+    const handle = snapshot?.handle ?? "";
+    if (handle !== selectionVault) {
+      selectionVault = handle;
+      selectedBoardRows = null;
+    }
+  });
   let stagedReview = $derived(controller.stagedReview);
   let unresolvedMergePaths = $derived(controller.unresolvedMergePaths);
   let visibleDiagnostics = $derived(controller.visibleDiagnostics);
@@ -126,14 +362,16 @@
     controller.currentCollectionResources,
   );
   let visualGroupBounds = $derived(controller.visualGroupBounds);
-  let visualGroups = $derived(controller.visualGroups);
-  const addComponentProp = controller.addComponentProp;
-  const addNavigationButton = controller.addNavigationButton;
+  let boardFrames = $derived(controller.boardFrames);
+  let visibleBoardFrames = $derived(controller.visibleBoardFrames);
+  let collapsedFrames = $derived(controller.collapsedFrames);
+  let supplementaryCards = $derived(controller.supplementaryCards);
   const addQuickPageButton = controller.addQuickPageButton;
   const addNestedPagePrimitive = controller.addNestedPagePrimitive;
   const addPageInteraction = controller.addPageInteraction;
   const addPagePrimitive = controller.addPagePrimitive;
-  const alignPageSelection = controller.alignPageSelection;
+  const duplicatePagePrimitive = controller.duplicatePagePrimitive;
+  const reorderPageComposition = controller.reorderPageComposition;
   const applySavedView = controller.applySavedView;
   const beginGraphPan = controller.beginGraphPan;
   const beginNodeDrag = controller.beginNodeDrag;
@@ -145,15 +383,13 @@
   const closeResourceTab = controller.closeResourceTab;
   const closeVault = controller.closeVault;
   const compareConflict = controller.compareConflict;
-  const componentPropContractObject = controller.componentPropContractObject;
   const createResource = controller.createResource;
   const createVault = controller.createVault;
   const createVisualGroup = controller.createVisualGroup;
-  const distributePageSelection = controller.distributePageSelection;
+  const arrangeSelection = controller.arrangeSelection;
   const deletePageInteraction = controller.deletePageInteraction;
   const editChildText = controller.editChildText;
   const endNodeDrag = controller.endNodeDrag;
-  const formatStructure = controller.formatStructure;
   const inspectStagedOperation = controller.inspectStagedOperation;
   const moveGraphPan = controller.moveGraphPan;
   const moveNodeDrag = controller.moveNodeDrag;
@@ -161,13 +397,30 @@
   const navigateBack = controller.navigateBack;
   const navigateForward = controller.navigateForward;
   const navigateAtlasScope = controller.navigateAtlasScope;
-  const navigateResource = controller.navigateResource;
+  function navigateResource(identity: string): void {
+    const kind = snapshot?.resources.find(
+      (resource) => resource.identity === identity,
+    )?.kind;
+    if (kind === "component") componentInspectorTab = "overview";
+    if (kind === "page") {
+      pageInspectorTab = "overview";
+      pageEditingRoute = false;
+    }
+    controller.navigateResource(identity);
+  }
+  async function addComponentElement(): Promise<void> {
+    controller.newPrimitiveKind = "link";
+    controller.newPrimitiveText = "Navigation item";
+    const addedId = await addPagePrimitive();
+    if (!addedId) return;
+    await tick();
+    document
+      .getElementById(`composition-name-${encodeURIComponent(addedId)}`)
+      ?.focus();
+  }
   const openSelectedDirectory = controller.openSelectedDirectory;
-  const patchInteractionAction = controller.patchInteractionAction;
-  const patchPageInteraction = controller.patchPageInteraction;
   const prepareNewVault = controller.prepareNewVault;
   const previewAsset = controller.previewAsset;
-  const previewKind = controller.previewKind;
   const removeVisualGroup = controller.removeVisualGroup;
   const replaceAsset = controller.replaceAsset;
   const resetResourceListScroll = controller.resetResourceListScroll;
@@ -176,53 +429,70 @@
   const runCommand = controller.runCommand;
   const runResourceHistory = controller.runResourceHistory;
   const saveAssetMetadata = controller.saveAssetMetadata;
-  const saveComponentFields = controller.saveComponentFields;
   const saveGenericResourceFields = controller.saveGenericResourceFields;
   const saveNamedView = controller.saveNamedView;
   const savePageCompositionDraft = controller.savePageCompositionDraft;
   const savePageDetails = controller.savePageDetails;
   const updateSelectedPagesAccess = controller.updateSelectedPagesAccess;
   const savePageInteractions = controller.savePageInteractions;
-  const savePageStates = controller.savePageStates;
   const saveRelationshipFields = controller.saveRelationshipFields;
   const saveResourceName = controller.saveResourceName;
   const saveThemeTokens = controller.saveThemeTokens;
   const saveTokenValue = controller.saveTokenValue;
-  const updateComponentProp = controller.updateComponentProp;
   const updateResourceListViewport = controller.updateResourceListViewport;
   let connectionDrag = $state<{
     source: string;
     element: string;
+    label: string;
     x1: number;
     y1: number;
     x2: number;
     y2: number;
     pointerId: number;
+    startClientX: number;
+    startClientY: number;
+    moved: boolean;
+    instancePath?: readonly string[];
   } | null>(null);
+  let suppressPortClick = false;
   function beginConnection(
     event: PointerEvent,
     source: string,
     element: string,
+    label: string,
     x: number,
     y: number,
+    instancePath?: readonly string[],
   ) {
     if (event.button !== 0) return;
     event.stopPropagation();
     connectionDrag = {
       source,
       element,
+      label,
       x1: x,
       y1: y,
       x2: x,
       y2: y,
       pointerId: event.pointerId,
+      startClientX: event.clientX,
+      startClientY: event.clientY,
+      moved: false,
+      ...(instancePath ? { instancePath } : {}),
     };
-    (event.currentTarget as SVGElement).setPointerCapture(event.pointerId);
+    (event.currentTarget as Element).setPointerCapture(event.pointerId);
   }
   function moveConnection(event: PointerEvent) {
     if (!connectionDrag || connectionDrag.pointerId !== event.pointerId) return;
-    const svg = (event.currentTarget as SVGElement).ownerSVGElement;
+    const svg = (event.currentTarget as Element).closest("svg");
     if (!svg) return;
+    if (
+      Math.hypot(
+        event.clientX - connectionDrag.startClientX,
+        event.clientY - connectionDrag.startClientY,
+      ) > 4
+    )
+      connectionDrag.moved = true;
     const point = svg.createSVGPoint();
     point.x = event.clientX;
     point.y = event.clientY;
@@ -238,12 +508,58 @@
     const drag = connectionDrag;
     connectionDrag = null;
     if (event.type === "pointercancel") return;
+    if (
+      !drag.moved &&
+      Math.hypot(
+        event.clientX - drag.startClientX,
+        event.clientY - drag.startClientY,
+      ) <= 4
+    )
+      return;
+    suppressPortClick = true;
+    window.setTimeout(() => (suppressPortClick = false), 0);
     const target = document
       .elementFromPoint(event.clientX, event.clientY)
       ?.closest("[data-resource-identity]")
       ?.getAttribute("data-resource-identity");
-    if (target)
-      void controller.connectPageElement(drag.source, drag.element, target);
+    if (drag.instancePath) {
+      const validTarget =
+        target &&
+        target !== drag.source &&
+        snapshot?.resources.some(
+          (item) => item.identity === target && item.kind === "page",
+        );
+      controller.openConnectionPicker(
+        drag.source,
+        drag.element,
+        drag.label,
+        validTarget ? target : "",
+        { x: drag.x2, y: drag.y2 },
+        !validTarget,
+        drag.instancePath,
+      );
+    } else if (
+      target &&
+      target !== drag.source &&
+      snapshot?.resources.some(
+        (item) => item.identity === target && item.kind === "page",
+      )
+    )
+      void controller.connectPageElement(
+        drag.source,
+        drag.element,
+        target,
+        drag.label,
+      );
+    else
+      controller.openConnectionPicker(
+        drag.source,
+        drag.element,
+        drag.label,
+        "",
+        { x: drag.x2, y: drag.y2 },
+        true,
+      );
   }
   function jumpMinimap(event: MouseEvent) {
     if (!minimapBounds) return;
@@ -274,7 +590,7 @@
   }
   function groupSelectedPages() {
     if (!newVisualGroupName.trim())
-      controller.newVisualGroupName = `Group ${visualGroups.length + 1}`;
+      controller.newVisualGroupName = `Frame ${boardFrames.length + 1}`;
     createVisualGroup();
     controller.setCanvasTool("select");
   }
@@ -316,7 +632,45 @@
   function dismissTransientOverlays(event: KeyboardEvent): void {
     if (event.key !== "Escape") return;
     contextMenu = null;
+    boardRowMenu = null;
+    zoomMenuOpen = false;
     if (quickCreateOpen) controller.quickCreateOpen = false;
+    if (
+      controller.connectionPicker &&
+      !conflictReview &&
+      !controller.connectionSaving
+    )
+      controller.closeConnectionPicker();
+    if (
+      controller.boardElementTarget &&
+      !conflictReview &&
+      !controller.boardElementSaving
+    )
+      controller.boardElementTarget = "";
+    if (
+      controller.collectionEditor &&
+      !conflictReview &&
+      !controller.collectionSaving
+    )
+      controller.closeCollectionEditor();
+    if (
+      controller.variantEditor &&
+      !conflictReview &&
+      !controller.variantSaving
+    )
+      controller.closeVariantEditor();
+    if (
+      controller.overrideEditor &&
+      !conflictReview &&
+      !controller.overrideSaving
+    )
+      controller.closeOverrideEditor();
+    if (
+      controller.extraction &&
+      !conflictReview &&
+      !controller.extractionSaving
+    )
+      controller.closeExtraction();
   }
 
   function themeEntries(
@@ -365,12 +719,43 @@
       { kind?: string; id?: string } | undefined}
     <div
       class="composition-row schematic-element"
+      role="group"
+      aria-label={`${String(child.type === "section" ? "div" : (child.type ?? "Element"))}: ${childText(child) || "unnamed"}`}
       style={`--composition-depth: ${Math.min(depth, 6)}`}
+      class:drag-target={Boolean(compositionDragId) &&
+        compositionDragId !== childId}
+      ondragover={(event) => {
+        if (compositionDragId) event.preventDefault();
+      }}
+      ondrop={(event) => {
+        event.preventDefault();
+        if (compositionDragId && childId && compositionDragId !== childId)
+          void reorderPageComposition(compositionDragId, childId);
+        compositionDragId = "";
+      }}
     >
+      <button
+        type="button"
+        class="composition-drag-handle"
+        draggable="true"
+        aria-label={`Drag to reorder ${childText(child) || childId || "element"}`}
+        title="Drag to reorder"
+        ondragstart={(event) => {
+          compositionDragId = childId;
+          if (event.dataTransfer) {
+            event.dataTransfer.effectAllowed = "move";
+            event.dataTransfer.setData("text/plain", childId);
+          }
+        }}
+        ondragend={() => (compositionDragId = "")}
+        disabled={!childId}>⠿</button
+      >
       <span class="ordinal">{String(index + 1).padStart(2, "0")}</span>
       <span class="primitive-kind"
         >{String(
-          child.type ?? (child.component ? "component" : "element"),
+          child.type === "section"
+            ? "div"
+            : (child.type ?? (child.component ? "component" : "element")),
         )}</span
       >
       {#if componentRef?.kind === "component" && typeof componentRef.id === "string"}
@@ -380,6 +765,9 @@
         </span>
       {:else}
         <input
+          id={childId
+            ? `composition-name-${encodeURIComponent(childId)}`
+            : undefined}
           class="primitive-text"
           aria-label={`Edit ${childText(child) || childId || "element"}`}
           value={childText(child)}
@@ -390,6 +778,16 @@
             child.component !== undefined ||
             child.type === "collection"}
         />
+      {/if}
+      {#if child.type === "collection" && childId && selected}
+        <button
+          id={`component-collection-${encodeURIComponent(selected.identity)}-${encodeURIComponent(childId)}`}
+          type="button"
+          class="quiet-button"
+          onclick={() =>
+            controller.openCollectionEditor(selected.identity, childId)}
+          >Edit collection</button
+        >
       {/if}
       {#if child.type === "button" || child.type === "iconButton" || child.type === "link"}
         <select
@@ -409,61 +807,54 @@
       {#if childDestination(child)}
         <button
           type="button"
-          class="reference-pill"
-          onclick={() => navigateResource(childDestination(child))}
-          >Open destination</button
+          class="composition-open-destination"
+          aria-label={`Open destination ${childDestination(child)}`}
+          title="Open destination"
+          onclick={() => navigateResource(childDestination(child))}>↗</button
         >
       {/if}
-      <div class="composition-controls">
-        <button
-          type="button"
-          class="order-button"
-          aria-label="Move element up"
-          disabled={!childId || index === 0}
-          onclick={() => childId && void changePageComposition(childId, "up")}
-          >↑</button
+      <details class="composition-row-menu">
+        <summary
+          aria-label={`More actions for ${childId || "element"}`}
+          title="More actions">…</summary
         >
-        <button
-          type="button"
-          class="order-button"
-          aria-label="Move element down"
-          disabled={!childId || index === items.length - 1}
-          onclick={() => childId && void changePageComposition(childId, "down")}
-          >↓</button
-        >
-        <button
-          type="button"
-          class="order-button"
-          aria-label="Nest under previous element"
-          disabled={!childId || index === 0}
-          onclick={() =>
-            childId && void changePageComposition(childId, "indent")}>↳</button
-        >
-        <button
-          type="button"
-          class="order-button"
-          aria-label="Move element out one level"
-          disabled={!childId || depth === 0}
-          onclick={() =>
-            childId && void changePageComposition(childId, "outdent")}>↰</button
-        >
-        <button
-          type="button"
-          class="order-button"
-          aria-label="Add nested element"
-          disabled={!childId}
-          onclick={() => childId && void addNestedPagePrimitive(childId)}
-          >+</button
-        >
-        <button
-          type="button"
-          class="order-button remove-element"
-          aria-label={`Remove ${childId || "element"}`}
-          disabled={!childId}
-          onclick={() =>
-            childId && void changePageComposition(childId, "remove")}>×</button
-        >
-      </div>
+        <div class="composition-row-menu-items">
+          <button
+            type="button"
+            disabled={!childId || index === 0}
+            onclick={() =>
+              childId && void changePageComposition(childId, "indent")}
+            >Nest under previous</button
+          >
+          <button
+            type="button"
+            disabled={!childId || depth === 0}
+            onclick={() =>
+              childId && void changePageComposition(childId, "outdent")}
+            >Move out one level</button
+          >
+          <button
+            type="button"
+            disabled={!childId}
+            onclick={() => childId && void addNestedPagePrimitive(childId)}
+            >Add nested element</button
+          >
+          <button
+            type="button"
+            disabled={!childId}
+            onclick={() => childId && void duplicatePagePrimitive(childId)}
+            >Duplicate</button
+          >
+          <button
+            type="button"
+            class="remove-element"
+            disabled={!childId}
+            onclick={() =>
+              childId && void changePageComposition(childId, "remove")}
+            >Delete</button
+          >
+        </div>
+      </details>
     </div>
     {#if nestedChildren.length > 0}
       <div class="composition-nested">
@@ -484,6 +875,13 @@
       </div>
       <div class="top-actions">
         <span class="revision">r{snapshot.revision}</span>
+        <button
+          type="button"
+          class="quiet-button"
+          disabled={atlasScope === "overview" && !selectedIdentity}
+          onclick={() => navigateAtlasScope("overview")}
+          >← Back to canvas</button
+        >
         <button
           type="button"
           class="quiet-button"
@@ -520,37 +918,69 @@
     <div class="workspace">
       <aside class="resource-rail" aria-label="Vault resources">
         <div class="rail-heading">
-          <span>Pages</span><span class="count">{pageResources.length}</span>
+          <span>Outline</span><span class="count"
+            >{snapshot.resources.length}</span
+          >
         </div>
+        <button
+          type="button"
+          class="quiet-button rail-back-button"
+          disabled={!canNavigateBack}
+          onclick={navigateBack}>← Back</button
+        >
         <label class="search-field">
           <Icon name="search" size={14} />
           <input
             bind:this={controller.searchInput}
             bind:value={controller.query}
             oninput={resetResourceListScroll}
-            placeholder="Search pages"
-            aria-label="Search pages"
+            placeholder="Find on board"
+            aria-label="Find on board"
           />
         </label>
-        <form
-          class="new-resource-form"
-          onsubmit={(event) => {
-            event.preventDefault();
-            void createResource();
-          }}
+        <button
+          type="button"
+          class="quiet-button"
+          onclick={() => controller.openQuickCreate("page")}>Add page</button
         >
-          <input
-            bind:value={controller.newResourceName}
-            aria-label="New resource name"
-            placeholder="Create resource"
-            maxlength="120"
-          />
-          <button
-            type="submit"
-            aria-label="Create resource"
-            disabled={!newResourceName.trim() || !newResourceId}>+</button
-          >
-        </form>
+        <section class="rail-components" aria-label="Components">
+          <div class="rail-heading">
+            <span>Components</span><span class="count"
+              >{componentResources.length}</span
+            >
+          </div>
+          {#if componentResources.length}
+            <div class="rail-component-list">
+              {#each componentResources as component (component.identity)}
+                <button
+                  type="button"
+                  class="rail-component-row"
+                  class:selected={selectedIdentity === component.identity}
+                  draggable="true"
+                  ondragstart={(event) => {
+                    if (!event.dataTransfer) return;
+                    event.dataTransfer.effectAllowed = "copy";
+                    event.dataTransfer.setData(
+                      componentDragType,
+                      component.identity,
+                    );
+                    event.dataTransfer.setData("text/plain", component.name);
+                  }}
+                  ondragend={() => (componentDropTarget = "")}
+                  onclick={() => {
+                    componentInspectorTab = "overview";
+                    navigateResource(component.identity);
+                  }}
+                >
+                  <Icon name="entity" size={14} />
+                  <span>{component.name}</span>
+                </button>
+              {/each}
+            </div>
+          {:else}
+            <p class="rail-components-empty">No components yet.</p>
+          {/if}
+        </section>
         {#if openTabs.length > 0}
           <div
             class="vertical-resource-tabs"
@@ -606,7 +1036,8 @@
                   type="button"
                   class:selected={selectedIdentity === resource.identity}
                   class="resource-row"
-                  onclick={() => navigateResource(resource.identity)}
+                  onclick={() =>
+                    controller.focusBoardResource(resource.identity)}
                   onkeydown={(event) =>
                     moveResourceListFocus(event, resource.identity)}
                 >
@@ -700,6 +1131,41 @@
                 ><Icon name={view.icon} size={15} />{view.label}</button
               >
             {/each}
+            {#if !["design", "assets", "components", "composition"].includes(atlasScope)}
+              <span class="scope-divider" aria-hidden="true"></span>
+              <div
+                class="board-mode-switch"
+                role="group"
+                aria-label="Page node display mode"
+              >
+                {#each [{ id: "compact", label: "Compact" }, { id: "structural", label: "Structural" }, { id: "schematic", label: "Schematic" }] as const as mode (mode.id)}
+                  <button
+                    type="button"
+                    aria-pressed={pageNodeMode === mode.id}
+                    onclick={() => (controller.pageNodeMode = mode.id)}
+                    >{mode.label}</button
+                  >
+                {/each}
+              </div>
+              <span class="scope-divider" aria-hidden="true"></span>
+              <div
+                class="board-layer-toggles"
+                role="group"
+                aria-label="Relationship layers"
+              >
+                {#each [{ key: "navigation", label: "Navigation" }, { key: "conditions", label: "Conditions" }, { key: "components", label: "Components" }, { key: "assets", label: "Assets" }] as const as layer (layer.key)}
+                  <button
+                    type="button"
+                    aria-pressed={boardLayers[layer.key]}
+                    onclick={() =>
+                      (controller.boardLayers = {
+                        ...boardLayers,
+                        [layer.key]: !boardLayers[layer.key],
+                      })}>{layer.label}</button
+                  >
+                {/each}
+              </div>
+            {/if}
           </div>
           <button
             type="button"
@@ -765,101 +1231,38 @@
         <aside
           class="atlas-tab-rail"
           class:open={tabsRailOpen}
-          aria-label="Open Atlas tabs"
+          aria-label="Components"
           onmouseenter={() => (controller.tabsRailOpen = true)}
           onmouseleave={() => (controller.tabsRailOpen = false)}
         >
-          <button
-            type="button"
-            class="atlas-rail-toggle"
-            aria-label={tabsRailOpen ? "Hide tabs" : "Show tabs"}
-            aria-expanded={tabsRailOpen}
-            onclick={() => (controller.tabsRailOpen = !tabsRailOpen)}
-            ><Icon
-              name={tabsRailOpen ? "chevron-down" : "chevron-right"}
-              size={15}
-            /></button
-          >
-          <div class="atlas-project-label">
-            <span class="atlas-project-icon"
-              ><Icon name="layers" size={18} /></span
-            >
-            <strong>{snapshot.name}</strong>
-          </div>
-          <div class="atlas-tab-list" role="tablist" aria-label="Atlas views">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={atlasScope !== "components"}
-              class:active={atlasScope !== "components"}
-              onclick={() => navigateAtlasScope("overview")}
-              ><Icon name="atlas" size={16} />Atlas</button
-            >
-            <button
-              type="button"
-              role="tab"
-              aria-selected={atlasScope === "components"}
-              class:active={atlasScope === "components"}
-              onclick={() => navigateAtlasScope("components")}
-              ><Icon name="entity" size={16} />Components</button
-            >
-            {#each openTabs.filter((resource) => resource.kind === "page") as resource (resource.identity)}
-              <div class="atlas-open-tab">
+          <ul class="atlas-component-list" aria-label="Components">
+            {#each componentResources as component (component.identity)}
+              <li>
                 <button
                   type="button"
-                  role="tab"
-                  aria-selected={selectedIdentity === resource.identity}
-                  class:active={selectedIdentity === resource.identity}
-                  title={`${resource.kind}: ${resource.name}`}
-                  onclick={() => navigateResource(resource.identity)}
-                  >{resource.name}</button
+                  class="atlas-component-item"
+                  class:selected={selectedIdentity === component.identity}
+                  draggable="true"
+                  title="Drag onto a page to add this component"
+                  ondragstart={(event) => {
+                    event.dataTransfer?.setData(
+                      componentDragType,
+                      component.identity,
+                    );
+                    if (event.dataTransfer)
+                      event.dataTransfer.effectAllowed = "copy";
+                  }}
+                  onclick={() => navigateResource(component.identity)}
                 >
-                <button
-                  type="button"
-                  class="atlas-tab-close"
-                  aria-label={`Close ${resource.name}`}
-                  onclick={() => closeResourceTab(resource.identity)}
-                  ><Icon name="close" size={14} /></button
-                >
-              </div>
+                  <Icon name="entity" size={15} />
+                  <span>{component.name}</span>
+                </button>
+              </li>
             {/each}
-          </div>
-          <section class="atlas-saved-views" aria-label="Saved views">
-            <details>
-              <summary>Saved views <Icon name="plus" size={15} /></summary>
-              <form
-                onsubmit={(event) => {
-                  event.preventDefault();
-                  saveNamedView();
-                }}
-              >
-                <input
-                  aria-label="New saved view name"
-                  placeholder="Name this view"
-                  bind:value={controller.newSavedViewName}
-                  maxlength="80"
-                />
-                <button
-                  type="submit"
-                  class="quiet-button"
-                  disabled={!newSavedViewName.trim()}>Save</button
-                >
-              </form>
-            </details>
-            {#each savedViews as view (view.id)}
-              <button
-                type="button"
-                class="saved-view-item"
-                class:current={selectedSavedViewId === view.id}
-                onclick={() => {
-                  controller.selectedSavedViewId = view.id;
-                  applySavedView(view.id);
-                }}
-              >
-                <Icon name="pin" size={14} />{view.name}
-              </button>
-            {/each}
-          </section>
+            {#if componentResources.length === 0}
+              <li class="atlas-component-empty">No components</li>
+            {/if}
+          </ul>
         </aside>
 
         <div class="overview-heading">
@@ -955,7 +1358,7 @@
                 onclick={saveNamedView}>Save view</button
               >
               <span class="group-hint"
-                >Select multiple graph nodes to make a visual group.</span
+                >Select pages to place inside a frame.</span
               >
               <button
                 type="button"
@@ -966,23 +1369,36 @@
               >
               <input
                 bind:value={controller.newVisualGroupName}
-                aria-label="New visual group name"
-                placeholder="Group name"
+                aria-label="New frame name"
+                placeholder="Frame name"
                 maxlength="100"
               />
               <button
                 type="button"
                 class="quiet-button"
-                disabled={groupSelection.length < 2 ||
+                disabled={groupSelection.length < 1 ||
                   !newVisualGroupName.trim()}
                 onclick={createVisualGroup}
-                >Group {groupSelection.length}</button
+                >Frame {groupSelection.length}</button
               >
-              {#each visualGroups as group (group.id)}
+              {#each boardFrames as group (group.id)}
                 <button
                   type="button"
                   class="group-chip"
-                  title={`Remove visual group ${group.name}`}
+                  onclick={() => controller.focusFrame(group.id)}
+                  title={`Focus ${group.name}`}>Focus {group.name}</button
+                >
+                <button
+                  type="button"
+                  class="group-chip"
+                  onclick={() => controller.fitFrame(group.id)}
+                  title={`Fit ${group.name} to contents`}
+                  >Fit {group.name}</button
+                >
+                <button
+                  type="button"
+                  class="group-chip"
+                  title={`Ungroup ${group.name}`}
                   onclick={() => removeVisualGroup(group.id)}
                   >{group.name} ×</button
                 >
@@ -991,7 +1407,9 @@
           </div>
           <div
             class="graph-viewport"
-            class:pan-active={canvasTool === "pan"}
+            class:pan-active={canvasTool === "pan" ||
+              controller.spacePanning ||
+              controller.isPanning}
             class:connect-active={canvasTool === "connect"}
             role="region"
             aria-label={atlasScope === "overview"
@@ -1030,20 +1448,136 @@
                 </defs>
                 <g transform={graphTransform}>
                   {#if pageFlow}
-                    {#each pageFlow.edges as edge (edge.id)}
+                    {#each visibleBoardFrames.filter((frame) => frame.x * graphZoom + graphPanX < graphViewportSize.width + 100 && (frame.x + frame.width) * graphZoom + graphPanX > -100 && frame.y * graphZoom + graphPanY < graphViewportSize.height + 100 && (frame.y + (collapsedFrames[frame.id] ? 32 : frame.height)) * graphZoom + graphPanY > -100) as frame (frame.id)}
+                      <rect
+                        class="visual-group-box"
+                        x={frame.x}
+                        y={frame.y}
+                        width={frame.width}
+                        height={collapsedFrames[frame.id] ? 32 : frame.height}
+                        rx="14"
+                      />
+                      <rect
+                        class="visual-group-header"
+                        role="button"
+                        tabindex="0"
+                        aria-label={`Move frame ${frame.name} with arrow keys`}
+                        x={frame.x}
+                        y={frame.y}
+                        width={frame.width}
+                        height="32"
+                        onkeydown={(event) =>
+                          controller.moveFrameWithKeyboard(event, frame.id)}
+                        onpointerdown={(event) =>
+                          controller.beginFrameDrag(event, frame.id)}
+                        onpointermove={controller.moveFrameDrag}
+                        onpointerup={controller.endFrameDrag}
+                        onpointercancel={controller.endFrameDrag}
+                      />
+                      <text
+                        class="visual-group-label"
+                        x={frame.x + 32}
+                        y={frame.y + 16}>{frame.name}</text
+                      >
+                      <foreignObject
+                        x={frame.x + 4}
+                        y={frame.y + 3}
+                        width="24"
+                        height="24"
+                      >
+                        <button
+                          type="button"
+                          class="board-row-button"
+                          aria-label={`${collapsedFrames[frame.id] ? "Expand" : "Collapse"} ${frame.name}`}
+                          aria-expanded={!collapsedFrames[frame.id]}
+                          onclick={() =>
+                            controller.toggleFrameCollapsed(frame.id)}
+                          >{collapsedFrames[frame.id] ? "▸" : "▾"}</button
+                        >
+                      </foreignObject>
+                      {#if !collapsedFrames[frame.id]}
+                        <rect
+                          class="visual-group-resize"
+                          role="button"
+                          tabindex="0"
+                          aria-label={`Resize frame ${frame.name} with arrow keys`}
+                          x={frame.x + frame.width - 12}
+                          y={frame.y + frame.height - 12}
+                          width="12"
+                          height="12"
+                          onkeydown={(event) =>
+                            controller.resizeFrameWithKeyboard(event, frame.id)}
+                          onpointerdown={(event) =>
+                            controller.beginFrameResize(event, frame.id)}
+                          onpointermove={controller.moveFrameResize}
+                          onpointerup={controller.endFrameResize}
+                          onpointercancel={controller.endFrameResize}
+                        />
+                      {/if}
+                    {/each}
+                    {#each pageFlow.edges.filter((edge) => boardLayers.navigation && (boardLayers.conditions || !edge.conditional)) as edge (edge.id)}
                       <path
                         class="page-flow-wire"
+                        class:overlay={edge.kind === "open"}
                         class:conditional={edge.conditional}
                         d={edge.path}
                         marker-end="url(#page-flow-arrow)"
                       >
                         <title
-                          >{edge.label}{edge.conditional
+                          >{edge.label} · {edge.kind === "open"
+                            ? "Open overlay"
+                            : "Navigate to page"}{edge.conditional
                             ? " · Conditional"
                             : ""}</title
                         >
                       </path>
                     {/each}
+                    {#if boardLayers.components || boardLayers.assets}
+                      {#each pageFlow.nodes as sourceNode (sourceNode.page.identity)}
+                        {#each supplementaryCards.filter((card) => ((boardLayers.components && card.resource.kind === "component") || (boardLayers.assets && (card.resource.kind === "asset" || card.resource.kind === "tokenCollection" || card.resource.kind === "theme"))) && (sourceNode.page.references.includes(card.resource.identity) || card.resource.references.includes(sourceNode.page.identity))) as targetCard (sourceNode.page.identity + ":" + targetCard.resource.identity)}
+                          {@const pageOnLeft =
+                            sourceNode.x + PAGE_FLOW_WIDTH / 2 <=
+                            targetCard.x + targetCard.width / 2}
+                          {@const x1 = pageOnLeft
+                            ? sourceNode.x + PAGE_FLOW_WIDTH
+                            : sourceNode.x}
+                          {@const y1 = sourceNode.y + 37}
+                          {@const x2 = pageOnLeft
+                            ? targetCard.x
+                            : targetCard.x + targetCard.width}
+                          {@const y2 = targetCard.y + targetCard.height / 2}
+                          {@const curve = Math.max(
+                            40,
+                            Math.abs(x2 - x1) * 0.45,
+                          )}
+                          {@const cx1 = pageOnLeft ? x1 + curve : x1 - curve}
+                          {@const cx2 = pageOnLeft ? x2 - curve : x2 + curve}
+                          <path
+                            class="page-flow-wire dependency"
+                            class:component-link={targetCard.resource.kind ===
+                              "component"}
+                            d={`M ${x1} ${y1} C ${cx1} ${y1}, ${cx2} ${y2}, ${x2} ${y2}`}
+                          >
+                            <title
+                              >{targetCard.resource.name} ↔ {sourceNode.page
+                                .name}</title
+                            >
+                          </path>
+                          <circle
+                            class="dependency-port"
+                            cx={x1}
+                            cy={y1}
+                            r="3"
+                          />
+                          <circle
+                            class="dependency-port"
+                            cx={x2}
+                            cy={y2}
+                            r="3"
+                          />
+                        {/each}
+                      {/each}
+                    {/if}
                     {#if connectionDrag}
                       <line
                         class="page-flow-wire connection-preview"
@@ -1057,6 +1591,8 @@
                       <g
                         class="page-flow-node graph-node"
                         class:active={selectedIdentity === node.page.identity}
+                        class:component-drop-target={componentDropTarget ===
+                          componentDropKey(node.page.identity)}
                         class:entry={pageFlow.entry === node.page.identity}
                         class:group-selected={groupSelection.includes(
                           node.page.identity,
@@ -1084,6 +1620,12 @@
                         onpointermove={moveNodeDrag}
                         onpointerup={endNodeDrag}
                         onpointercancel={endNodeDrag}
+                        ondragover={(event) =>
+                          handleComponentDragOver(event, node.page.identity)}
+                        ondragleave={(event) =>
+                          handleComponentDragLeave(event, node.page.identity)}
+                        ondrop={(event) =>
+                          handleComponentDrop(event, node.page.identity)}
                       >
                         <rect
                           class="page-flow-card"
@@ -1091,26 +1633,64 @@
                           height={node.height}
                           rx="12"
                         />
+                        <path
+                          class="page-browser-bar"
+                          d={`M 1 12 Q 1 1 12 1 H ${PAGE_FLOW_WIDTH - 12} Q ${PAGE_FLOW_WIDTH - 1} 1 ${PAGE_FLOW_WIDTH - 1} 12 V 14 H 1 Z`}
+                        />
+                        <circle
+                          class="page-browser-dot"
+                          cx="14"
+                          cy="7.5"
+                          r="2"
+                        />
+                        <circle
+                          class="page-browser-dot"
+                          cx="22"
+                          cy="7.5"
+                          r="2"
+                        />
+                        <circle
+                          class="page-browser-dot"
+                          cx="30"
+                          cy="7.5"
+                          r="2"
+                        />
+                        {#if pageFlow.entry === node.page.identity}
+                          <text
+                            class="page-browser-tag"
+                            x={PAGE_FLOW_WIDTH - 12}
+                            y="10.5"
+                            text-anchor="end">ENTRY</text
+                          >
+                        {:else if node.page.value.presentation === "overlay"}
+                          <text
+                            class="page-browser-tag"
+                            x={PAGE_FLOW_WIDTH - 12}
+                            y="10.5"
+                            text-anchor="end">OVERLAY</text
+                          >
+                        {/if}
                         <rect
                           class="page-flow-icon-tile"
                           x="15"
-                          y="15"
-                          width="30"
-                          height="30"
+                          y="20"
+                          width="28"
+                          height="28"
                           rx="7"
                         />
                         <path
                           class="page-flow-icon"
-                          d="M24 22h8l5 5v12H24z M32 22v6h5"
+                          d="M23 26h8l5 5v11H23z M31 26v6h5"
                         />
-                        <text class="page-flow-title" x="56" y="28"
+                        <text class="page-flow-title" x="53" y="32"
                           >{node.page.name.slice(0, 24)}</text
                         >
-                        <text class="page-flow-route" x="56" y="47"
-                          >{String(node.page.value.route ?? "").slice(
-                            0,
-                            27,
-                          )}</text
+                        <text class="page-flow-route" x="53" y="49"
+                          >{String(
+                            node.page.value.presentation === "overlay"
+                              ? "Overlay"
+                              : (node.page.value.route ?? ""),
+                          ).slice(0, 27)}</text
                         >
                         {#if node.page.stale}
                           <circle
@@ -1120,83 +1700,546 @@
                             r="4"><title>Last valid version</title></circle
                           >
                         {/if}
-                        {#if graphZoom >= 0.5}
+                        {#if pageNodeMode === "compact"}
+                          <text class="page-flow-route" x="15" y="82">
+                            {node.sectionCount} elements · {node.interactionCount}
+                            interactions · {node.stateCount} states
+                          </text>
+                        {:else if pageNodeMode === "schematic"}
                           <path
                             class="page-flow-divider"
                             d={"M 15 59 H " + (PAGE_FLOW_WIDTH - 15)}
                           />
-                          {#each node.rows as row, index (row.id + ":" + index)}
-                            {#if row.destinations.length}
+                          {#each node.schematicBlocks as block (block.id)}
+                            <g class="schematic-block">
                               <rect
-                                class="page-flow-action"
-                                x="14"
-                                y={row.y - 13}
-                                width={PAGE_FLOW_WIDTH - 28}
-                                height="26"
-                                rx="6"
+                                x={block.x}
+                                y={block.y}
+                                width={block.width}
+                                height={block.height}
+                                rx="5"
+                                class:bar={block.role === "bar"}
                               />
-                              <path
-                                class="page-flow-action-icon"
-                                d={"M 24 " + (row.y - 5) + " l 8 5 -8 5 z"}
-                              />
-                              <circle
-                                class="page-flow-port"
-                                cx={PAGE_FLOW_WIDTH - 2}
-                                cy={row.y}
-                                r="5"
-                              />
-                            {:else}
-                              <path
-                                class="page-flow-icon"
-                                d={"M 24 " +
-                                  (row.y - 4) +
-                                  " h 10 m -10 4 h 10 m -10 4 h 7"}
-                              />
-                            {/if}
-                            {#if canvasTool === "connect" && !row.destinations.length && ["button", "iconButton", "link", "menuItem"].includes(row.kind)}
-                              <circle
-                                class="page-flow-port connection-handle"
-                                role="button"
-                                tabindex="0"
-                                aria-label={`Connect ${row.label} to the selected page`}
-                                onkeydown={(event) => {
-                                  if (
-                                    (event.key === "Enter" ||
-                                      event.key === " ") &&
-                                    selectedIdentity &&
-                                    selectedIdentity !== node.page.identity
-                                  ) {
-                                    event.preventDefault();
-                                    event.stopPropagation();
-                                    void controller.connectPageElement(
+                              {#if block.role === "split" && block.columns?.length}
+                                <line
+                                  x1={block.x + block.width / 2}
+                                  y1={block.y + 4}
+                                  x2={block.x + block.width / 2}
+                                  y2={block.y + block.height - 4}
+                                  class="schematic-split-line"
+                                />
+                                <text x={block.x + 8} y={block.y + 22}
+                                  >{block.columns[0]}</text
+                                >
+                                {#if block.columns[1]}
+                                  <text
+                                    x={block.x + block.width / 2 + 8}
+                                    y={block.y + 22}>{block.columns[1]}</text
+                                  >
+                                {/if}
+                              {:else}
+                                <text
+                                  x={block.x + 9}
+                                  y={block.y + block.height / 2 + 4}
+                                  >{block.label}</text
+                                >
+                              {/if}
+                            </g>
+                          {/each}
+                        {:else if graphZoom >= 0.5}
+                          <path
+                            class="page-flow-divider"
+                            d={"M 15 59 H " + (PAGE_FLOW_WIDTH - 15)}
+                          />
+                          <g
+                            role="tree"
+                            aria-label={`${node.page.name} composition. Press Space to select rows; Control-click selects multiple.`}
+                            aria-multiselectable="true"
+                          >
+                            {#each node.rows as row, index (row.id + ":" + index)}
+                              <g
+                                id={`board-row-${encodeURIComponent(node.page.identity)}-${encodeURIComponent(row.id)}`}
+                                class:component-drop-target={[
+                                  "div",
+                                  "section",
+                                ].includes(row.kind) &&
+                                  !row.instanceOwner &&
+                                  !row.templateOwner &&
+                                  componentDropTarget ===
+                                    componentDropKey(
                                       node.page.identity,
                                       row.id,
-                                      selectedIdentity,
-                                    );
-                                  }
+                                    )}
+                                tabindex="0"
+                                role="treeitem"
+                                aria-label={row.label}
+                                aria-level={row.depth + 1}
+                                aria-expanded={row.expandable
+                                  ? row.expanded
+                                  : undefined}
+                                aria-selected={selectedBoardRows?.identity ===
+                                  node.page.identity &&
+                                  selectedBoardRows.ids.includes(row.id)}
+                                onfocus={() => {
+                                  controller.selectedIdentity =
+                                    node.page.identity;
                                 }}
-                                cx={PAGE_FLOW_WIDTH - 2}
-                                cy={row.y}
-                                r="7"
-                                onpointerdown={(event) =>
-                                  beginConnection(
+                                onkeydown={(event) =>
+                                  handleBoardRowKey(
                                     event,
                                     node.page.identity,
-                                    row.id,
-                                    node.x + PAGE_FLOW_WIDTH - 2,
-                                    node.y + row.y,
+                                    row,
+                                    node.rows,
                                   )}
-                                onpointermove={moveConnection}
-                                onpointerup={endConnection}
-                                onpointercancel={endConnection}
-                              />
+                                onpointerdown={(event) =>
+                                  event.stopPropagation()}
+                                ondragover={(event) => {
+                                  if (
+                                    ["div", "section"].includes(row.kind) &&
+                                    !row.instanceOwner &&
+                                    !row.templateOwner
+                                  )
+                                    handleComponentDragOver(
+                                      event,
+                                      node.page.identity,
+                                      row.id,
+                                    );
+                                }}
+                                ondragleave={(event) => {
+                                  if (
+                                    ["div", "section"].includes(row.kind) &&
+                                    !row.instanceOwner &&
+                                    !row.templateOwner
+                                  )
+                                    handleComponentDragLeave(
+                                      event,
+                                      node.page.identity,
+                                      row.id,
+                                    );
+                                }}
+                                ondrop={(event) => {
+                                  if (
+                                    ["div", "section"].includes(row.kind) &&
+                                    !row.instanceOwner &&
+                                    !row.templateOwner
+                                  )
+                                    handleComponentDrop(
+                                      event,
+                                      node.page.identity,
+                                      row.id,
+                                    );
+                                }}
+                                onclick={(event) => {
+                                  if (row.templateOwner || row.instanceOwner)
+                                    return;
+                                  event.stopPropagation();
+                                  selectBoardRow(
+                                    node.page.identity,
+                                    row.id,
+                                    event.ctrlKey || event.metaKey,
+                                  );
+                                }}
+                              >
+                                {#if ["div", "section"].includes(row.kind) && !row.instanceOwner && !row.templateOwner && componentDropTarget === componentDropKey(node.page.identity, row.id)}
+                                  <rect
+                                    class="page-flow-row-drop-target"
+                                    x="14"
+                                    y={row.y - 13}
+                                    width={PAGE_FLOW_WIDTH - 28}
+                                    height="26"
+                                    rx="6"
+                                  />
+                                {/if}
+                                {#if selectedBoardRows?.identity === node.page.identity && selectedBoardRows.ids.includes(row.id)}<rect
+                                    class="page-flow-row-selection"
+                                    x="10"
+                                    y={row.y - 14}
+                                    width={PAGE_FLOW_WIDTH - 20}
+                                    height="28"
+                                    rx="6"
+                                  />{/if}
+                                {#if row.destinations.length}
+                                  <rect
+                                    class="page-flow-action"
+                                    x="14"
+                                    y={row.y - 13}
+                                    width={PAGE_FLOW_WIDTH - 28}
+                                    height="26"
+                                    rx="6"
+                                  />
+                                  {#if !row.expandable}<path
+                                      class="page-flow-action-icon"
+                                      d={"M 24 " +
+                                        (row.y - 5) +
+                                        " l 8 5 -8 5 z"}
+                                    />{/if}
+                                  <circle
+                                    class="page-flow-port"
+                                    cx={PAGE_FLOW_WIDTH - 2}
+                                    cy={row.y}
+                                    r="5"
+                                  />
+                                {:else if !row.expandable}<path
+                                    class="page-flow-icon"
+                                    d={"M 24 " +
+                                      (row.y - 4) +
+                                      " h 10 m -10 4 h 10 m -10 4 h 7"}
+                                  />{/if}
+                                {#if row.expandable}
+                                  <foreignObject
+                                    x={14 + Math.min(row.depth, 6) * 12}
+                                    y={row.y - 13}
+                                    width="26"
+                                    height="26"
+                                  >
+                                    <button
+                                      type="button"
+                                      class="board-row-button"
+                                      aria-label={`${row.expanded ? "Collapse" : "Expand"} ${row.label}`}
+                                      aria-expanded={row.expanded}
+                                      onpointerdown={(event) =>
+                                        event.stopPropagation()}
+                                      onkeydown={(event) =>
+                                        event.stopPropagation()}
+                                      onclick={(event) => {
+                                        event.stopPropagation();
+                                        controller.toggleBoardRow(
+                                          node.page.identity,
+                                          row.id,
+                                        );
+                                      }}
+                                    >
+                                      {row.expanded ? "▾" : "▸"}
+                                    </button>
+                                  </foreignObject>
+                                  {#if !row.expanded && row.childCount > 0}
+                                    <text
+                                      class="page-flow-route"
+                                      x={PAGE_FLOW_WIDTH - 49}
+                                      y={row.y + 5}>{row.childCount}</text
+                                    >
+                                  {/if}
+                                  {#if row.kind !== "component"}<foreignObject
+                                      x={PAGE_FLOW_WIDTH - 32}
+                                      y={row.y - 13}
+                                      width="26"
+                                      height="26"
+                                    >
+                                      <button
+                                        type="button"
+                                        class="board-row-button"
+                                        aria-label={row.kind === "collection"
+                                          ? `Edit item template for ${row.label}`
+                                          : `Add element to ${row.label}`}
+                                        onpointerdown={(event) =>
+                                          event.stopPropagation()}
+                                        onkeydown={(event) =>
+                                          event.stopPropagation()}
+                                        onclick={(event) => {
+                                          event.stopPropagation();
+                                          if (row.kind === "collection")
+                                            controller.openCollectionEditor(
+                                              node.page.identity,
+                                              row.id,
+                                            );
+                                          else
+                                            controller.openBoardElement(
+                                              node.page.identity,
+                                              row.id,
+                                            );
+                                        }}>+</button
+                                      >
+                                    </foreignObject>{/if}
+                                {/if}
+                                {#if row.interactive || ["button", "iconButton", "link", "menuItem"].includes(row.kind)}
+                                  <foreignObject
+                                    x={PAGE_FLOW_WIDTH - 15}
+                                    y={row.y - 13}
+                                    width="26"
+                                    height="26"
+                                  >
+                                    <button
+                                      id={`board-port-${encodeURIComponent(node.page.identity)}-${encodeURIComponent(row.id)}`}
+                                      type="button"
+                                      class="board-port-button"
+                                      class:connected={row.destinations.length >
+                                        0}
+                                      class:tool-active={canvasTool ===
+                                        "connect"}
+                                      aria-label={`${row.label}: ${row.destinations.length ? row.destinations.map((destination) => (destination.kind === "open" ? "opens overlay" : "navigates to page")).join(", ") : "unbound"}. Choose page or overlay destination`}
+                                      onkeydown={(event) =>
+                                        event.stopPropagation()}
+                                      onclick={(event) => {
+                                        event.stopPropagation();
+                                        if (!suppressPortClick)
+                                          controller.openConnectionPicker(
+                                            node.page.identity,
+                                            row.id,
+                                            row.label,
+                                            "",
+                                            undefined,
+                                            false,
+                                            row.instancePath,
+                                          );
+                                      }}
+                                      onpointerdown={(event) =>
+                                        beginConnection(
+                                          event,
+                                          node.page.identity,
+                                          row.id,
+                                          row.label,
+                                          node.x + PAGE_FLOW_WIDTH - 2,
+                                          node.y + row.y,
+                                          row.instancePath,
+                                        )}
+                                      onpointermove={moveConnection}
+                                      onpointerup={endConnection}
+                                      onpointercancel={endConnection}
+                                      ><span aria-hidden="true">○</span></button
+                                    >
+                                  </foreignObject>
+                                {/if}
+                                <text
+                                  class="page-flow-label"
+                                  x={44 + Math.min(row.depth, 6) * 12}
+                                  y={row.y + 5}
+                                  >{row.summary.length > 26
+                                    ? row.summary.slice(0, 25) + "…"
+                                    : row.summary}<title>{row.summary}</title
+                                  ></text
+                                >
+                                <foreignObject
+                                  x={PAGE_FLOW_WIDTH - 62}
+                                  y={row.y - 13}
+                                  width="24"
+                                  height="26"
+                                >
+                                  <button
+                                    id={`board-row-menu-${encodeURIComponent(node.page.identity)}-${encodeURIComponent(row.id)}`}
+                                    type="button"
+                                    class="board-row-button board-row-menu-button"
+                                    aria-label={row.instanceOwner
+                                      ? `Open definition for ${row.label}`
+                                      : row.templateOwner
+                                        ? `Edit item template for ${row.label}`
+                                        : `Actions for ${row.label}`}
+                                    aria-haspopup="menu"
+                                    onpointerdown={(event) =>
+                                      event.stopPropagation()}
+                                    onkeydown={(event) =>
+                                      event.stopPropagation()}
+                                    onclick={(event) => {
+                                      if (row.instanceOwner) {
+                                        event.stopPropagation();
+                                        controller.openBoardComponentDefinition(
+                                          node.page.identity,
+                                          row.instanceOwner,
+                                        );
+                                      } else if (row.templateOwner) {
+                                        event.stopPropagation();
+                                        controller.openCollectionEditor(
+                                          node.page.identity,
+                                          row.templateOwner,
+                                        );
+                                      } else {
+                                        openBoardRowMenu(
+                                          event,
+                                          node.page.identity,
+                                          row.id,
+                                          row.label,
+                                          row.kind,
+                                        );
+                                      }
+                                    }}>⋯</button
+                                  >
+                                </foreignObject>
+                              </g>
+                            {/each}
+                          </g>
+                          <foreignObject
+                            x="14"
+                            y={node.height - 35}
+                            width={PAGE_FLOW_WIDTH - 28}
+                            height="28"
+                          >
+                            {#if controller.boardElementTarget === node.page.identity && !controller.boardElementParent}
+                              <div
+                                class="board-add-section-form"
+                                role="group"
+                                aria-label="Add div"
+                              >
+                                <input
+                                  bind:this={controller.boardElementInput}
+                                  bind:value={controller.boardElementName}
+                                  aria-label="Div name"
+                                  placeholder="Div name"
+                                  maxlength="160"
+                                  disabled={controller.boardElementSaving}
+                                  onpointerdown={(event) =>
+                                    event.stopPropagation()}
+                                  onkeydown={(event) => {
+                                    event.stopPropagation();
+                                    if (event.key === "Escape") {
+                                      controller.boardElementTarget = "";
+                                    } else if (event.key === "Enter") {
+                                      event.preventDefault();
+                                      void controller.createBoardElement();
+                                    }
+                                  }}
+                                />
+                                <button
+                                  type="button"
+                                  disabled={controller.boardElementSaving ||
+                                    !controller.boardElementName.trim()}
+                                  onpointerdown={(event) =>
+                                    event.stopPropagation()}
+                                  onclick={() =>
+                                    void controller.createBoardElement()}
+                                  >Add</button
+                                >
+                                <button
+                                  type="button"
+                                  aria-label="Cancel div creation"
+                                  disabled={controller.boardElementSaving}
+                                  onpointerdown={(event) =>
+                                    event.stopPropagation()}
+                                  onclick={() =>
+                                    (controller.boardElementTarget = "")}
+                                  >×</button
+                                >
+                              </div>
+                            {:else}
+                              <button
+                                id={`board-add-section-${encodeURIComponent(node.page.identity)}`}
+                                type="button"
+                                class="board-add-section"
+                                onpointerdown={(event) =>
+                                  event.stopPropagation()}
+                                onkeydown={(event) => event.stopPropagation()}
+                                onclick={(event) => {
+                                  event.stopPropagation();
+                                  controller.openBoardElement(
+                                    node.page.identity,
+                                  );
+                                }}>+ Add div</button
+                              >
                             {/if}
-                            <text class="page-flow-label" x="44" y={row.y + 5}
-                              >{row.label.length > 26
-                                ? row.label.slice(0, 25) + "…"
-                                : row.label}</text
+                          </foreignObject>
+                        {/if}
+                      </g>
+                    {/each}
+                    {#each supplementaryCards as card (card.resource.identity)}
+                      <g
+                        class="page-flow-node graph-node"
+                        class:active={selectedIdentity ===
+                          card.resource.identity}
+                        class:group-selected={groupSelection.includes(
+                          card.resource.identity,
+                        )}
+                        data-resource-identity={card.resource.identity}
+                        transform={`translate(${card.x} ${card.y})`}
+                        role="button"
+                        tabindex="0"
+                        aria-label={`${card.resource.kind}: ${card.resource.name}. Enter selects.`}
+                        onclick={(event) =>
+                          controller.activateGraphNode(
+                            card.resource.identity,
+                            event,
+                          )}
+                        onkeydown={(event) =>
+                          controller.handleGraphNodeKeydown(
+                            card.resource.identity,
+                            event,
+                          )}
+                        onpointerdown={(event) =>
+                          beginNodeDrag(event, card.resource.identity, card)}
+                        onpointermove={moveNodeDrag}
+                        onpointerup={endNodeDrag}
+                        onpointercancel={endNodeDrag}
+                      >
+                        <title
+                          >{card.resource.name} · {card.resource.kind}</title
+                        >
+                        {#if card.resource.kind === "component"}
+                          {@const variantCount = Array.isArray(
+                            card.resource.value.variants,
+                          )
+                            ? card.resource.value.variants.length
+                            : 0}
+                          {@const stateCount = Array.isArray(
+                            card.resource.value.states,
+                          )
+                            ? card.resource.value.states.length
+                            : 0}
+                          <rect
+                            class="component-pill-card"
+                            width={card.width}
+                            height={card.height}
+                            rx={card.height / 2}
+                          />
+                          <rect
+                            class="component-pill-badge"
+                            x="14"
+                            y="21"
+                            width="34"
+                            height="34"
+                            rx="17"
+                          />
+                          <path
+                            class="component-pill-icon"
+                            d="M31 29l8 9-8 9-8-9z"
+                          />
+                          <text class="page-flow-title" x="58" y="33"
+                            >{card.resource.name.slice(0, 20)}</text
+                          >
+                          <g class="component-meta-pills">
+                            <rect
+                              x="58"
+                              y="42"
+                              width="76"
+                              height="20"
+                              rx="10"
+                            />
+                            <text x="96" y="55" text-anchor="middle"
+                              >Variants · {variantCount}</text
                             >
-                          {/each}
+                            <rect
+                              x="140"
+                              y="42"
+                              width="72"
+                              height="20"
+                              rx="10"
+                            />
+                            <text x="176" y="55" text-anchor="middle"
+                              >States · {stateCount}</text
+                            >
+                          </g>
+                        {:else}
+                          <rect
+                            class="page-flow-card"
+                            width={card.width}
+                            height={card.height}
+                            rx="12"
+                          />
+                          <text class="graph-kind" x="16" y="24"
+                            >{card.resource.kind.toUpperCase()}</text
+                          >
+                          <text class="page-flow-title" x="16" y="47"
+                            >{card.resource.name.slice(0, 30)}</text
+                          >
+                          <path
+                            class="page-flow-divider"
+                            d={`M 15 58 H ${card.width - 15}`}
+                          />
+                          <text class="page-flow-label" x="16" y="82"
+                            >{String(
+                              card.resource.value.description ??
+                                card.resource.kind,
+                            ).slice(0, 38)}</text
+                          >
+                          <text class="page-flow-route" x="16" y="108"
+                            >{card.resource.identity.slice(0, 38)}</text
+                          >
                         {/if}
                       </g>
                     {/each}
@@ -1361,8 +2404,13 @@
                     ")"}
               >
                 {#if pageFlow}
-                  {#if !pageFlow.pageCount}<p class="flow-empty">
-                      Double-click the canvas to add a page.
+                  {#if !snapshot.resources.length}<p class="flow-empty">
+                      <button
+                        type="button"
+                        class="quiet-button"
+                        onclick={() => controller.openQuickCreate("page")}
+                        >Add content</button
+                      > · Ctrl+K
                     </p>{/if}
                 {:else if atlasScope === "composition" && selected}
                   <div class="composition-canvas">
@@ -1559,9 +2607,8 @@
                                         resolved.value,
                                       )
                                         ? resolved.value.join(", ")
-                                        : String(
-                                            resolved.value ?? "sans-serif",
-                                          )}>Ag</span
+                                        : String(resolved.value ?? "Cantarell")}
+                                      >Ag</span
                                     >
                                   {:else if group === "Border radii"}
                                     <span
@@ -1676,7 +2723,7 @@
               <strong>Overview</strong><button
                 type="button"
                 aria-label="Hide minimap"
-                onclick={() => (minimapOpen = false)}>×</button
+                onclick={() => (controller.minimapOpen = false)}>×</button
               >
             </div>
             <svg
@@ -1755,20 +2802,10 @@
         {#if groupSelection.length > 1}
           <div
             class="multiselection-toolbar"
-            aria-label="Selected pages actions"
+            aria-label="Selected resources actions"
           >
-            <strong>{groupSelection.length} pages</strong>
-            <button type="button" onclick={() => alignPageSelection("left")}
-              >Align left</button
-            >
-            <button type="button" onclick={() => alignPageSelection("top")}
-              >Align top</button
-            >
-            <button
-              type="button"
-              disabled={groupSelection.length < 3}
-              onclick={distributePageSelection}>Distribute</button
-            >
+            <strong>{groupSelection.length} selected</strong>
+            <button type="button" onclick={arrangeSelection}>Arrange</button>
             <button type="button" onclick={groupSelectedPages}>Group</button>
             <label class="bulk-page-access"
               >Access<select
@@ -1811,6 +2848,7 @@
                 </span>
               </button>
             {/each}
+            <span class="tools-divider" aria-hidden="true"></span>
             <button
               type="button"
               aria-label="Undo"
@@ -1841,58 +2879,171 @@
           <div
             class="atlas-canvas-tools"
             role="toolbar"
-            aria-label="Zoom controls"
+            aria-label="Zoom and viewport controls"
           >
-            <button
-              type="button"
-              aria-label="Zoom out"
-              title="Zoom out"
-              onclick={controller.zoomGraphOut}
-              ><Icon name="zoom-out" size={16} /></button
-            >
-            <button
-              type="button"
-              title="Fit all pages"
-              aria-label="Fit all pages"
-              onclick={controller.resetGraphViewport}
-              ><Icon name="fit" size={15} /></button
-            >
-            <button
-              type="button"
-              title="Fit selection"
-              aria-label="Fit selection"
-              disabled={!selectedIdentity && groupSelection.length === 0}
-              onclick={controller.fitGraphSelection}
-              ><Icon name="select" size={15} /></button
-            >
-            <button
-              type="button"
-              title="Reset zoom"
-              aria-label="Reset zoom"
-              onclick={controller.resetGraphZoom}
-              >{Math.round(graphZoom * 100)}%</button
-            >
-            <button
-              type="button"
-              title="Center on entry page"
-              aria-label="Center on entry page"
-              onclick={controller.centerGraphOnEntry}>Entry</button
-            >
-            <button
-              type="button"
-              title="Toggle minimap"
-              aria-label="Toggle minimap"
-              aria-pressed={minimapOpen}
-              onclick={() => (minimapOpen = !minimapOpen)}
-              ><Icon name="grid" size={15} /></button
-            >
-            <button
-              type="button"
-              aria-label="Zoom in"
-              title="Zoom in"
-              onclick={controller.zoomGraphIn}
-              ><Icon name="zoom-in" size={16} /></button
-            >
+            <div class="canvas-tool-group" role="group" aria-label="Zoom">
+              <button
+                type="button"
+                aria-label="Zoom out, Ctrl+-"
+                aria-describedby="canvas-zoom-out-tooltip"
+                onclick={controller.zoomGraphOut}
+              >
+                <Icon name="zoom-out" size={16} />
+                <span
+                  class="canvas-tool-tooltip"
+                  role="tooltip"
+                  id="canvas-zoom-out-tooltip">Zoom out<kbd>Ctrl+-</kbd></span
+                >
+              </button>
+              <div class="zoom-preset-anchor">
+                <button
+                  type="button"
+                  class="zoom-percent-button"
+                  aria-label={`Zoom level ${Math.round(graphZoom * 100)}%, open zoom presets`}
+                  aria-expanded={zoomMenuOpen}
+                  aria-haspopup="menu"
+                  aria-describedby="canvas-zoom-level-tooltip"
+                  onclick={() => (zoomMenuOpen = !zoomMenuOpen)}
+                >
+                  {Math.round(graphZoom * 100)}%
+                  {#if !zoomMenuOpen}
+                    <span
+                      class="canvas-tool-tooltip"
+                      role="tooltip"
+                      id="canvas-zoom-level-tooltip"
+                      >Zoom presets<kbd>Ctrl+0</kbd></span
+                    >
+                  {/if}
+                </button>
+                {#if zoomMenuOpen}
+                  <div
+                    class="zoom-preset-menu"
+                    role="menu"
+                    aria-label="Zoom presets"
+                  >
+                    {#each ZOOM_PRESETS as preset (preset)}
+                      <button
+                        type="button"
+                        role="menuitem"
+                        class:active={Math.round(graphZoom * 100) ===
+                          Math.round(preset * 100)}
+                        onclick={() => {
+                          controller.setGraphZoomPreset(preset);
+                          zoomMenuOpen = false;
+                        }}
+                      >
+                        <span>{Math.round(preset * 100)}%</span>
+                        {#if preset === 1}<kbd>Ctrl+0</kbd>{/if}
+                      </button>
+                    {/each}
+                    <div class="zoom-menu-divider" role="separator"></div>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onclick={() => {
+                        controller.resetGraphViewport();
+                        zoomMenuOpen = false;
+                      }}
+                    >
+                      <span>Fit to view</span>
+                      <kbd>Shift+1</kbd>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      disabled={!selectedIdentity &&
+                        groupSelection.length === 0}
+                      onclick={() => {
+                        controller.fitGraphSelection();
+                        zoomMenuOpen = false;
+                      }}
+                    >
+                      <span>Fit selection</span>
+                      <kbd>Shift+2</kbd>
+                    </button>
+                  </div>
+                {/if}
+              </div>
+              <button
+                type="button"
+                aria-label="Zoom in, Ctrl+="
+                aria-describedby="canvas-zoom-in-tooltip"
+                onclick={controller.zoomGraphIn}
+              >
+                <Icon name="zoom-in" size={16} />
+                <span
+                  class="canvas-tool-tooltip"
+                  role="tooltip"
+                  id="canvas-zoom-in-tooltip">Zoom in<kbd>Ctrl+=</kbd></span
+                >
+              </button>
+            </div>
+
+            <span class="tools-divider" aria-hidden="true"></span>
+
+            <div class="canvas-tool-group" role="group" aria-label="Framing">
+              <button
+                type="button"
+                aria-label="Fit to view, Shift+1"
+                aria-describedby="canvas-fit-all-tooltip"
+                onclick={controller.resetGraphViewport}
+              >
+                <Icon name="fit" size={15} />
+                <span
+                  class="canvas-tool-tooltip"
+                  role="tooltip"
+                  id="canvas-fit-all-tooltip"
+                  >Fit to view<kbd>Shift+1</kbd></span
+                >
+              </button>
+              <button
+                type="button"
+                aria-label="Fit selection, Shift+2"
+                aria-describedby="canvas-fit-sel-tooltip"
+                disabled={!selectedIdentity && groupSelection.length === 0}
+                onclick={controller.fitGraphSelection}
+              >
+                <Icon name="select" size={15} />
+                <span
+                  class="canvas-tool-tooltip"
+                  role="tooltip"
+                  id="canvas-fit-sel-tooltip"
+                  >Fit selection<kbd>Shift+2</kbd></span
+                >
+              </button>
+              <button
+                type="button"
+                aria-label="Center on entry page, Home"
+                aria-describedby="canvas-entry-tooltip"
+                onclick={controller.centerGraphOnEntry}
+              >
+                Entry
+                <span
+                  class="canvas-tool-tooltip"
+                  role="tooltip"
+                  id="canvas-entry-tooltip">Center entry<kbd>Home</kbd></span
+                >
+              </button>
+            </div>
+
+            <span class="tools-divider" aria-hidden="true"></span>
+
+            <div class="canvas-tool-group" role="group" aria-label="Overview">
+              <button
+                type="button"
+                aria-label="Toggle minimap, M"
+                aria-describedby="canvas-minimap-tooltip"
+                aria-pressed={minimapOpen}
+                onclick={() => (controller.minimapOpen = !minimapOpen)}
+              >
+                <Icon name="grid" size={15} />
+                <span
+                  class="canvas-tool-tooltip"
+                  role="tooltip"
+                  id="canvas-minimap-tooltip">Minimap<kbd>M</kbd></span
+                >
+              </button>
+            </div>
           </div>
         {/if}
         {#each snapshot.conflicts as pendingConflict (pendingConflict.id)}
@@ -2131,7 +3282,11 @@
                       navigateResource(diagnostic.resourceIdentity)}
               >
                 <span class="diagnostic-code"
-                  >{diagnostic.code.replaceAll("_", " ")}</span
+                  ><span
+                    class={`severity-pill ${diagnosticSeverity(diagnostic.code)}`}
+                    >{diagnosticSeverity(diagnostic.code)}</span
+                  >
+                  {diagnostic.code.replaceAll("_", " ")}</span
                 >
                 <span>{diagnostic.message}</span><small
                   >{diagnostic.relativePath}</small
@@ -2144,27 +3299,43 @@
           </section>
         {/if}
         {#if selected && inspectorOpen}
-          <article class="resource-detail" aria-label="Resource inspector">
+          <article
+            class="resource-detail"
+            aria-label={selected.kind === "component"
+              ? "Component editor"
+              : "Resource inspector"}
+          >
             <div class="detail-heading">
               <div class="inspector-title">
                 <span class="atlas-project-icon"
-                  ><Icon name="canvas" size={17} /></span
+                  ><Icon
+                    name={selected.kind === "component" ? "entity" : "canvas"}
+                    size={17}
+                  /></span
                 >
-                <h2>{selected.name}</h2>
-                <span class="inspector-kind">{selected.kind}</span>
+                {#if selected.kind === "page"}
+                  <input
+                    id="resource-name"
+                    class="inspector-title-input"
+                    aria-label="Page title"
+                    bind:value={controller.draftName}
+                    maxlength="120"
+                    readonly={!selectedEditable}
+                    onblur={() => void saveResourceName()}
+                    onkeydown={(event) => {
+                      if (event.key === "Enter") event.currentTarget.blur();
+                    }}
+                  />
+                {:else}
+                  <h2>{selected.name}</h2>
+                  <span class="inspector-kind">{selected.kind}</span>
+                {/if}
               </div>
               {#if !selectedEditable}<span class="stale-label"
                   >READ ONLY · UNSUPPORTED KIND</span
                 >{/if}
               {#if selected.stale}<span class="stale-label">STALE SOURCE</span
                 >{/if}
-              <button
-                type="button"
-                class="inspector-close"
-                aria-label="Close inspector"
-                onclick={() => (controller.inspectorOpen = false)}
-                ><Icon name="close" size={16} /></button
-              >
             </div>
             {#if draftSourceChanged}
               <p class="draft-source-warning" role="alert">
@@ -2172,360 +3343,485 @@
                 from the earlier version; saving will open conflict review.
               </p>
             {/if}
-            <p class="source-path">{selected.relativePath}</p>
-            <div class="rename-row">
-              <label for="resource-name">Resource name</label>
-              <input
-                id="resource-name"
-                bind:value={controller.draftName}
-                maxlength="120"
-                readonly={!selectedEditable}
-              />
-              <button
-                type="button"
-                class="quiet-button"
-                disabled={!selectedEditable ||
-                  !draftName.trim() ||
-                  draftName.trim() === selected.name}
-                onclick={() => void saveResourceName()}>Save title</button
+            {#if selected.kind !== "component" && selected.kind !== "page"}
+              <p class="source-path">{selected.relativePath}</p>
+            {/if}
+            {#if selected.kind === "component" || selected.kind === "page"}
+              <nav
+                class="component-inspector-tabs"
+                aria-label={selected.kind === "component"
+                  ? "Component editor tabs"
+                  : "Page editor tabs"}
               >
-            </div>
-            {#if selected.kind === "page"}
-              <section class="page-meta-form" aria-label="Page details">
-                <label>
-                  Route
-                  <input
-                    bind:value={controller.pageRouteDraft}
-                    aria-label="Page route"
-                    placeholder="/route"
-                    maxlength="180"
-                  />
-                </label>
-                <label>
-                  Purpose
-                  <textarea
-                    bind:value={controller.pagePurposeDraft}
-                    aria-label="Page purpose"
-                    placeholder="What this page is for"
-                    rows="2"
-                    maxlength="500"
-                  ></textarea>
-                </label>
-                <label>
-                  Access
-                  <select
-                    bind:value={controller.pageAccessDraft}
-                    aria-label="Page access"
+                {#each [{ id: "overview", label: "Overview" }, { id: "relations", label: "Relations" }, { id: "advanced", label: "Advanced" }] as const as tab (tab.id)}
+                  {@const activeTab =
+                    selected.kind === "component"
+                      ? componentInspectorTab
+                      : pageInspectorTab}
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={activeTab === tab.id}
+                    class:active={activeTab === tab.id}
+                    onclick={() => {
+                      if (selected.kind === "component")
+                        componentInspectorTab = tab.id;
+                      else pageInspectorTab = tab.id;
+                    }}>{tab.label}</button
                   >
-                    <option value="public">Public</option>
-                    <option value="authenticated">Authenticated</option>
-                    <option value="restricted">Restricted</option>
-                  </select>
+                {/each}
+              </nav>
+            {/if}
+            {#if selected.kind !== "component" && selected.kind !== "page"}
+              <div class="rename-row">
+                <label for="resource-name">
+                  {selected.kind === "component"
+                    ? "Component name"
+                    : "Resource name"}
                 </label>
+                <input
+                  id="resource-name"
+                  bind:value={controller.draftName}
+                  maxlength="120"
+                  readonly={!selectedEditable}
+                />
                 <button
                   type="button"
                   class="quiet-button"
-                  disabled={!pageRouteDraft.trim() || !pageDetailsDirty}
-                  onclick={() => void savePageDetails()}
-                  >Save page details</button
+                  disabled={!selectedEditable ||
+                    !draftName.trim() ||
+                    draftName.trim() === selected.name}
+                  onclick={() => void saveResourceName()}
+                  >{selected.kind === "component"
+                    ? "Save name"
+                    : "Save title"}</button
                 >
+              </div>
+            {/if}
+            {#if selected.kind === "component" && componentInspectorTab === "overview"}
+              <section class="component-basics" aria-label="Metadata">
+                <h3 class="component-section-heading">Metadata</h3>
+                <label>
+                  Component name
+                  <input
+                    id="resource-name"
+                    bind:value={controller.draftName}
+                    maxlength="120"
+                    readonly={!selectedEditable}
+                    onblur={() => void saveResourceName()}
+                    onkeydown={(event) => {
+                      if (event.key === "Enter") event.currentTarget.blur();
+                    }}
+                  />
+                </label>
+                <label>
+                  Type
+                  <input
+                    list="component-type-options"
+                    value={String(
+                      selected.value.category ?? selected.value.type ?? "",
+                    )}
+                    placeholder="e.g. Navigation, Card"
+                    maxlength="80"
+                    onchange={(event) =>
+                      void controller.saveComponentOverviewField(
+                        "category",
+                        event.currentTarget.value,
+                      )}
+                  />
+                  <datalist id="component-type-options">
+                    {#each [...new Set(componentResources
+                          .map((item) => String(item.value.category ?? ""))
+                          .filter(Boolean))] as category (category)}
+                      <option value={category}></option>
+                    {/each}
+                  </datalist>
+                </label>
+                <label>
+                  Description
+                  <textarea
+                    rows="1"
+                    maxlength="500"
+                    placeholder="What does this component do?"
+                    onchange={(event) =>
+                      void controller.saveComponentOverviewField(
+                        "description",
+                        event.currentTarget.value,
+                      )}>{String(selected.value.description ?? "")}</textarea
+                  >
+                </label>
               </section>
-              {#snippet renderPrimitive(
-                item: Record<string, unknown>,
-                depth: number,
+            {/if}
+            {#if selected.kind === "page"}
+              {@const pageNav = derivePageNavigation(
+                selected.identity,
+                snapshot.resources,
               )}
-                {@const primitiveType = String(
-                  item.type ?? (item.component ? "component" : "element"),
-                )}
-                {@const props =
-                  item.props && typeof item.props === "object"
-                    ? (item.props as Record<string, unknown>)
-                    : {}}
-                {@const label = String(
-                  props.text ?? props.label ?? props.title ?? item.id ?? "",
-                )}
-                {@const component =
-                  item.component && typeof item.component === "object"
-                    ? (item.component as Record<string, unknown>)
-                    : null}
-                {@const nested = Array.isArray(item.children)
-                  ? item.children.filter(
-                      (child): child is Record<string, unknown> =>
-                        Boolean(child) &&
-                        typeof child === "object" &&
-                        !Array.isArray(child),
-                    )
-                  : []}
-                <div
-                  class={`preview-node preview-${previewKind(primitiveType)}`}
-                  style={`--preview-depth: ${Math.min(depth, 6)}`}
-                >
-                  {#if primitiveType === "heading"}
-                    <h4>{label || "Heading"}</h4>
-                  {:else if ["paragraph", "text", "richText"].includes(primitiveType)}
-                    <p>{label || "Text content"}</p>
-                  {:else if ["caption", "label"].includes(primitiveType)}
-                    <p class="preview-caption">{label || primitiveType}</p>
-                  {:else if ["button", "iconButton", "menuItem"].includes(primitiveType)}
-                    <button type="button" disabled>{label || "Button"}</button>
-                  {:else if primitiveType === "link"}
-                    <span class="preview-link">↗ {label || "Link"}</span>
-                  {:else if primitiveType === "image" || primitiveType === "icon"}
-                    <div class="preview-asset">
-                      <span aria-hidden="true">▧</span>
-                      <span
-                        >{label ||
-                          String(
-                            props.asset ?? props.src ?? "Asset reference",
-                          )}</span
-                      >
-                    </div>
-                  {:else if component}
-                    <div class="preview-component">
-                      <span>Component instance</span>
-                      <strong
-                        >{String(component.id ?? "Unknown component")}</strong
-                      >
-                    </div>
-                  {:else if primitiveType === "collection"}
-                    <div class="preview-collection">
-                      <span>Collection</span>
-                      <strong>{label || "Data-driven items"}</strong>
-                      <small>Data source is described, never requested.</small>
-                    </div>
-                  {:else if ["textInput", "search", "textarea"].includes(primitiveType)}
-                    <label class="preview-form-control">
-                      <span>{label || primitiveType}</span>
-                      {#if primitiveType === "textarea"}
-                        <textarea disabled placeholder="Text area" rows="2"
-                        ></textarea>
-                      {:else}
-                        <input disabled placeholder={label || "Input value"} />
-                      {/if}
-                    </label>
-                  {:else if ["select", "checkbox", "radio", "switch", "slider"].includes(primitiveType)}
-                    <div class="preview-form-control">
-                      <span>{label || primitiveType}</span>
-                      {#if primitiveType === "select"}
-                        <select disabled
-                          ><option>Choose an option</option></select
-                        >
-                      {:else if primitiveType === "slider"}
+              {@const pageRefs = selected.references
+                .filter((ref) => !ref.startsWith("page:"))
+                .map((refId) => ({
+                  id: refId,
+                  resource: snapshot.resources.find(
+                    (r) => r.identity === refId,
+                  ),
+                }))}
+              {@const pageComponentRefs = pageRefs.filter(
+                (item) => item.resource?.kind === "component",
+              )}
+              {@const pageAssetRefs = pageRefs.filter(
+                (item) => item.resource?.kind !== "component",
+              )}
+              {@const pageAccess = String(selected.value.access ?? "public")}
+              {#if pageInspectorTab === "overview"}
+                <section class="page-spec-summary" aria-label="Page summary">
+                  <div class="page-spec-meta-grid">
+                    <div>
+                      <span class="spec-label">Route</span>
+                      {#if selected.value.presentation === "overlay"}
+                        <code class="spec-value">Overlay</code>
+                      {:else if pageEditingRoute}
                         <input
-                          type="range"
-                          disabled
-                          aria-label={label || "Slider"}
+                          class="page-route-inline-input"
+                          bind:value={controller.pageRouteDraft}
+                          aria-label="Page route"
+                          placeholder="/route"
+                          maxlength="180"
+                          onblur={() => {
+                            void savePageDetails();
+                            pageEditingRoute = false;
+                          }}
+                          onkeydown={(event) => {
+                            if (event.key === "Enter")
+                              event.currentTarget.blur();
+                          }}
                         />
                       {:else}
-                        <label class="preview-choice">
-                          <input
-                            type={primitiveType === "switch"
-                              ? "checkbox"
-                              : primitiveType}
-                            disabled
-                          />
-                          <span>{String(props.option ?? "Option")}</span>
-                        </label>
-                      {/if}
-                    </div>
-                  {:else if primitiveType === "avatar"}
-                    <div
-                      class="preview-avatar"
-                      aria-label={label || "Avatar placeholder"}
-                    >
-                      {label.slice(0, 1).toUpperCase() || "A"}
-                    </div>
-                  {:else if primitiveType === "badge"}
-                    <span class="preview-badge">{label || "Badge"}</span>
-                  {:else if previewKind(primitiveType) === "unsupported"}
-                    <div class="preview-unsupported">
-                      <span>Unsupported primitive · structural fallback</span>
-                      <strong>{label || primitiveType}</strong>
-                    </div>
-                  {:else}
-                    <div class="preview-container-heading">
-                      <span>{primitiveType}</span>
-                      {#if label}<strong>{label}</strong>{/if}
-                      {#if ["loading", "empty", "error", "notification", "progress"].includes(primitiveType)}
-                        <small
-                          >{primitiveType === "loading"
-                            ? "Loading state"
-                            : primitiveType === "error"
-                              ? "Error state"
-                              : primitiveType === "empty"
-                                ? "Empty state"
-                                : primitiveType === "progress"
-                                  ? "Progress state"
-                                  : "Notification state"}</small
+                        <button
+                          type="button"
+                          class="route-edit-trigger"
+                          onclick={() => (pageEditingRoute = true)}
+                          title="Click to edit route"
                         >
+                          <code class="spec-value"
+                            >{String(selected.value.route ?? "/route")}</code
+                          >
+                        </button>
                       {/if}
                     </div>
-                  {/if}
-                  {#if nested.length > 0}
-                    <div
-                      class={`preview-children preview-children-${previewKind(primitiveType)}`}
-                    >
-                      {#each nested as nestedItem, nestedIndex (`${String(nestedItem.id ?? nestedIndex)}-${depth}`)}
-                        {@render renderPrimitive(nestedItem, depth + 1)}
-                      {/each}
-                    </div>
-                  {/if}
-                </div>
-              {/snippet}
-              <section class="composition" aria-label="Page composition">
-                <div class="composition-heading">
-                  <div>
-                    <p class="eyebrow">PAGE COMPOSITION</p>
-                    <h3>Elements <span>{pageChildren.length}</span></h3>
+                    {#if pageAccess !== "public"}
+                      <div>
+                        <span class="spec-label">Access</span>
+                        <span class="spec-badge">{pageAccess}</span>
+                      </div>
+                    {/if}
                   </div>
-                  <span class="composition-note"
-                    >Order is stored in the page file</span
-                  >
-                </div>
-                <form
-                  class="add-button-form"
-                  onsubmit={(event) => {
-                    event.preventDefault();
-                    void addPagePrimitive();
-                  }}
-                >
-                  <select
-                    bind:value={controller.newPrimitiveKind}
-                    aria-label="Primitive kind"
-                  >
-                    <optgroup label="Layout">
-                      <option value="stack">Stack</option>
-                      <option value="row">Row</option>
-                      <option value="grid">Grid</option>
-                      <option value="section">Section</option>
-                      <option value="container">Container</option>
-                      <option value="split">Split</option>
-                      <option value="scrollArea">Scroll area</option>
-                    </optgroup>
-                    <optgroup label="Text">
-                      <option value="heading">Heading</option>
-                      <option value="paragraph">Paragraph</option>
-                      <option value="caption">Caption</option>
-                      <option value="label">Label</option>
-                      <option value="richText">Rich text</option>
-                    </optgroup>
-                    <optgroup label="Actions">
-                      <option value="button">Button</option>
-                      <option value="iconButton">Icon button</option>
-                      <option value="link">Link</option>
-                      <option value="menuItem">Menu item</option>
-                    </optgroup>
-                    <optgroup label="Forms">
-                      <option value="textInput">Text input</option>
-                      <option value="search">Search</option>
-                      <option value="textarea">Textarea</option>
-                      <option value="select">Select</option>
-                      <option value="checkbox">Checkbox</option>
-                      <option value="radio">Radio</option>
-                      <option value="switch">Switch</option>
-                      <option value="slider">Slider</option>
-                      <option value="form">Form</option>
-                    </optgroup>
-                    <optgroup label="Content">
-                      <option value="card">Card</option>
-                      <option value="list">List</option>
-                      <option value="collection">Collection</option>
-                      <option value="table">Table</option>
-                      <option value="image">Image</option>
-                      <option value="avatar">Avatar</option>
-                      <option value="badge">Badge</option>
-                    </optgroup>
-                    <optgroup label="Navigation">
-                      <option value="header">Header</option>
-                      <option value="navigation">Navigation</option>
-                      <option value="bottomNavigation">Bottom navigation</option
-                      >
-                      <option value="tabs">Tabs</option>
-                      <option value="breadcrumbs">Breadcrumbs</option>
-                    </optgroup>
-                    <optgroup label="Overlays and states">
-                      <option value="modal">Modal</option>
-                      <option value="drawer">Drawer</option>
-                      <option value="popover">Popover</option>
-                      <option value="tooltip">Tooltip</option>
-                      <option value="loading">Loading</option>
-                      <option value="empty">Empty</option>
-                      <option value="error">Error</option>
-                      <option value="notification">Notification</option>
-                      <option value="progress">Progress</option>
-                    </optgroup>
-                  </select>
-                  <input
-                    bind:value={controller.newPrimitiveText}
-                    aria-label="Primitive text"
-                    placeholder="Text or label"
-                    maxlength="160"
-                  />
-                  <button type="submit" class="quiet-button">Add element</button
-                  >
-                </form>
-                <div
-                  class="page-structural-preview"
-                  aria-label="Page structural preview"
-                >
-                  <div class="composition-heading">
-                    <div>
-                      <p class="eyebrow">SAFE PREVIEW</p>
-                      <h3>Page structure</h3>
-                    </div>
-                    <span class="composition-note"
-                      >Actions and data sources stay inert</span
-                    >
-                  </div>
+                  <label class="page-notes-field">
+                    <span class="spec-label">Description &amp; notes</span>
+                    <textarea
+                      bind:value={controller.pagePurposeDraft}
+                      aria-label="Page description and notes"
+                      placeholder="Describe what this screen does and any key rules..."
+                      rows="2"
+                      maxlength="500"
+                      onblur={() => void savePageDetails()}
+                    ></textarea>
+                  </label>
+                </section>
+
+                <details class="page-spec-section" open>
+                  <summary>
+                    <span>Composition</span>
+                    <span class="count">{pageChildren.length}</span>
+                  </summary>
                   {#if pageChildren.length > 0}
-                    <div class="preview-root">
-                      {#each pageChildren as item, itemIndex (`${selected.identity}-${String(item.id ?? itemIndex)}-preview`)}
-                        {@render renderPrimitive(item, 0)}
-                      {/each}
-                    </div>
-                  {:else}
-                    <p class="composition-empty">
-                      Add elements to see the page outline.
-                    </p>
+                    {@render editCompositionRows(pageChildren, 0)}
+                  {:else if !pageAddingElement}
+                    <p class="muted">No divs or elements yet.</p>
                   {/if}
-                </div>
-                {#if pageChildren.length === 0}<p class="composition-empty">
-                    This page has no elements yet.
-                  </p>{/if}
-                <form
-                  class="add-button-form"
-                  onsubmit={(event) => {
-                    event.preventDefault();
-                    void addNavigationButton();
-                  }}
-                >
-                  <input
-                    bind:value={controller.newButtonLabel}
-                    aria-label="New button label"
-                    placeholder="Button label"
-                    maxlength="120"
-                  />
-                  <select
-                    bind:value={controller.newButtonTarget}
-                    aria-label="New button destination"
-                  >
-                    {#each pageResources as destination (destination.identity)}<option
-                        value={destination.identity}>{destination.name}</option
-                      >{/each}
-                  </select>
                   <button
-                    type="submit"
+                    type="button"
                     class="quiet-button"
-                    disabled={!newButtonLabel.trim() || !newButtonTarget}
-                    >Add navigation button</button
+                    onclick={() => (pageAddingElement = !pageAddingElement)}
+                    >{pageAddingElement ? "Cancel" : "+ Add element"}</button
                   >
-                </form>
-                <details class="page-advanced">
-                  <summary>Nested structure and actions</summary>
-                  <p class="muted">
-                    Edit nested primitive objects and declarative actions.
-                    Graphite previews structure only and never runs actions.
-                  </p>
+                  {#if pageAddingElement}
+                    <form
+                      class="add-button-form"
+                      onsubmit={(event) => {
+                        event.preventDefault();
+                        void addPagePrimitive();
+                        pageAddingElement = false;
+                      }}
+                    >
+                      <select
+                        bind:value={controller.newPrimitiveKind}
+                        aria-label="Primitive kind"
+                      >
+                        <option value="div">Div</option>
+                        <option value="stack">Stack</option>
+                        <option value="row">Row</option>
+                        <option value="grid">Grid</option>
+                        <option value="heading">Heading</option>
+                        <option value="paragraph">Paragraph</option>
+                        <option value="button">Button</option>
+                        <option value="form">Form</option>
+                        <option value="textInput">Text input</option>
+                        <option value="collection">Collection</option>
+                        <option value="header">Header</option>
+                        <option value="navigation">Navigation</option>
+                      </select>
+                      <input
+                        bind:value={controller.newPrimitiveText}
+                        aria-label="Primitive text"
+                        placeholder="Div or element name"
+                        maxlength="160"
+                      />
+                      <button type="submit" class="quiet-button">Add</button>
+                    </form>
+                  {/if}
+                </details>
+
+                <details class="page-spec-section" open>
+                  <summary>
+                    <span>Resources</span>
+                    <span class="count">{pageRefs.length}</span>
+                  </summary>
+                  {#if pageRefs.length > 0}
+                    {#if pageComponentRefs.length > 0}
+                      <span class="spec-label">Components</span>
+                      <ul class="page-spec-list">
+                        {#each pageComponentRefs as item (item.id)}
+                          <li>
+                            <button
+                              type="button"
+                              class="link-button"
+                              onclick={() => navigateResource(item.id)}
+                              >{item.resource?.name ?? item.id}</button
+                            >
+                            <span class="spec-badge component">Component</span>
+                          </li>
+                        {/each}
+                      </ul>
+                    {/if}
+                    {#if pageAssetRefs.length > 0}
+                      <span class="spec-label">Assets &amp; Tokens</span>
+                      <ul class="page-spec-list">
+                        {#each pageAssetRefs as item (item.id)}
+                          <li>
+                            <button
+                              type="button"
+                              class="link-button"
+                              onclick={() => navigateResource(item.id)}
+                              >{item.resource?.name ?? item.id}</button
+                            >
+                            <span class="spec-badge"
+                              >{item.resource?.kind ?? "Asset"}</span
+                            >
+                          </li>
+                        {/each}
+                      </ul>
+                    {/if}
+                  {:else}
+                    <p class="muted">No attached components or assets.</p>
+                  {/if}
+                </details>
+              {:else if pageInspectorTab === "relations"}
+                <section class="page-spec-section" aria-label="Page navigation">
+                  <h4>Incoming navigation ({pageNav.incoming.length})</h4>
+                  {#if pageNav.incoming.length > 0}
+                    <ul class="page-spec-list">
+                      {#each pageNav.incoming as link (link.identity + ":" + (link.viaComponent ?? ""))}
+                        <li>
+                          <button
+                            type="button"
+                            class="link-button"
+                            onclick={() => navigateResource(link.identity)}
+                            >{link.name}</button
+                          >
+                          <span class="spec-badge"
+                            >{link.viaComponent
+                              ? `via ${link.viaComponent}`
+                              : "Incoming"}</span
+                          >
+                        </li>
+                      {/each}
+                    </ul>
+                  {:else}
+                    <p class="muted">No incoming navigation.</p>
+                  {/if}
+
+                  <h4>Outgoing navigation ({pageNav.outgoing.length})</h4>
+                  {#if pageNav.outgoing.length > 0}
+                    <ul class="page-spec-list">
+                      {#each pageNav.outgoing as link (link.identity + ":" + (link.viaComponent ?? ""))}
+                        <li>
+                          <button
+                            type="button"
+                            class="link-button"
+                            onclick={() => navigateResource(link.identity)}
+                            >{link.name}</button
+                          >
+                          <span class="spec-badge"
+                            >{link.viaComponent
+                              ? `via ${link.viaComponent}`
+                              : link.kind === "open"
+                                ? "Overlay"
+                                : "Outgoing"}</span
+                          >
+                        </li>
+                      {/each}
+                    </ul>
+                  {:else}
+                    <p class="muted">No outgoing navigation.</p>
+                  {/if}
+                </section>
+
+                <details class="page-spec-section" open>
+                  <summary>
+                    <span>Interactions</span>
+                    <span class="count">{pageInteractions.length}</span>
+                  </summary>
+                  {#if pageInteractions.length > 0}
+                    <ul class="page-spec-list">
+                      {#each pageInteractions as interaction, idx (`int-${idx}`)}
+                        {@const action =
+                          blueprintInteractionAction(interaction)}
+                        {@const sourceLabel =
+                          pageInteractionSources.find(
+                            (s) => s.id === interaction.source,
+                          )?.label ??
+                          String(
+                            interaction.source ??
+                              interaction.id ??
+                              `Interaction ${idx + 1}`,
+                          )}
+                        <li
+                          title={typeof interaction.source === "string"
+                            ? interaction.source
+                            : undefined}
+                        >
+                          <div>
+                            <strong>{sourceLabel}</strong>
+                            <small
+                              >{String(interaction.event ?? "activate")} → {String(
+                                action.type ?? "unconfigured",
+                              )}</small
+                            >
+                          </div>
+                          <button
+                            type="button"
+                            class="quiet-button"
+                            onclick={() => void deletePageInteraction(idx)}
+                            >×</button
+                          >
+                        </li>
+                      {/each}
+                    </ul>
+                  {:else if !pageAddingInteraction}
+                    <p class="muted">No page-level interactions.</p>
+                  {/if}
+                  {#if pageInteractionSources.length > 0}
+                    <button
+                      type="button"
+                      class="quiet-button"
+                      onclick={() =>
+                        (pageAddingInteraction = !pageAddingInteraction)}
+                      >{pageAddingInteraction
+                        ? "Cancel"
+                        : "+ Add interaction"}</button
+                    >
+                    {#if pageAddingInteraction}
+                      <div class="interaction-create">
+                        <label
+                          >Source<select
+                            bind:value={controller.newInteractionSource}
+                            aria-label="New interaction source"
+                          >
+                            <option value="">Choose an element</option>
+                            {#each pageInteractionSources as source (source.id)}<option
+                                value={source.id}>{source.label}</option
+                              >{/each}
+                          </select></label
+                        >
+                        <label
+                          >Event<select
+                            bind:value={controller.newInteractionEvent}
+                            aria-label="New interaction event"
+                          >
+                            {#each ["activate", "submit", "change", "open", "close"] as eventName (eventName)}<option
+                                value={eventName}>{eventName}</option
+                              >{/each}
+                          </select></label
+                        >
+                        <label
+                          >Action<select
+                            bind:value={controller.newInteractionAction}
+                            aria-label="New interaction action"
+                          >
+                            {#each ["navigate", "request", "notify", "setState"] as actionType (actionType)}<option
+                                value={actionType}>{actionType}</option
+                              >{/each}
+                          </select></label
+                        >
+                        {#if newInteractionAction === "navigate"}
+                          <label
+                            >Destination<select
+                              bind:value={controller.newInteractionTarget}
+                              aria-label="New interaction destination"
+                            >
+                              <option value="">Choose a page</option>
+                              {#each pageResources as destination (destination.identity)}<option
+                                  value={destination.identity}
+                                  >{destination.name}</option
+                                >{/each}
+                            </select></label
+                          >
+                        {/if}
+                        {#if newInteractionAction === "request"}
+                          <label
+                            >Endpoint<select
+                              bind:value={controller.newInteractionTarget}
+                              aria-label="New interaction endpoint"
+                            >
+                              <option value="">Choose an endpoint</option>
+                              {#each endpointResources as endpoint (endpoint.identity)}<option
+                                  value={endpoint.identity}
+                                  >{endpoint.name}</option
+                                >{/each}
+                            </select></label
+                          >
+                        {/if}
+                        <button
+                          type="button"
+                          class="quiet-button"
+                          disabled={!newInteractionSource ||
+                            (newInteractionAction === "navigate" &&
+                              !newInteractionTarget) ||
+                            (newInteractionAction === "request" &&
+                              !newInteractionTarget)}
+                          onclick={() => {
+                            void addPageInteraction();
+                            pageAddingInteraction = false;
+                          }}>Add interaction</button
+                        >
+                      </div>
+                    {/if}
+                  {/if}
+                </details>
+              {:else}
+                <section class="page-advanced" aria-label="Advanced page spec">
+                  <label>
+                    Access
+                    <select
+                      bind:value={controller.pageAccessDraft}
+                      aria-label="Page access"
+                      onchange={() => void savePageDetails()}
+                    >
+                      <option value="public">Public</option>
+                      <option value="authenticated">Authenticated</option>
+                      <option value="restricted">Restricted</option>
+                    </select>
+                  </label>
                   <label
                     >Ordered composition JSON<textarea
                       class="theme-overrides"
@@ -2539,326 +3835,6 @@
                     onclick={() => void savePageCompositionDraft()}
                     >Save composition JSON</button
                   >
-                  <h4>Structural preview</h4>
-                  <pre class="structure-preview">{formatStructure(
-                      pageChildren,
-                    ) || "(empty page)"}</pre>
-                  <label
-                    >Page states, comma separated<input
-                      bind:value={controller.pageStatesDraft}
-                      aria-label="Page states"
-                      placeholder="default, loading, empty, error"
-                    /></label
-                  >
-                  <button
-                    type="button"
-                    class="quiet-button"
-                    onclick={() => void savePageStates()}>Save states</button
-                  >
-                  <h4>Interaction outline</h4>
-                  <p class="muted">
-                    Actions are declarative descriptions. Graphite displays them
-                    and never runs requests or project code.
-                  </p>
-                  {#each pageInteractions as interaction, interactionIndex (`${selected.identity}-interaction-${interactionIndex}`)}
-                    {@const action = blueprintInteractionAction(interaction)}
-                    {@const targetId =
-                      blueprintInteractionTargetId(interaction)}
-                    <div class="interaction-row">
-                      <strong
-                        >{String(
-                          interaction.id ??
-                            `Interaction ${interactionIndex + 1}`,
-                        )}</strong
-                      >
-                      <label
-                        >Source<select
-                          aria-label="Interaction source"
-                          value={String(interaction.source ?? "")}
-                          onchange={(event) =>
-                            void patchPageInteraction(
-                              interactionIndex,
-                              (item) => ({
-                                ...item,
-                                source: event.currentTarget.value,
-                              }),
-                            )}
-                        >
-                          {#if !pageInteractionSources.some((source) => source.id === interaction.source)}<option
-                              value={String(interaction.source ?? "")}
-                              >{String(
-                                interaction.source ?? "Unresolved source",
-                              )}</option
-                            >{/if}
-                          {#each pageInteractionSources as source (source.id)}<option
-                              value={source.id}>{source.label}</option
-                            >{/each}
-                        </select></label
-                      >
-                      <label
-                        >Event<select
-                          aria-label="Interaction event"
-                          value={String(interaction.event ?? "activate")}
-                          onchange={(event) =>
-                            void patchPageInteraction(
-                              interactionIndex,
-                              (item) => ({
-                                ...item,
-                                event: event.currentTarget.value,
-                              }),
-                            )}
-                        >
-                          {#each ["activate", "submit", "change", "input", "select", "open", "close", "focus", "blur"] as eventName (eventName)}<option
-                              value={eventName}>{eventName}</option
-                            >{/each}
-                        </select></label
-                      >
-                      <label
-                        >Action<select
-                          aria-label="Interaction action type"
-                          value={String(action.type ?? "unsupported")}
-                          onchange={(event) =>
-                            void patchInteractionAction(
-                              interactionIndex,
-                              (current) => ({
-                                ...current,
-                                type: event.currentTarget.value,
-                              }),
-                            )}
-                        >
-                          {#if !["navigate", "notify", "setState", "request", "submit", "open", "close", "toggle", "validate", "branch", "sequence", "external"].includes(String(action.type))}<option
-                              value={String(action.type ?? "unsupported")}
-                              >{String(action.type ?? "Unsupported")}</option
-                            >{/if}
-                          {#each ["navigate", "notify", "setState", "request", "submit", "open", "close", "toggle", "validate", "branch", "sequence", "external"] as actionType (actionType)}<option
-                              value={actionType}>{actionType}</option
-                            >{/each}
-                        </select></label
-                      >
-                      {#if action.type === "navigate"}
-                        <label
-                          >Destination<select
-                            aria-label="Navigation destination"
-                            value={pageResources.find(
-                              (resource) => resource.id === targetId,
-                            )?.identity ?? ""}
-                            onchange={(event) => {
-                              const destination = pageResources.find(
-                                (resource) =>
-                                  resource.identity ===
-                                  event.currentTarget.value,
-                              );
-                              void patchInteractionAction(
-                                interactionIndex,
-                                (current) => ({
-                                  ...current,
-                                  target: destination
-                                    ? {
-                                        ...(current.target &&
-                                        typeof current.target === "object" &&
-                                        !Array.isArray(current.target)
-                                          ? (current.target as Record<
-                                              string,
-                                              unknown
-                                            >)
-                                          : {}),
-                                        kind: "page",
-                                        id: destination.id,
-                                      }
-                                    : {
-                                        ...(current.target &&
-                                        typeof current.target === "object" &&
-                                        !Array.isArray(current.target)
-                                          ? (current.target as Record<
-                                              string,
-                                              unknown
-                                            >)
-                                          : {}),
-                                        kind: "page",
-                                        id: "",
-                                      },
-                                }),
-                              );
-                            }}
-                          >
-                            <option value="">Choose a page</option>
-                            {#each pageResources as destination (destination.identity)}<option
-                                value={destination.identity}
-                                >{destination.name}</option
-                              >{/each}
-                          </select></label
-                        >
-                      {:else if action.type === "request"}
-                        <label
-                          >Endpoint<select
-                            aria-label="Interaction endpoint"
-                            value={endpointResources.find(
-                              (resource) =>
-                                resource.id ===
-                                blueprintInteractionOperationId(interaction),
-                            )?.identity ?? ""}
-                            onchange={(event) => {
-                              const endpoint = endpointResources.find(
-                                (resource) =>
-                                  resource.identity ===
-                                  event.currentTarget.value,
-                              );
-                              void patchInteractionAction(
-                                interactionIndex,
-                                (current) => ({
-                                  ...current,
-                                  operation: endpoint
-                                    ? {
-                                        ...(current.operation &&
-                                        typeof current.operation === "object" &&
-                                        !Array.isArray(current.operation)
-                                          ? (current.operation as Record<
-                                              string,
-                                              unknown
-                                            >)
-                                          : {}),
-                                        kind: "endpoint",
-                                        id: endpoint.id,
-                                      }
-                                    : {
-                                        ...(current.operation &&
-                                        typeof current.operation === "object" &&
-                                        !Array.isArray(current.operation)
-                                          ? (current.operation as Record<
-                                              string,
-                                              unknown
-                                            >)
-                                          : {}),
-                                        kind: "endpoint",
-                                        id: "",
-                                      },
-                                }),
-                              );
-                            }}
-                          >
-                            <option value="">Choose an endpoint</option>
-                            {#each endpointResources as endpoint (endpoint.identity)}<option
-                                value={endpoint.identity}
-                                >{endpoint.name}</option
-                              >{/each}
-                          </select></label
-                        >
-                      {:else if action.type === "notify"}
-                        <label
-                          >Message<input
-                            aria-label="Notification message"
-                            value={String(action.message ?? "")}
-                            onchange={(event) =>
-                              void patchInteractionAction(
-                                interactionIndex,
-                                (current) => ({
-                                  ...current,
-                                  message: event.currentTarget.value,
-                                }),
-                              )}
-                          /></label
-                        >
-                      {:else if action.type === "setState"}
-                        <label
-                          >State<input
-                            aria-label="State to set"
-                            value={String(action.state ?? "")}
-                            onchange={(event) =>
-                              void patchInteractionAction(
-                                interactionIndex,
-                                (current) => ({
-                                  ...current,
-                                  state: event.currentTarget.value,
-                                }),
-                              )}
-                          /></label
-                        >
-                      {:else}
-                        <span class="muted"
-                          >{String(action.type ?? "Unsupported")} action; edit payload
-                          in advanced JSON.</span
-                        >
-                      {/if}
-                      <button
-                        type="button"
-                        class="quiet-button"
-                        aria-label="Remove interaction"
-                        onclick={() =>
-                          void deletePageInteraction(interactionIndex)}
-                        >Remove</button
-                      >
-                    </div>
-                  {/each}
-                  {#if pageInteractionSources.length > 0}
-                    <div class="interaction-create">
-                      <label
-                        >New interaction source<select
-                          bind:value={controller.newInteractionSource}
-                          aria-label="New interaction source"
-                        >
-                          <option value="">Choose an element</option>
-                          {#each pageInteractionSources as source (source.id)}<option
-                              value={source.id}>{source.label}</option
-                            >{/each}
-                        </select></label
-                      >
-                      <label
-                        >Event<select
-                          bind:value={controller.newInteractionEvent}
-                          aria-label="New interaction event"
-                        >
-                          {#each ["activate", "submit", "change", "open", "close"] as eventName (eventName)}<option
-                              value={eventName}>{eventName}</option
-                            >{/each}
-                        </select></label
-                      >
-                      <label
-                        >Action<select
-                          bind:value={controller.newInteractionAction}
-                          aria-label="New interaction action"
-                        >
-                          {#each ["navigate", "request", "notify", "setState"] as actionType (actionType)}<option
-                              value={actionType}>{actionType}</option
-                            >{/each}
-                        </select></label
-                      >
-                      {#if newInteractionAction === "navigate"}<label
-                          >Destination<select
-                            bind:value={controller.newInteractionTarget}
-                            aria-label="New interaction destination"
-                          >
-                            <option value="">Choose a page</option>
-                            {#each pageResources as destination (destination.identity)}<option
-                                value={destination.identity}
-                                >{destination.name}</option
-                              >{/each}
-                          </select></label
-                        >{/if}
-                      {#if newInteractionAction === "request"}<label
-                          >Endpoint<select
-                            bind:value={controller.newInteractionTarget}
-                            aria-label="New interaction endpoint"
-                          >
-                            <option value="">Choose an endpoint</option>
-                            {#each endpointResources as endpoint (endpoint.identity)}<option
-                                value={endpoint.identity}
-                                >{endpoint.name}</option
-                              >{/each}
-                          </select></label
-                        >{/if}
-                      <button
-                        type="button"
-                        class="quiet-button"
-                        disabled={!newInteractionSource ||
-                          (newInteractionAction === "navigate" &&
-                            !newInteractionTarget) ||
-                          (newInteractionAction === "request" &&
-                            !newInteractionTarget)}
-                        onclick={() => void addPageInteraction()}
-                        >Add interaction</button
-                      >
-                    </div>
-                  {/if}
                   <label
                     >Declarative interactions JSON<textarea
                       class="theme-overrides"
@@ -2872,310 +3848,236 @@
                     onclick={() => void savePageInteractions()}
                     >Save interactions</button
                   >
-                </details>
-              </section>
+                </section>
+              {/if}
             {/if}
             {#if selected.kind === "component"}
-              <section class="composition" aria-label="Component contract">
-                <details open>
-                  <summary>Structure <span>{pageChildren.length}</span></summary
-                  >
-                  {@render editCompositionRows(pageChildren, 0)}
-                  <form
-                    class="add-component-form"
-                    onsubmit={(event) => {
-                      event.preventDefault();
-                      void addPagePrimitive();
-                    }}
-                  >
-                    <select
-                      bind:value={controller.newPrimitiveKind}
-                      aria-label="Element type"
+              {#if componentInspectorTab === "overview"}
+                {@const events = Array.isArray(selected.value.events)
+                  ? selected.value.events
+                  : []}
+                <section
+                  class="composition component-elements"
+                  aria-label="Component elements"
+                >
+                  <details open>
+                    <summary
+                      >Elements <span>{pageChildren.length}</span></summary
                     >
-                      <option value="link">Navigation item</option><option
-                        value="button">Button</option
-                      ><option value="text">Text</option><option value="image"
-                        >Image</option
-                      ><option value="section">Section</option><option
-                        value="slot">Content slot</option
-                      >
-                    </select>
-                    <input
-                      bind:value={controller.newPrimitiveText}
-                      aria-label="Element name"
-                      placeholder="Element name"
-                    />
-                    <button type="submit" class="quiet-button"
+                    {#if pageChildren.length === 0}
+                      <p class="component-empty-hint">
+                        Add an element to start building this component.
+                      </p>
+                    {/if}
+                    {@render editCompositionRows(pageChildren, 0)}
+                    <button
+                      type="button"
+                      class="component-add-element"
+                      onclick={() => void addComponentElement()}
                       ><Icon name="plus" size={15} /> Add element</button
                     >
-                  </form>
-                </details>
-                {#each ["variants", "states"] as field (field)}
-                  {@const items = Array.isArray(selected.value[field])
-                    ? (selected.value[field] as unknown[])
-                    : []}
-                  <details>
-                    <summary
-                      >{field === "variants" ? "Variants" : "States"}
-                      <span>{items.length}</span></summary
-                    >
-                    {#each items as item, index (index)}
-                      <div class="semantic-item">
-                        <input
-                          aria-label={`Rename ${field === "variants" ? "variant" : "state"}`}
-                          value={typeof item === "string"
-                            ? item
-                            : String(
-                                (item as Record<string, unknown>)?.name ??
-                                  (item as Record<string, unknown>)?.id ??
-                                  "Unnamed",
-                              )}
-                          onchange={(event) =>
-                            void controller.renameComponentNamedItem(
-                              field as "variants" | "states",
-                              index,
-                              event.currentTarget.value,
-                            )}
-                        />
-                        <button
-                          type="button"
-                          class="order-button"
-                          aria-label={`Duplicate ${field === "variants" ? "variant" : "state"}`}
-                          onclick={() =>
-                            void controller.duplicateComponentNamedItem(
-                              field as "variants" | "states",
-                              index,
-                            )}><Icon name="copy" size={15} /></button
-                        >
-                        <button
-                          type="button"
-                          class="order-button"
-                          aria-label={`Remove ${field === "variants" ? "variant" : "state"}`}
-                          onclick={() =>
-                            void controller.removeComponentNamedItem(
-                              field as "variants" | "states",
-                              index,
-                            )}><Icon name="trash" size={15} /></button
-                        >
-                      </div>
-                    {/each}
-                    <form
-                      class="semantic-add"
-                      onsubmit={(event) => {
-                        event.preventDefault();
-                        const form = event.currentTarget;
-                        const input = form.elements.namedItem(
-                          "name",
-                        ) as HTMLInputElement;
-                        const name = input.value;
-                        if (name.trim()) {
-                          void controller.addComponentNamedItem(
-                            field as "variants" | "states",
-                            name,
-                          );
-                          input.value = "";
-                        }
-                      }}
-                    >
-                      <input
-                        name="name"
-                        aria-label={`New ${field === "variants" ? "variant" : "state"} name`}
-                        placeholder="Name"
-                        required
-                      />
-                      <button type="submit" class="quiet-button"
-                        ><Icon name="plus" size={15} /> Add</button
-                      >
-                    </form>
                   </details>
-                {/each}
-                <details>
-                  <summary>Design tokens</summary>
-                  {#if selected.value.tokens && typeof selected.value.tokens === "object" && !Array.isArray(selected.value.tokens)}
-                    {#each Object.entries(selected.value.tokens as Record<string, unknown>) as [name, reference] (name)}
-                      {@const tokenId =
-                        reference && typeof reference === "object"
-                          ? (reference as Record<string, unknown>).id
-                          : undefined}
-                      {@const token = snapshot.resources.find(
-                        (resource) =>
-                          resource.kind === "token" && resource.id === tokenId,
-                      )}
-                      <div class="semantic-item">
-                        <span>{name}</span>
-                        <button
-                          type="button"
-                          class="reference-pill"
-                          disabled={!token}
-                          onclick={() =>
-                            token && navigateResource(token.identity)}
-                          >{token?.name ??
-                            String(tokenId ?? "Missing token")}</button
-                        >
-                        <button
-                          type="button"
-                          class="order-button"
-                          aria-label={`Remove ${name} token`}
-                          onclick={() =>
-                            void controller.removeComponentToken(name)}
-                          ><Icon name="trash" size={15} /></button
-                        >
-                      </div>
-                    {/each}
-                  {/if}
-                  <form
-                    class="semantic-add"
-                    onsubmit={(event) => {
-                      event.preventDefault();
-                      const form = event.currentTarget;
-                      const name = form.elements.namedItem(
-                        "role",
-                      ) as HTMLInputElement;
-                      const token = form.elements.namedItem(
-                        "token",
-                      ) as HTMLSelectElement;
-                      if (name.value.trim() && token.value)
-                        void controller.setComponentToken(
-                          name.value,
-                          token.value,
-                        );
-                    }}
-                  >
-                    <input
-                      name="role"
-                      aria-label="Token purpose"
-                      placeholder="Purpose"
-                      required
-                    />
-                    <select name="token" aria-label="Design token" required>
-                      <option value="">Choose token</option>
-                      {#each resources.filter((resource) => resource.kind === "token") as token (token.identity)}
-                        <option value={token.identity}>{token.name}</option>
+                  <details class="component-interactions" open>
+                    <summary>Interactions <span>{events.length}</span></summary>
+                    {#if events.length === 0}
+                      <p class="component-empty-hint">
+                        No direct interactions.
+                      </p>
+                    {:else}
+                      {#each events as event, index (`${index}-${String((event as Record<string, unknown>)?.id ?? event)}`)}
+                        <div class="component-event-row">
+                          <Icon name="connect" size={15} />
+                          <span
+                            >{typeof event === "string"
+                              ? event
+                              : String(
+                                  (event as Record<string, unknown>)?.name ??
+                                    (event as Record<string, unknown>)?.type ??
+                                    `Interaction ${index + 1}`,
+                                )}</span
+                          >
+                        </div>
                       {/each}
-                    </select>
-                    <button type="submit" class="quiet-button"
-                      ><Icon name="plus" size={15} /><span>Add</span></button
-                    >
-                  </form>
-                </details>
-                <details>
-                  <summary>Properties</summary>
-                  {#if selected.value.props && typeof selected.value.props === "object"}
-                    {#each Object.entries(selected.value.props as Record<string, unknown>) as [propName, contract] (propName)}<div
-                        class="contract-prop"
+                    {/if}
+                  </details>
+                </section>
+              {:else if componentInspectorTab === "advanced"}
+                <section class="composition" aria-label="Variants and states">
+                  {#each ["variants", "states"] as field (field)}
+                    {@const items = Array.isArray(selected.value[field])
+                      ? (selected.value[field] as unknown[])
+                      : []}
+                    <details>
+                      <summary
+                        >{field === "variants" ? "Variants" : "States"}
+                        <span>{items.length}</span></summary
                       >
-                        <strong>{propName}</strong>
-                        <label
-                          >Type<select
-                            aria-label={`${propName} property type`}
-                            value={String(
-                              componentPropContractObject(contract).type ?? "",
-                            )}
+                      {#each items as item, index (index)}
+                        <div class="semantic-item">
+                          <input
+                            aria-label={`Rename ${field === "variants" ? "variant" : "state"}`}
+                            value={typeof item === "string"
+                              ? item
+                              : String(
+                                  (item as Record<string, unknown>)?.name ??
+                                    (item as Record<string, unknown>)?.id ??
+                                    "Unnamed",
+                                )}
                             onchange={(event) =>
-                              void updateComponentProp(
-                                propName,
-                                "type",
+                              void controller.renameComponentNamedItem(
+                                field as "variants" | "states",
+                                index,
                                 event.currentTarget.value,
                               )}
+                          />
+                          <button
+                            type="button"
+                            class="order-button"
+                            aria-label={`Duplicate ${field === "variants" ? "variant" : "state"}`}
+                            onclick={() =>
+                              void controller.duplicateComponentNamedItem(
+                                field as "variants" | "states",
+                                index,
+                              )}><Icon name="copy" size={15} /></button
                           >
-                            <option value="string">String</option>
-                            <option value="number">Number</option>
-                            <option value="integer">Integer</option>
-                            <option value="boolean">Boolean</option>
-                            <option value="object">Object</option>
-                            <option value="array">Array</option>
-                            <option value="assetReference"
-                              >Asset reference</option
-                            >
-                            <option value="tokenReference"
-                              >Token reference</option
-                            >
-                            <option value="pageReference">Page reference</option
-                            >
-                            <option value="endpointReference"
-                              >Endpoint reference</option
-                            >
-                          </select></label
+                          <button
+                            type="button"
+                            class="order-button"
+                            aria-label={`Remove ${field === "variants" ? "variant" : "state"}`}
+                            onclick={() =>
+                              void controller.removeComponentNamedItem(
+                                field as "variants" | "states",
+                                index,
+                              )}><Icon name="trash" size={15} /></button
+                          >
+                        </div>
+                      {/each}
+                      {#if field === "variants" && items.length}
+                        <label
+                          >Variant outline<select
+                            bind:value={controller.variantEditIndex}
+                            ><option value={-1}>Choose variant</option
+                            >{#each items as item, index (index)}<option
+                                value={index}
+                                >{typeof item === "string"
+                                  ? item
+                                  : String(
+                                      (item as Record<string, unknown>)?.name ??
+                                        (item as Record<string, unknown>)?.id ??
+                                        "Unnamed",
+                                    )}</option
+                              >{/each}</select
+                          ></label
                         >
-                        <label class="contract-required"
-                          ><input
-                            type="checkbox"
-                            checked={componentPropContractObject(contract)
-                              .required === true}
-                            aria-label={`${propName} required`}
-                            onchange={(event) =>
-                              void updateComponentProp(
-                                propName,
-                                "required",
-                                event.currentTarget.checked,
-                              )}
-                          />Required</label
-                        >
-                      </div>{/each}
-                  {/if}
-                  <form
-                    class="add-component-form"
-                    onsubmit={(event) => {
-                      event.preventDefault();
-                      void addComponentProp();
-                    }}
-                  >
-                    <input
-                      bind:value={controller.componentPropName}
-                      aria-label="New component property"
-                      placeholder="Property name"
-                      maxlength="80"
-                    />
-                    <select
-                      bind:value={controller.componentPropType}
-                      aria-label="New property type"
-                    >
-                      <option value="string">String</option>
-                      <option value="number">Number</option>
-                      <option value="integer">Integer</option>
-                      <option value="boolean">Boolean</option>
-                      <option value="object">Object</option>
-                      <option value="array">Array</option>
-                      <option value="assetReference">Asset reference</option>
-                      <option value="tokenReference">Token reference</option>
-                      <option value="pageReference">Page reference</option>
-                      <option value="endpointReference"
-                        >Endpoint reference</option
+                        {#if controller.variantEditIndex >= 0}
+                          {#if controller.variantEdits === null}<p>
+                              This variant has edits that cannot be changed
+                              here.
+                            </p>{:else}
+                            {#if controller.variantUnresolved.length}<p
+                                role="alert"
+                              >
+                                {controller.variantUnresolved.length} variant edit(s)
+                                could not be applied. Review or reset them.
+                              </p>{/if}
+                            <ul>
+                              {#each controller.variantEditRows as row (row.id)}<li
+                                  style:margin-left={`${row.depth * 12}px`}
+                                >
+                                  {row.label}
+                                </li>{/each}
+                            </ul>
+                            {#each controller.variantEdits as edit, index (index)}<div
+                                class="semantic-item"
+                              >
+                                <span
+                                  >{edit && typeof edit === "object"
+                                    ? `${String((edit as Record<string, unknown>).type ?? "Unknown")} · ${String((edit as Record<string, unknown>).target ?? "Unknown")}`
+                                    : "Unsupported edit"}</span
+                                ><button
+                                  type="button"
+                                  class="quiet-button"
+                                  onclick={() =>
+                                    void controller.resetVariantEdit(index)}
+                                  >Reset</button
+                                >
+                              </div>{/each}
+                            <form
+                              class="semantic-add"
+                              onsubmit={(event) => {
+                                event.preventDefault();
+                                void controller.appendVariantEdit();
+                              }}
+                            >
+                              <select
+                                bind:value={controller.variantEditTarget}
+                                aria-label="Variant target"
+                                ><option value="">Choose row</option
+                                >{#each controller.variantEditRows as row (row.id)}<option
+                                    value={row.id}>{row.label}</option
+                                  >{/each}</select
+                              >
+                              <select
+                                bind:value={controller.variantEditKind}
+                                aria-label="Variant edit"
+                                ><option value="update">Override label</option
+                                ><option value="props">Override props</option
+                                ><option value="hide">Hide row</option><option
+                                  value="insertAfter">Add text after</option
+                                ></select
+                              >
+                              {#if controller.variantEditKind !== "hide"}<input
+                                  bind:value={controller.variantEditValue}
+                                  aria-label="Variant text"
+                                  placeholder={controller.variantEditKind ===
+                                  "props"
+                                    ? "JSON object"
+                                    : "Text"}
+                                />{/if}
+                              <button
+                                type="submit"
+                                class="quiet-button"
+                                disabled={!controller.variantEditTarget ||
+                                  (controller.variantEditKind !== "hide" &&
+                                    !controller.variantEditValue.trim())}
+                                >Add edit</button
+                              >
+                            </form>
+                          {/if}
+                        {/if}
+                      {/if}
+                      <form
+                        class="semantic-add"
+                        onsubmit={(event) => {
+                          event.preventDefault();
+                          const form = event.currentTarget;
+                          const input = form.elements.namedItem(
+                            "name",
+                          ) as HTMLInputElement;
+                          const name = input.value;
+                          if (name.trim()) {
+                            void controller.addComponentNamedItem(
+                              field as "variants" | "states",
+                              name,
+                            );
+                            input.value = "";
+                          }
+                        }}
                       >
-                    </select>
-                    <label class="contract-required"
-                      ><input
-                        type="checkbox"
-                        bind:checked={controller.componentPropRequired}
-                      />Required</label
-                    >
-                    <button
-                      type="submit"
-                      class="quiet-button"
-                      disabled={!componentPropName.trim()}>Add property</button
-                    >
-                  </form>
-                </details>
-                <details class="component-fields-editor">
-                  <summary>Advanced source editing</summary>
-                  <p>
-                    JSON fields are merged into the resource. Unknown component
-                    metadata stays intact.
-                  </p>
-                  <textarea
-                    class="theme-overrides"
-                    bind:value={controller.componentFieldsDraft}
-                    spellcheck="false"
-                    aria-label="Advanced component contract fields JSON"
-                  ></textarea>
-                  <button
-                    type="button"
-                    class="quiet-button"
-                    onclick={() => void saveComponentFields()}
-                    >Save component contract</button
-                  >
-                </details>
-              </section>
+                        <input
+                          name="name"
+                          aria-label={`New ${field === "variants" ? "variant" : "state"} name`}
+                          placeholder="Name"
+                          required
+                        />
+                        <button type="submit" class="quiet-button"
+                          ><Icon name="plus" size={15} /> Add</button
+                        >
+                      </form>
+                    </details>
+                  {/each}
+                </section>
+              {/if}
             {/if}
             {#if selected.kind === "token"}
               <section class="asset-section" aria-label="Design token editor">
@@ -3387,35 +4289,49 @@
                 >
               </section>
             {/if}
-            {#each controller.inspectorReferenceGroups as [label, links] (label)}
-              <details class="inspector-links" open>
-                <summary>{label}<span>{links.length}</span></summary>
-                {#each links as link (link.identity)}
-                  <button
-                    type="button"
-                    class="reference-pill"
-                    title={link.identity}
-                    onclick={() => navigateResource(link.identity)}
-                    >{link.name}</button
-                  >
-                {/each}
-              </details>
-            {/each}
-            {#if (snapshot.reverseReferences[selected.identity]?.length ?? 0) > 0}
-              <div class="references">
-                <h3>{selected.kind === "asset" ? "Used by" : "Used in"}</h3>
-                {#each snapshot.reverseReferences[selected.identity] ?? [] as identity (identity)}<button
-                    type="button"
-                    class="reference-pill"
-                    onclick={() => navigateResource(identity)}
-                    >{identity}</button
-                  >{/each}
-              </div>
+            {#if selected.kind !== "component" || componentInspectorTab === "relations"}
+              {#if selected.kind === "component" && controller.inspectorReferenceGroups.length === 0 && (snapshot.reverseReferences[selected.identity]?.length ?? 0) === 0}
+                <p class="component-empty-hint">No related resources yet.</p>
+              {/if}
+              {#each controller.inspectorReferenceGroups as [label, links] (label)}
+                <details class="inspector-links" open>
+                  <summary>{label}<span>{links.length}</span></summary>
+                  {#each links as link (link.identity)}
+                    <button
+                      type="button"
+                      class="reference-pill"
+                      title={link.identity}
+                      onclick={() => navigateResource(link.identity)}
+                      >{link.name}</button
+                    >
+                  {/each}
+                </details>
+              {/each}
+              {#if (snapshot.reverseReferences[selected.identity]?.length ?? 0) > 0}
+                <div class="references">
+                  <h3>{selected.kind === "asset" ? "Used by" : "Used in"}</h3>
+                  {#each snapshot.reverseReferences[selected.identity] ?? [] as identity (identity)}
+                    {@const resource = snapshot.resources.find(
+                      (item) => item.identity === identity,
+                    )}
+                    <button
+                      type="button"
+                      class="reference-pill"
+                      title={identity}
+                      onclick={() => navigateResource(identity)}
+                      >{resource?.name ?? "Unavailable resource"}</button
+                    >
+                  {/each}
+                </div>
+              {/if}
             {/if}
-            <details class="resource-source-details">
-              <summary>View source JSON</summary>
-              <pre><code>{JSON.stringify(selected.value, null, 2)}</code></pre>
-            </details>
+            {#if selected.kind !== "component" && selected.kind !== "page"}
+              <details class="resource-source-details">
+                <summary>View source JSON</summary>
+                <pre><code>{JSON.stringify(selected.value, null, 2)}</code
+                  ></pre>
+              </details>
+            {/if}
           </article>
         {:else}
           <div class="welcome-empty">
@@ -3509,11 +4425,11 @@
           placeholder="Search resources or run a command…"
         />
         <div class="command-results" role="listbox" aria-label="Results">
-          {#each commandResults as result (result.id)}
+          {#each commandResults as result, index (result.id)}
             <button
               type="button"
               role="option"
-              aria-selected="false"
+              aria-selected={controller.commandIndex === index}
               onclick={() => runCommand(result.id)}
             >
               <span>{result.label}</span><small>{result.detail}</small>
@@ -3524,6 +4440,156 @@
         </div>
         <footer><kbd>Enter</kbd> open or run <kbd>Esc</kbd> close</footer>
       </dialog>
+    </div>
+  {/if}
+  {#if boardRowMenu && snapshot}
+    {@const rowMenu = boardRowMenu}
+    <button
+      type="button"
+      class="context-menu-dismiss"
+      aria-label="Close row actions"
+      onclick={() => (boardRowMenu = null)}
+    ></button>
+    <div
+      class="atlas-context-menu"
+      role="menu"
+      tabindex="-1"
+      aria-label={`Actions for ${rowMenu.label}`}
+      style:left={`${Math.max(8, Math.min(rowMenu.x, window.innerWidth - 220))}px`}
+      style:top={`${Math.max(8, Math.min(rowMenu.y, window.innerHeight - 310))}px`}
+      onkeydown={handleBoardRowMenuKey}
+    >
+      <button
+        id="board-row-menu-first"
+        type="button"
+        role="menuitem"
+        onclick={() => {
+          boardRowMenu = null;
+          navigateResource(rowMenu.identity);
+        }}>Edit details</button
+      >
+      {#if rowMenu.kind === "collection"}
+        <button
+          type="button"
+          role="menuitem"
+          onclick={() => {
+            boardRowMenu = null;
+            controller.openCollectionEditor(rowMenu.identity, rowMenu.rowId);
+          }}>Edit collection</button
+        >
+        <button
+          type="button"
+          role="menuitem"
+          onclick={() => {
+            boardRowMenu = null;
+            controller.openExtraction(
+              rowMenu.identity,
+              rowMenu.rowId,
+              `${rowMenu.label} item`,
+              "template",
+            );
+          }}>Extract item template</button
+        >
+      {/if}
+      {#if ["div", "section", "group"].includes(rowMenu.kind)}
+        <button
+          type="button"
+          role="menuitem"
+          onclick={() => {
+            boardRowMenu = null;
+            controller.openExtraction(
+              rowMenu.identity,
+              rowMenu.rowId,
+              rowMenu.label,
+            );
+          }}>Extract component</button
+        >
+      {/if}
+      {#if selectedBoardRows?.identity === rowMenu.identity && selectedBoardRows.ids.length > 1 && selectedBoardRows.ids.includes(rowMenu.rowId)}
+        <button
+          type="button"
+          role="menuitem"
+          onclick={() => {
+            const ids = selectedBoardRows?.ids ?? [];
+            boardRowMenu = null;
+            controller.openExtraction(
+              rowMenu.identity,
+              rowMenu.rowId,
+              `${ids.length} selected rows`,
+              "row",
+              ids,
+            );
+          }}>Extract selected rows</button
+        >
+      {/if}
+      {#if rowMenu.kind === "component"}
+        <button
+          type="button"
+          role="menuitem"
+          onclick={() => {
+            boardRowMenu = null;
+            controller.openBoardComponentDefinition(
+              rowMenu.identity,
+              rowMenu.rowId,
+            );
+          }}>Open definition</button
+        >
+        <button
+          type="button"
+          role="menuitem"
+          onclick={() => {
+            boardRowMenu = null;
+            controller.openVariantEditor(rowMenu.identity, rowMenu.rowId);
+          }}>Set variant</button
+        >
+        <button
+          type="button"
+          role="menuitem"
+          onclick={() => {
+            boardRowMenu = null;
+            controller.openOverrideEditor(rowMenu.identity, rowMenu.rowId);
+          }}>Edit overrides</button
+        >
+        <button
+          type="button"
+          role="menuitem"
+          onclick={() => {
+            boardRowMenu = null;
+            controller.openOverrideEditor(
+              rowMenu.identity,
+              rowMenu.rowId,
+              "slot",
+            );
+          }}>Edit slot overrides</button
+        >
+        <button
+          type="button"
+          role="menuitem"
+          onclick={() => {
+            boardRowMenu = null;
+            controller.openOverrideEditor(
+              rowMenu.identity,
+              rowMenu.rowId,
+              "state",
+            );
+          }}>Bind state</button
+        >
+      {/if}
+      {#each [{ label: "Duplicate", operation: "duplicate" }, { label: "Move up", operation: "up" }, { label: "Move down", operation: "down" }, { label: "Indent", operation: "indent" }, { label: "Outdent", operation: "outdent" }, { label: "Delete", operation: "remove" }] as item}
+        <button
+          type="button"
+          role="menuitem"
+          onclick={() => {
+            boardRowMenu = null;
+            void controller.editBoardRow(
+              rowMenu.identity,
+              rowMenu.rowId,
+              item.operation as
+                "duplicate" | "up" | "down" | "indent" | "outdent" | "remove",
+            );
+          }}>{item.label}</button
+        >
+      {/each}
     </div>
   {/if}
   {#if contextMenu && snapshot}
@@ -3581,7 +4647,15 @@
           onclick={() => {
             contextMenu = null;
             controller.openQuickCreate();
-          }}>Create {atlasScope === "pages" ? "page" : "resource"}</button
+          }}>Create page</button
+        >
+        <button
+          type="button"
+          role="menuitem"
+          onclick={() => {
+            contextMenu = null;
+            controller.openQuickCreate("overlay");
+          }}>Create overlay</button
         >
         <button
           type="button"
@@ -3590,14 +4664,6 @@
             contextMenu = null;
             controller.openQuickCreate("component");
           }}>Create component</button
-        >
-        <button
-          type="button"
-          role="menuitem"
-          onclick={() => {
-            contextMenu = null;
-            controller.openQuickCreate("token");
-          }}>Create design token</button
         >
       {/if}
     </div>
@@ -3615,7 +4681,9 @@
         <div class="quick-create-heading">
           <div>
             <span class="eyebrow">NEW RESOURCE</span>
-            <h2>Create in {snapshot.name}</h2>
+            <h2>
+              Create {controller.newResourceKind}
+            </h2>
           </div>
           <button
             type="button"
@@ -3627,11 +4695,25 @@
         <label>
           Name
           <input
+            bind:this={controller.quickCreateNameInput}
             bind:value={controller.newResourceName}
             maxlength="120"
             placeholder="Give this resource a name"
           />
         </label>
+        {#if controller.newResourceKind === "page"}
+          <label>
+            Route (optional)
+            <input
+              bind:value={controller.newResourceRoute}
+              placeholder="/route"
+              maxlength="180"
+            />
+          </label>
+        {/if}
+        {#if error && error.source === "vault:create-resource"}
+          <p role="alert">{error.message}</p>
+        {/if}
         <p class="quick-create-path">
           ID · {newResourceId || "created from name"}
         </p>
@@ -3650,9 +4732,694 @@
       </form>
     </div>
   {/if}
+  {#if controller.boardElementTarget && controller.boardElementParent && !conflictReview && snapshot}
+    <div class="quick-create-backdrop" role="presentation">
+      <form
+        class="quick-create-dialog"
+        aria-label={controller.boardElementParent ? "Add element" : "Add div"}
+        onsubmit={(event) => {
+          event.preventDefault();
+          void controller.createBoardElement();
+        }}
+      >
+        <div class="quick-create-heading">
+          <h2>
+            {controller.boardElementParent ? "Add element" : "Add div"}
+          </h2>
+          <button
+            type="button"
+            class="inspector-close"
+            aria-label="Cancel element creation"
+            disabled={controller.boardElementSaving}
+            onclick={() => (controller.boardElementTarget = "")}>×</button
+          >
+        </div>
+        {#if controller.boardElementParent}
+          <label
+            >Find element type<input
+              bind:value={controller.boardElementQuery}
+              placeholder="Search types"
+            /></label
+          >
+          <label
+            >Type
+            <select bind:value={controller.boardElementKind}>
+              {#each controller.boardElementOptions as [value, label] (value)}
+                <option {value}>{label}</option>
+              {/each}
+            </select>
+          </label>
+          {#if controller.boardElementOptions.length === 0}<p>
+              No matching element types.
+            </p>{/if}
+        {/if}
+        <label
+          >Name
+          <input
+            bind:this={controller.boardElementInput}
+            bind:value={controller.boardElementName}
+            maxlength="160"
+          />
+        </label>
+        {#if controller.boardElementKind === "component"}
+          <label
+            >Component
+            <select bind:value={controller.boardElementComponent}>
+              <option value="">Choose a component</option>
+              {#each componentResources as component (component.identity)}
+                <option value={component.identity}>{component.name}</option>
+              {/each}
+            </select>
+          </label>
+        {/if}
+        {#if error && error.source === "vault:create-board-element"}<p
+            role="alert"
+          >
+            {error.message}
+          </p>{/if}
+        <div class="quick-create-actions">
+          <button
+            type="button"
+            class="quiet-button"
+            disabled={controller.boardElementSaving}
+            onclick={() => (controller.boardElementTarget = "")}>Cancel</button
+          >
+          <button
+            type="submit"
+            class="primary-button compact"
+            disabled={controller.boardElementSaving ||
+              !controller.boardElementKind ||
+              !controller.boardElementName.trim() ||
+              (controller.boardElementKind === "component" &&
+                !controller.boardElementComponent)}>Add</button
+          >
+        </div>
+      </form>
+    </div>
+  {/if}
+  {#if controller.extraction && !conflictReview && snapshot}
+    {@const draft = controller.extraction}
+    <div class="quick-create-backdrop" role="presentation">
+      <form
+        class="quick-create-dialog"
+        aria-label="Extract component"
+        onsubmit={(event) => {
+          event.preventDefault();
+          void controller.saveExtraction();
+        }}
+      >
+        <div class="quick-create-heading">
+          <h2>Extract component</h2>
+          <button
+            type="button"
+            class="inspector-close"
+            aria-label="Close extraction"
+            disabled={controller.extractionSaving}
+            onclick={controller.closeExtraction}>×</button
+          >
+        </div>
+        <label
+          >Name<input
+            bind:this={controller.extractionInput}
+            bind:value={draft.name}
+            maxlength="120"
+            disabled={controller.extractionSaving}
+          /></label
+        >
+        <p>
+          Source: {snapshot.resources.find(
+            (item) => item.identity === draft.identity,
+          )?.name ?? draft.identity} · {draft.label}
+        </p>
+        <p>
+          {draft.mode === "template"
+            ? "The item template contents will be replaced by a component instance."
+            : "The selected row will be replaced in its current position by a component instance."}
+        </p>
+        {#if error && error.source === "vault:extract"}<p role="alert">
+            {error.message}
+          </p>{/if}
+        <div class="quick-create-actions">
+          <button
+            type="button"
+            class="quiet-button"
+            disabled={controller.extractionSaving}
+            onclick={controller.closeExtraction}>Cancel</button
+          ><button
+            type="submit"
+            class="primary-button compact"
+            disabled={controller.extractionSaving || !draft.name.trim()}
+            >Extract</button
+          >
+        </div>
+      </form>
+    </div>
+  {/if}
+  {#if controller.overrideEditor && !conflictReview && snapshot}
+    {@const editor = controller.overrideEditor}
+    <div class="quick-create-backdrop" role="presentation">
+      <form
+        class="quick-create-dialog override-dialog"
+        aria-label={editor.category === "slot"
+          ? "Edit component slot override"
+          : editor.category === "state"
+            ? "Bind component state"
+            : "Edit component prop override"}
+        onsubmit={(event) => {
+          event.preventDefault();
+          void controller.saveOverrideEditor();
+        }}
+      >
+        <div class="quick-create-heading">
+          <h2>Edit {editor.category} override</h2>
+          <button
+            type="button"
+            class="inspector-close"
+            aria-label="Close override editor"
+            disabled={controller.overrideSaving}
+            onclick={controller.closeOverrideEditor}>×</button
+          >
+        </div>
+        {#if controller.overrideOptions.length}
+          <label
+            >{editor.category === "slot"
+              ? "Slot"
+              : editor.category === "state"
+                ? "Component state"
+                : "Prop"}<select
+              value={editor.prop}
+              disabled={controller.overrideSaving}
+              onchange={(event) => {
+                if (!controller.selectOverrideProp(event.currentTarget.value))
+                  event.currentTarget.value = editor.prop;
+              }}
+              >{#each controller.overrideOptions as prop (prop.name)}<option
+                  value={prop.name}>{prop.name} · {prop.type}</option
+                >{/each}</select
+            ></label
+          >
+          {@const selectedProp = controller.overrideOptions.find(
+            (prop) => prop.name === editor.prop,
+          )}
+          {#if editor.category !== "state"}<p>
+              Base default: {selectedProp?.inherited === undefined
+                ? "Not specified"
+                : JSON.stringify(selectedProp.inherited)}
+            </p>{/if}
+          <label class="collection-state-choice"
+            ><input
+              type="checkbox"
+              bind:checked={editor.reset}
+              disabled={controller.overrideSaving}
+            /> Reset override</label
+          >
+          {#if !editor.reset}
+            {#if editor.category === "state"}
+              <label
+                >Page state<select
+                  bind:value={editor.text}
+                  disabled={controller.overrideSaving}
+                  ><option value="">Choose a page state</option
+                  >{#if editor.text && !controller.overridePageStates.some((state) => JSON.stringify(state.name) === editor.text)}<option
+                      value={editor.text}>Missing state · {editor.text}</option
+                    >{/if}{#each controller.overridePageStates as state (state.name)}<option
+                      value={JSON.stringify(state.name)}>{state.name}</option
+                    >{/each}</select
+                ></label
+              >
+            {:else}<label
+                >Override value (JSON)<input
+                  bind:value={editor.text}
+                  disabled={controller.overrideSaving}
+                /></label
+              >{/if}
+          {/if}
+        {:else}<p>
+            No declared {editor.category === "slot"
+              ? "slots"
+              : editor.category === "state"
+                ? "states"
+                : "props"}.
+          </p>{/if}
+        {#if error && error.source === "vault:override"}<p role="alert">
+            {error.message}
+          </p>{/if}
+        <div class="quick-create-actions">
+          <button
+            type="button"
+            class="quiet-button"
+            disabled={controller.overrideSaving}
+            onclick={controller.closeOverrideEditor}>Cancel</button
+          ><button
+            type="submit"
+            class="primary-button compact"
+            disabled={controller.overrideSaving || !editor.prop}
+            >Save override</button
+          >
+        </div>
+      </form>
+    </div>
+  {/if}
+  {#if controller.variantEditor && !conflictReview && snapshot}
+    {@const editor = controller.variantEditor}
+    <div class="quick-create-backdrop" role="presentation">
+      <form
+        class="quick-create-dialog"
+        aria-label="Set component variant"
+        onsubmit={(event) => {
+          event.preventDefault();
+          void controller.saveVariantEditor();
+        }}
+      >
+        <div class="quick-create-heading">
+          <h2>Set variant</h2>
+          <button
+            type="button"
+            class="inspector-close"
+            aria-label="Close variant editor"
+            disabled={controller.variantSaving}
+            onclick={controller.closeVariantEditor}>×</button
+          >
+        </div>
+        <label
+          >Variant<select
+            bind:value={editor.variantId}
+            disabled={controller.variantSaving}
+          >
+            <option value="">Base</option>
+            {#if editor.variantId && !controller.variantOptions.some((item) => item.id === editor.variantId)}<option
+                value={editor.variantId}
+                >Missing variant · {editor.variantId}</option
+              >{/if}
+            {#each controller.variantOptions as variant (variant.id)}<option
+                value={variant.id}>{variant.name}</option
+              >{/each}
+          </select></label
+        >
+        {#if error && error.source === "vault:variant"}<p role="alert">
+            {error.message}
+          </p>{/if}
+        <div class="quick-create-actions">
+          <button
+            type="button"
+            class="quiet-button"
+            disabled={controller.variantSaving}
+            onclick={controller.closeVariantEditor}>Cancel</button
+          ><button
+            type="submit"
+            class="primary-button compact"
+            disabled={controller.variantSaving}>Save variant</button
+          >
+        </div>
+      </form>
+    </div>
+  {/if}
+  {#if controller.collectionEditor && !conflictReview && snapshot}
+    {@const editor = controller.collectionEditor}
+    <div class="quick-create-backdrop" role="presentation">
+      <form
+        class="quick-create-dialog collection-dialog"
+        aria-label="Edit collection"
+        onsubmit={(event) => {
+          event.preventDefault();
+          void controller.saveCollectionEditor();
+        }}
+      >
+        <div class="quick-create-heading">
+          <h2>
+            {controller.collectionDepth
+              ? "Edit nested collection"
+              : "Edit collection"}
+          </h2>
+          <button
+            type="button"
+            class="inspector-close"
+            aria-label="Close collection editor"
+            disabled={controller.collectionSaving}
+            onclick={controller.closeCollectionEditor}>×</button
+          >
+        </div>
+        <label
+          >Data source<input
+            bind:this={controller.collectionInput}
+            bind:value={editor.draft.sourceLabel}
+            placeholder="e.g. Posts"
+            maxlength="120"
+          /></label
+        >
+        <label
+          >Model <select bind:value={editor.draft.sourceId}>
+            <option value="">No model selected</option>
+            {#if editor.draft.sourceId && !controller.collectionModels.some((item) => item.id === editor.draft.sourceId)}<option
+                value={editor.draft.sourceId}
+                >Missing model · {editor.draft.sourceId}</option
+              >{/if}
+            {#each controller.collectionModels as model (model.identity)}<option
+                value={model.id}>{model.name}</option
+              >{/each}
+          </select></label
+        >
+        <label
+          >Order<select bind:value={editor.draft.order}
+            ><option value="asProvided">As provided</option><option
+              value="newestFirst">Newest first</option
+            ><option value="oldestFirst">Oldest first</option></select
+          ></label
+        >
+        <label
+          >Filter<select bind:value={editor.draft.filterState}>
+            <option value="">No filter</option>
+            {#if editor.draft.filterState && !controller.collectionStateOptions.some((state) => state.id === editor.draft.filterState)}<option
+                value={editor.draft.filterState}
+                >Missing state · {editor.draft.filterState}</option
+              >{/if}
+            {#each controller.collectionStateOptions as state (state.id)}<option
+                value={state.id}>{state.name}</option
+              >{/each}
+          </select></label
+        >
+        <label
+          >Item template name<input
+            bind:value={editor.draft.templateName}
+            maxlength="120"
+          /></label
+        >
+        <div>
+          <strong>Item template</strong>
+          {#if controller.collectionTemplateRows.length}
+            <ul class="collection-template-rows">
+              {#each controller.collectionTemplateRows as row (row.id)}
+                <li style:margin-left={`${row.depth * 16}px`}>
+                  <label
+                    >Element name<input
+                      value={row.label}
+                      maxlength="120"
+                      disabled={controller.collectionSaving}
+                      onchange={(event) =>
+                        controller.renameCollectionTemplateElement(
+                          row.id,
+                          event.currentTarget.value,
+                        )}
+                    /></label
+                  >
+                  <div class="collection-template-actions">
+                    {#if row.kind === "collection"}
+                      <button
+                        type="button"
+                        class="quiet-button"
+                        disabled={controller.collectionSaving}
+                        onclick={() => controller.openNestedCollection(row.id)}
+                        >Edit collection</button
+                      >
+                    {/if}
+                    {#each [["up", "Move up"], ["down", "Move down"], ["indent", "Indent"], ["outdent", "Outdent"], ["remove", "Remove"]] as [operation, label]}
+                      <button
+                        type="button"
+                        class="quiet-button"
+                        disabled={controller.collectionSaving}
+                        aria-label={`${label} ${row.label}`}
+                        onclick={() =>
+                          controller.editCollectionTemplateElement(
+                            row.id,
+                            operation as
+                              "up" | "down" | "indent" | "outdent" | "remove",
+                          )}>{label}</button
+                      >
+                    {/each}
+                  </div>
+                </li>
+              {/each}
+            </ul>
+          {:else}<p>The item template is empty.</p>{/if}
+          <label
+            >Element type<select bind:value={controller.collectionTemplateKind}
+              >{#each BOARD_ELEMENT_KINDS as [kind, label]}<option value={kind}
+                  >{label}</option
+                >{/each}</select
+            ></label
+          >
+          {#if controller.collectionTemplateKind === "component"}<label
+              >Component<select
+                bind:value={controller.collectionTemplateComponent}
+                ><option value="">Choose a component</option
+                >{#each componentResources as component (component.identity)}<option
+                    value={component.identity}>{component.name}</option
+                  >{/each}</select
+              ></label
+            >{/if}
+          <label
+            >Element name<input
+              bind:value={controller.collectionTemplateName}
+              maxlength="120"
+            /></label
+          >
+          <button
+            type="button"
+            class="quiet-button"
+            disabled={!controller.collectionTemplateName.trim() ||
+              (controller.collectionTemplateKind === "component" &&
+                !controller.collectionTemplateComponent)}
+            onclick={controller.addCollectionTemplateElement}
+            >Add template element</button
+          >
+        </div>
+        <div>
+          <strong>Display states</strong>
+          {#if Array.isArray(editor.row.states) && editor.row.states.length}
+            <ul>
+              {#each editor.row.states as state}<li>
+                  {typeof state === "string"
+                    ? state
+                    : state && typeof state === "object" && "name" in state
+                      ? String(state.name)
+                      : "Unknown state"}
+                </li>{/each}
+            </ul>
+          {:else}<p>No display states yet.</p>{/if}
+          {#if !controller.collectionHasLoading}<label
+              class="collection-state-choice"
+              ><input type="checkbox" bind:checked={editor.draft.addLoading} /> Add
+              loading state</label
+            >{/if}
+          {#if !controller.collectionHasEmpty}<label
+              class="collection-state-choice"
+              ><input type="checkbox" bind:checked={editor.draft.addEmpty} /> Add
+              empty state</label
+            >{/if}
+        </div>
+        {#if error && error.source === "vault:collection"}<p role="alert">
+            {error.message}
+          </p>{/if}
+        <div class="quick-create-actions">
+          <button
+            type="button"
+            class="quiet-button"
+            disabled={controller.collectionSaving}
+            onclick={controller.collectionDepth
+              ? controller.cancelNestedCollection
+              : controller.closeCollectionEditor}>Cancel</button
+          ><button
+            type="submit"
+            class="primary-button compact"
+            disabled={controller.collectionSaving ||
+              !editor.draft.templateName.trim()}
+            >{controller.collectionDepth
+              ? "Apply to parent"
+              : "Save collection"}</button
+          >
+        </div>
+      </form>
+    </div>
+  {/if}
+  {#if controller.connectionPicker && !conflictReview && snapshot}
+    {@const picker = controller.connectionPicker}
+    <div class="quick-create-backdrop" role="presentation">
+      <form
+        class="quick-create-dialog"
+        aria-label={`Destination for ${picker.label}`}
+        onsubmit={(event) => {
+          event.preventDefault();
+          if (controller.connectionCreateKind)
+            void controller.createConnectionDestination();
+          else
+            void controller.connectPageElement(
+              picker.source,
+              picker.element,
+              picker.target,
+              picker.label,
+              true,
+            );
+        }}
+      >
+        <div class="quick-create-heading">
+          <h2>Connect {picker.label}</h2>
+          <button
+            type="button"
+            class="inspector-close"
+            aria-label="Cancel connection"
+            disabled={controller.connectionSaving}
+            onclick={controller.closeConnectionPicker}>×</button
+          >
+        </div>
+        {#if !controller.connectionCreateKind}
+          {#if picker.instancePath}<p>
+              Saving sets this occurrence's click action. Shared component
+              defaults stay unchanged.
+            </p>{/if}
+          {#if !picker.createOnly}
+            <label
+              >Find a destination<input
+                bind:this={controller.connectionInput}
+                bind:value={controller.connectionQuery}
+                placeholder="Search pages and overlays"
+              /></label
+            >
+            <label
+              >Destination
+              <select
+                value={picker.target}
+                onchange={(event) =>
+                  controller.setConnectionTarget(event.currentTarget.value)}
+              >
+                <option value="">Choose a destination</option>
+                {#each controller.connectionTargets as destination (destination.identity)}
+                  <option value={destination.identity}
+                    >{destination.name} · {destination.value.presentation ===
+                    "overlay"
+                      ? "Overlay"
+                      : "Page"}</option
+                  >
+                {/each}
+              </select>
+            </label>
+            {#if controller.connectionTargets.length === 0}<p>
+                No matching pages or overlays.
+              </p>{/if}
+          {/if}
+          <div class="quick-create-actions">
+            {#if picker.instancePath && controller.connectionResetPlan?.status === "replace"}
+              <button
+                type="button"
+                class="quiet-button"
+                disabled={controller.connectionSaving}
+                onclick={() => void controller.resetInstanceConnection()}
+                >Reset to inherited</button
+              >
+            {/if}
+            <button
+              type="button"
+              class="quiet-button"
+              onclick={() => controller.startConnectionCreation("page")}
+              >Create page</button
+            >
+            <button
+              type="button"
+              class="quiet-button"
+              onclick={() => controller.startConnectionCreation("overlay")}
+              >Create overlay</button
+            >
+          </div>
+          {#if controller.connectionPlan?.status === "replace"}<p>
+              Saving replaces the existing navigation link.
+            </p>{/if}
+        {:else}
+          <label
+            >Name<input
+              bind:this={controller.connectionCreateInput}
+              bind:value={controller.connectionCreateName}
+              maxlength="120"
+            /></label
+          >
+          <p>
+            {controller.connectionCreateKind === "overlay"
+              ? "New overlay"
+              : "New page"}; route is blank.
+          </p>
+          {#if controller.connectionCreatePlan?.status === "replace"}<p>
+              Saving replaces the existing navigation link.
+            </p>{/if}
+          {#if controller.connectionCreatePlan?.status === "unsupported"}<p>
+              This action has multiple or non-navigation behaviors. Edit its
+              interaction in the inspector.
+            </p>{/if}
+          <button
+            type="button"
+            class="quiet-button"
+            onclick={() => (controller.connectionCreateKind = "")}>Back</button
+          >
+        {/if}
+        {#if controller.connectionPlan?.status === "unsupported"}<p>
+            This action has multiple or non-navigation behaviors. Edit its
+            interaction in the inspector.
+          </p>{/if}
+        {#if error && error.source === "vault:connect"}<p role="alert">
+            {error.message}
+          </p>{/if}
+        <div class="quick-create-actions">
+          <button
+            type="button"
+            class="quiet-button"
+            disabled={controller.connectionSaving}
+            onclick={controller.closeConnectionPicker}>Cancel</button
+          >
+          <button
+            type="submit"
+            class="primary-button compact"
+            disabled={controller.connectionSaving ||
+              (controller.connectionCreateKind
+                ? !controller.connectionCreateName.trim() ||
+                  !controller.connectionCreateId ||
+                  !controller.connectionCreatePlan ||
+                  ["missing", "unsupported"].includes(
+                    controller.connectionCreatePlan.status,
+                  )
+                : picker.createOnly ||
+                  !controller.connectionTargets.some(
+                    (item) => item.identity === picker.target,
+                  ) ||
+                  !controller.connectionPlan ||
+                  ["missing", "unsupported"].includes(
+                    controller.connectionPlan.status,
+                  ))}
+            >{controller.connectionCreateKind
+              ? "Create and connect"
+              : "Save link"}</button
+          >
+        </div>
+      </form>
+    </div>
+  {/if}
 </section>
 
 <style>
+  .collection-template-rows {
+    list-style: none;
+    padding: 0;
+  }
+  .collection-template-rows li {
+    margin-bottom: 12px;
+  }
+  .collection-template-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+  .collection-dialog .collection-state-choice,
+  .override-dialog .collection-state-choice {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .collection-dialog .collection-state-choice input,
+  .override-dialog .collection-state-choice input {
+    width: 16px;
+    height: 16px;
+    padding: 0;
+  }
+  .collection-dialog {
+    max-height: calc(100vh - 40px);
+    overflow-y: auto;
+  }
   .blueprint-workspace {
     width: 100%;
     height: 100%;
@@ -3661,9 +5428,7 @@
     color: var(--color-text-primary, #f2f2f2);
     display: flex;
     flex-direction: column;
-    font:
-      14px/1.45 "Segoe UI",
-      sans-serif;
+    font: 14px/1.45 var(--font-sans);
   }
   .command-backdrop {
     position: fixed;
@@ -3814,15 +5579,60 @@
     flex: 1;
     min-height: 0;
     display: grid;
-    grid-template-columns: 270px minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1fr);
   }
   .resource-rail {
-    display: flex;
+    display: none;
     flex-direction: column;
     min-height: 0;
     padding: 17px 12px 10px;
     border-right: 1px solid #232323;
     background: #0b0b0b;
+  }
+  .rail-back-button {
+    align-self: flex-start;
+    margin: 0 3px 12px;
+  }
+  .rail-components {
+    padding: 14px 0 10px;
+    border-bottom: 1px solid #232323;
+  }
+  .rail-component-list {
+    display: grid;
+    gap: 2px;
+  }
+  .rail-component-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    min-width: 0;
+    padding: 7px 8px;
+    border: 0;
+    border-radius: 5px;
+    background: transparent;
+    color: #aaa;
+    text-align: left;
+    cursor: grab;
+  }
+  .rail-component-row:active {
+    cursor: grabbing;
+  }
+  .rail-component-row span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .rail-component-row:hover,
+  .rail-component-row.selected {
+    background: #211014;
+    color: #f2f2f2;
+  }
+  .rail-components-empty {
+    margin: 0;
+    padding: 0 8px 5px;
+    color: #777;
+    font-size: 11px;
   }
   .rail-heading {
     display: flex;
@@ -4138,7 +5948,7 @@
     height: 340px;
     overflow: hidden;
     background-color: #0a0a0a;
-    background-image: radial-gradient(#292929 0.7px, transparent 0.7px);
+    background-image: radial-gradient(#292929 1px, transparent 1px);
     background-size: 18px 18px;
     cursor: grab;
     touch-action: none;
@@ -4193,8 +6003,16 @@
   }
   .visual-group-label {
     fill: #c5b4ff;
-    font: 600 10px system-ui;
+    font: 600 10px var(--font-sans);
     pointer-events: none;
+  }
+  .visual-group-header {
+    fill: transparent;
+    cursor: move;
+  }
+  .visual-group-resize {
+    fill: #8068aa;
+    cursor: nwse-resize;
   }
   .graph-node {
     cursor: pointer;
@@ -4219,23 +6037,23 @@
   }
   .graph-kind {
     fill: #bd777f;
-    font: 700 9px system-ui;
+    font: 700 9px var(--font-sans);
     letter-spacing: 1px;
   }
   .graph-name {
     fill: #eee;
-    font: 600 12px system-ui;
+    font: 600 12px var(--font-sans);
   }
   .graph-id {
     fill: #777;
-    font: 9px system-ui;
+    font: 9px var(--font-sans);
   }
   .graph-degree {
     fill: #292929;
   }
   .graph-degree-label {
     fill: #ccc;
-    font: 9px system-ui;
+    font: 9px var(--font-sans);
     text-anchor: middle;
   }
   .graph-caption {
@@ -4558,11 +6376,6 @@
     gap: 7px;
     margin-top: 9px;
   }
-  .add-component-form > input {
-    flex: 1 1 100%;
-  }
-  .add-component-form input,
-  .add-component-form select,
   .token-value-label input {
     min-width: 0;
     border: 1px solid #303030;
@@ -4573,39 +6386,10 @@
     font: inherit;
     font-size: 11px;
   }
-  .contract-prop {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-    align-items: center;
-    gap: 8px 12px;
-    padding: 8px 0;
-    border-bottom: 1px solid #252525;
-    font-size: 11px;
-  }
-  .contract-prop > strong {
-    grid-column: 1 / -1;
-  }
-  .contract-prop > label {
-    display: grid;
-    gap: 4px;
-    color: #aaa;
-  }
-  .contract-prop select {
-    min-width: 0;
-    border: 1px solid #303030;
-    border-radius: 6px;
-    background: #131313;
-    color: #ddd;
-    padding: 6px;
-    font: inherit;
-  }
-  .contract-prop .contract-required,
-  .add-component-form .contract-required {
-    display: flex;
-    align-items: center;
-    gap: 5px;
-    color: #aaa;
-    font-size: 11px;
+  .component-empty-hint {
+    margin: 10px 0;
+    color: var(--color-text-secondary);
+    font-size: 12px;
   }
   .semantic-item,
   .semantic-add {
@@ -4696,9 +6480,7 @@
   }
   .source-path {
     color: #777;
-    font:
-      11px ui-monospace,
-      monospace;
+    font: 11px var(--font-sans);
     margin: 8px 0 18px;
   }
   .draft-source-warning {
@@ -4735,9 +6517,7 @@
     border-radius: 20px;
     padding: 4px 9px;
     color: #ddd;
-    font:
-      11px ui-monospace,
-      monospace;
+    font: 11px var(--font-sans);
     cursor: pointer;
   }
   .reference-pill:hover {
@@ -4751,10 +6531,7 @@
     border-radius: 7px;
     padding: 15px;
     color: #c8c8c8;
-    font:
-      11px/1.65 ui-monospace,
-      Consolas,
-      monospace;
+    font: 11px/1.65 var(--font-sans);
   }
   .welcome-empty {
     display: grid;
@@ -4880,7 +6657,7 @@
   .preview-card small {
     white-space: pre-wrap;
     color: #999;
-    font-family: ui-monospace, monospace;
+    font-family: var(--font-sans);
   }
   .compact {
     min-height: 34px;
@@ -5147,12 +6924,115 @@
   }
   .composition-row {
     display: grid;
-    grid-template-columns: 27px 74px minmax(90px, 1fr) minmax(90px, 145px) auto;
+    grid-template-columns:
+      22px 22px 58px minmax(55px, 1fr) minmax(70px, 130px)
+      24px 28px;
     align-items: center;
-    gap: 7px;
+    gap: 5px;
     min-height: 39px;
     border-top: 1px solid #202020;
     padding-left: calc(var(--composition-depth, 0) * 13px);
+  }
+  .composition-row.drag-target {
+    background: var(--color-accent-subtle);
+  }
+  .composition-drag-handle {
+    grid-column: 1;
+    width: 22px;
+    height: 28px;
+    border: 0;
+    border-radius: 5px;
+    background: transparent;
+    color: #888;
+    font: 17px/1 var(--font-sans);
+    cursor: grab;
+  }
+  .composition-drag-handle:active {
+    cursor: grabbing;
+  }
+  .composition-drag-handle:disabled {
+    cursor: default;
+  }
+  .composition-row .ordinal {
+    grid-column: 2;
+  }
+  .composition-row .primitive-kind {
+    grid-column: 3;
+  }
+  .composition-row .primitive-text,
+  .composition-row > .reference-pill {
+    grid-column: 4;
+  }
+  .composition-row select {
+    grid-column: 5;
+    width: 100%;
+  }
+  .composition-open-destination {
+    grid-column: 6;
+    width: 24px;
+    height: 29px;
+    border: 1px solid var(--board-edge);
+    border-radius: 5px;
+    background: var(--color-bg-elevated);
+    color: var(--color-text-secondary);
+    font: 15px var(--font-sans);
+    cursor: pointer;
+  }
+  .composition-row-menu {
+    position: relative;
+    grid-column: 7;
+    justify-self: end;
+  }
+  .composition-row-menu > summary {
+    display: grid;
+    width: 27px;
+    height: 29px;
+    place-items: center;
+    border: 1px solid transparent;
+    border-radius: 5px;
+    color: var(--color-text-secondary);
+    font-size: 19px;
+    line-height: 1;
+    list-style: none;
+    cursor: pointer;
+  }
+  .composition-row-menu > summary::-webkit-details-marker {
+    display: none;
+  }
+  .composition-row-menu[open] > summary {
+    border-color: var(--board-edge);
+    background: var(--color-bg-elevated);
+  }
+  .composition-row-menu-items {
+    position: absolute;
+    z-index: 4;
+    top: calc(100% + 4px);
+    right: 0;
+    display: grid;
+    min-width: 150px;
+    padding: 4px;
+    border: 1px solid var(--board-edge);
+    border-radius: 7px;
+    background: var(--board-surface);
+    box-shadow: 0 8px 24px #0008;
+  }
+  .composition-row-menu-items button {
+    padding: 7px 9px;
+    border: 0;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--color-text-primary);
+    text-align: left;
+    font: inherit;
+    font-size: 12px;
+    cursor: pointer;
+  }
+  .composition-row-menu-items button:hover,
+  .composition-row-menu-items button:focus-visible {
+    background: var(--color-bg-subtle);
+  }
+  .composition-row-menu-items button.remove-element {
+    color: #dd8790;
   }
   .composition-nested {
     border-left: 1px solid #353535;
@@ -5222,15 +7102,16 @@
       grid-column: 1 / -1;
     }
     .composition-row {
-      grid-template-columns: 23px 65px minmax(70px, 1fr) auto;
+      grid-template-columns:
+        20px 18px 44px minmax(38px, 1fr) minmax(56px, 90px)
+        22px 25px;
+      gap: 3px;
     }
-    .composition-row select {
-      grid-column: 3 / -1;
-      grid-row: 2;
+    .composition-drag-handle {
+      width: 20px;
     }
-    .composition-controls {
-      grid-column: 2 / -1;
-      justify-content: flex-start;
+    .composition-row-menu > summary {
+      width: 25px;
     }
     .add-button-form {
       grid-template-columns: 1fr 1fr;
@@ -5251,7 +7132,7 @@
       height: 260px;
     }
     .workspace {
-      grid-template-columns: 190px minmax(0, 1fr);
+      grid-template-columns: minmax(0, 1fr);
     }
     .overview {
       padding: 25px 18px;
@@ -5323,7 +7204,7 @@
     height: auto;
     overflow: hidden;
     background-color: #000;
-    background-image: radial-gradient(#242424 0.65px, transparent 0.65px);
+    background-image: radial-gradient(#242424 1px, transparent 1px);
     background-size: 20px 20px;
     cursor: grab;
     touch-action: none;
@@ -5474,16 +7355,15 @@
   .atlas-tab-rail {
     position: absolute;
     z-index: 35;
-    top: 61px;
-    bottom: 12px;
+    top: 0;
+    bottom: 0;
     left: 0;
-    width: 218px;
+    width: 230px;
     display: flex;
-    transform: translateX(calc(-100% + 14px));
+    transform: translateX(calc(-100% + 4px));
     transition: transform 150ms ease-out;
     border: 1px solid #2a2a2a;
     border-left: 0;
-    border-radius: 0 10px 10px 0;
     background: rgb(14 14 14 / 96%);
     box-shadow: 8px 10px 35px rgb(0 0 0 / 30%);
   }
@@ -5492,31 +7372,26 @@
   .atlas-tab-rail.open {
     transform: translateX(0);
   }
-  .atlas-rail-toggle {
-    position: absolute;
-    top: 10px;
-    right: -1px;
-    width: 18px;
-    height: 36px;
-    border: 1px solid #353535;
-    border-right: 0;
-    border-radius: 7px 0 0 7px;
-    background: #171717;
-    color: #aaa;
-    cursor: pointer;
+  .atlas-component-list {
+    display: block;
+    flex: 1;
+    min-height: 0;
+    margin: 0;
+    padding: 10px 12px;
+    overflow-y: auto;
+    overflow-x: hidden;
+    list-style: none;
   }
-  .atlas-tab-list {
-    width: 100%;
+  .atlas-component-list li + li {
+    margin-top: 3px;
+  }
+  .atlas-component-item {
     display: flex;
-    flex-direction: column;
-    gap: 3px;
-    overflow: auto;
-    padding: 10px 26px 10px 9px;
-  }
-  .atlas-tab-list [role="tab"] {
     width: 100%;
     min-height: 34px;
     flex: none;
+    align-items: center;
+    gap: 9px;
     overflow: hidden;
     padding: 7px 9px;
     border: 1px solid transparent;
@@ -5528,34 +7403,21 @@
     white-space: nowrap;
     cursor: pointer;
   }
-  .atlas-tab-list [role="tab"].active {
+  .atlas-component-item span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .atlas-component-item:hover,
+  .atlas-component-item:focus-visible,
+  .atlas-component-item.selected {
     border-color: #4c292e;
     background: #211416;
     color: #f1dddd;
   }
-  .atlas-open-tab {
-    display: flex;
-    align-items: center;
-    min-width: 0;
-  }
-  .atlas-open-tab [role="tab"] {
-    flex: 1;
-    min-width: 0;
-  }
-  .atlas-tab-close {
-    display: grid;
-    place-items: center;
-    flex: 0 0 26px;
-    height: 26px;
-    border: 0;
-    border-radius: 5px;
-    background: transparent;
-    color: var(--color-text-secondary);
-    cursor: pointer;
-  }
-  .atlas-tab-close:hover {
-    background: var(--color-bg-subtle);
-    color: var(--color-text-primary);
+  .atlas-component-empty {
+    padding: 8px 9px;
+    color: #777;
+    font-size: 12px;
   }
   .atlas-scope-controls {
     display: flex;
@@ -5575,9 +7437,17 @@
     stroke-width: 1.8;
   }
   .graph-node .page-flow-icon-tile,
+  .page-flow-row-selection {
+    fill: var(--color-accent-subtle);
+    stroke: var(--color-accent);
+    pointer-events: none;
+  }
   .graph-node .page-flow-action {
     fill: #301a1e;
     stroke: none;
+  }
+  .graph-node [aria-selected="true"] .page-flow-action {
+    fill: var(--color-accent-subtle);
   }
   .page-flow-icon,
   .page-flow-action-icon {
@@ -5609,7 +7479,7 @@
     stroke: #bcb1b1;
     stroke-width: 1.8;
   }
-  .page-flow-wire.conditional {
+  .page-flow-wire.overlay {
     stroke-dasharray: 6 4;
   }
   .page-flow-port {
@@ -5623,6 +7493,81 @@
   .flow-empty {
     margin: 110px 48px;
     color: #c0b3b3;
+  }
+  .board-row-button,
+  .board-add-section {
+    width: 100%;
+    height: 100%;
+    border: 0;
+    border-radius: 4px;
+    color: var(--color-text-secondary);
+    background: transparent;
+    cursor: pointer;
+  }
+  .board-port-button {
+    width: 100%;
+    height: 100%;
+    border: 0;
+    padding: 0;
+    background: transparent;
+    color: #e04455;
+    font-size: 19px;
+    line-height: 1;
+    cursor: crosshair;
+    opacity: 0;
+  }
+  .page-flow-node:hover .board-port-button,
+  .board-port-button:focus-visible,
+  .board-port-button.connected,
+  .board-port-button.tool-active {
+    opacity: 1;
+  }
+  .board-row-button:hover,
+  .board-add-section:hover {
+    color: var(--color-text-primary);
+    background: var(--color-bg-hover, #252525);
+  }
+  .board-row-menu-button {
+    opacity: 0;
+  }
+  .page-flow-node:hover .board-row-menu-button,
+  .board-row-menu-button:focus-visible {
+    opacity: 1;
+  }
+  .board-add-section {
+    text-align: left;
+    padding-left: 8px;
+  }
+  .board-add-section-form {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    width: 100%;
+    height: 100%;
+  }
+  .board-add-section-form input {
+    flex: 1;
+    min-width: 0;
+    height: 25px;
+    padding: 0 7px;
+    border: 1px solid #444;
+    border-radius: 4px;
+    background: #101010;
+    color: #f2f2f2;
+    font: inherit;
+  }
+  .board-add-section-form button {
+    height: 25px;
+    padding: 0 8px;
+    border: 1px solid #444;
+    border-radius: 4px;
+    background: #211014;
+    color: #f2f2f2;
+    cursor: pointer;
+  }
+  .board-add-section-form button:disabled {
+    opacity: 0.5;
+    cursor: default;
   }
   .atlas-content-layer {
     position: absolute;
@@ -5787,9 +7732,7 @@
   .design-row.selected {
     background: #211719;
   }
-  .overview .atlas-navigation,
-  .overview .atlas-tab-rail,
-  .overview .resource-detail {
+  .overview .atlas-navigation {
     display: none;
   }
   .overview {
@@ -6105,10 +8048,7 @@
     background: #141414;
   }
   .schematic-element .primitive-text {
-    flex: 1 1 130px;
-  }
-  .schematic-element .composition-controls {
-    margin-left: auto;
+    width: 100%;
   }
   .composition-insert {
     display: flex;
@@ -6430,15 +8370,6 @@
     background: var(--board-surface);
     scrollbar-width: thin;
   }
-  .saved-view-item:hover {
-    background: var(--color-bg-elevated);
-    color: var(--color-text-primary);
-  }
-  .atlas-tab-list [role="tab"].active,
-  .saved-view-item.current {
-    background: var(--board-selection);
-    color: var(--color-text-primary);
-  }
   .command-trigger {
     gap: 9px;
     padding-inline: 10px;
@@ -6456,33 +8387,23 @@
     inset: var(--board-header) var(--board-inspector) 0 var(--board-sidebar);
   }
   .graph-viewport {
-    background-image: radial-gradient(#292425 0.7px, transparent 0.7px);
+    background-image: radial-gradient(#292425 1px, transparent 1px);
     background-size: 17px 17px;
   }
   .atlas-tab-rail {
-    top: var(--board-header);
+    top: 0;
     bottom: 0;
     flex-direction: column;
-    overflow-y: auto;
+    overflow: hidden;
     border-color: var(--board-edge);
     background: var(--board-surface);
     box-shadow: none;
   }
-  .atlas-project-label,
   .inspector-title {
     display: flex;
     min-width: 0;
     align-items: center;
     gap: 10px;
-  }
-  .atlas-project-label {
-    padding: 15px 18px 8px 14px;
-  }
-  .atlas-project-label strong {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    font-size: 14px;
   }
   .atlas-project-icon {
     display: grid;
@@ -6493,63 +8414,152 @@
     background: var(--board-selection);
     color: #e58f99;
   }
-  .atlas-tab-list {
-    flex: 0 0 auto;
-    max-height: 44%;
-    padding: 10px 14px;
-  }
-  .atlas-tab-list [role="tab"],
-  .saved-view-item {
-    display: flex;
-    align-items: center;
-    gap: 9px;
-    padding-left: 10px;
-  }
-  .atlas-saved-views {
-    margin: 0 14px;
-    padding-top: 14px;
-    border-top: 1px solid var(--board-edge);
-    font-size: 13px;
-  }
-  .atlas-saved-views summary {
-    display: flex;
-    justify-content: space-between;
-    padding: 5px 7px 9px;
-    cursor: pointer;
-    font-weight: var(--weight-semibold);
-  }
-  .atlas-saved-views form {
-    display: grid;
-    gap: 5px;
-    padding: 4px 0 9px;
-  }
-  .atlas-saved-views input {
-    min-width: 0;
-    padding: 6px 8px;
-    border: 1px solid var(--board-edge);
-    border-radius: 6px;
-    background: var(--color-bg-elevated);
-    color: var(--color-text-primary);
-  }
-  .saved-view-item {
-    width: 100%;
-    min-height: 33px;
-    border: 0;
-    border-radius: 7px;
-    background: transparent;
-    color: var(--color-text-secondary);
-    text-align: left;
-    cursor: pointer;
-  }
   .resource-detail {
-    top: var(--board-header);
+    top: 0;
     right: 0;
     bottom: 0;
     width: min(340px, calc(100% - 24px));
+    overflow-y: auto;
+    overflow-x: hidden;
     border-color: var(--board-edge);
-    border-radius: 12px 0 0 0;
+    border-radius: 0;
     background: var(--board-surface);
     box-shadow: none;
+  }
+  .component-inspector-tabs {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    margin: 0 -18px 14px;
+    padding: 0 12px;
+    border-bottom: 1px solid var(--board-edge);
+  }
+  .component-inspector-tabs [role="tab"] {
+    min-height: 40px;
+    padding: 0 6px;
+    border: 0;
+    border-bottom: 2px solid transparent;
+    background: transparent;
+    color: var(--color-text-secondary);
+    cursor: pointer;
+  }
+  .component-inspector-tabs [role="tab"].active {
+    border-bottom-color: var(--color-accent-hover);
+    color: var(--color-text-primary);
+  }
+  .component-basics {
+    display: grid;
+    gap: 12px;
+    padding: 12px 0 16px;
+    border-bottom: 1px solid var(--board-edge);
+    margin-bottom: 0;
+  }
+  .component-basics label {
+    display: grid;
+    gap: 6px;
+    color: var(--color-text-secondary);
+    font-size: 12px;
+  }
+  .component-section-heading {
+    margin: 0;
+    color: var(--color-text-primary);
+    font-size: 13px;
+    font-weight: 600;
+  }
+  .component-basics input,
+  .component-basics textarea {
+    width: 100%;
+    min-width: 0;
+    padding: 8px 10px;
+    border: 1px solid var(--board-edge);
+    border-radius: 7px;
+    background: var(--color-bg-elevated);
+    color: var(--color-text-primary);
+    font: inherit;
+    resize: vertical;
+  }
+  .component-basics textarea {
+    box-sizing: border-box;
+    height: 36px;
+    min-height: 36px;
+    overflow: hidden;
+    resize: none;
+    transition:
+      height 140ms ease,
+      min-height 140ms ease;
+  }
+  .component-basics textarea:focus {
+    height: 84px;
+    min-height: 84px;
+    overflow: auto;
+    resize: vertical;
+  }
+  .component-elements {
+    margin: 0;
+    padding: 14px 0;
+    border: 0;
+    border-bottom: 1px solid var(--board-edge);
+    border-radius: 0;
+    background: transparent;
+  }
+  .component-elements > details > summary {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 0 0 8px;
+    color: var(--color-text-primary);
+    font-size: 13px;
+    cursor: pointer;
+  }
+  .component-elements > details > summary span,
+  .component-interactions summary span {
+    color: var(--color-text-secondary);
+    font-size: 11px;
+  }
+  .component-add-element {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 7px;
+    min-height: 34px;
+    margin-top: 10px;
+    padding: 0 12px;
+    border: 1px solid var(--color-accent);
+    border-radius: 6px;
+    background: var(--color-accent);
+    color: var(--color-accent-contrast);
+    font: inherit;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .component-add-element:hover,
+  .component-add-element:focus-visible {
+    background: var(--color-accent-hover);
+    border-color: var(--color-accent-hover);
+  }
+  .component-interactions {
+    margin: 0;
+    padding: 14px 0;
+    border: 0;
+    border-bottom: 1px solid var(--board-edge);
+  }
+  .component-interactions summary {
+    display: flex;
+    justify-content: space-between;
+    padding: 0 0 8px;
+    color: var(--color-text-primary);
+    font-size: 13px;
+    cursor: pointer;
+  }
+  .component-event-row {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    padding: 8px;
+    border: 1px solid var(--board-edge);
+    border-radius: 7px;
+    color: var(--color-text-secondary);
+    font-size: 12px;
   }
   .inspector-title h2 {
     overflow-wrap: anywhere;
@@ -6637,7 +8647,8 @@
     color: var(--color-text-secondary);
     cursor: pointer;
   }
-  .atlas-edit-tools .canvas-tool-tooltip {
+  .atlas-edit-tools .canvas-tool-tooltip,
+  .atlas-canvas-tools .canvas-tool-tooltip {
     position: absolute;
     z-index: 40;
     left: 50%;
@@ -6661,11 +8672,14 @@
       transform 100ms ease-out;
   }
   .atlas-edit-tools button:hover .canvas-tool-tooltip,
-  .atlas-edit-tools button:focus-visible .canvas-tool-tooltip {
+  .atlas-edit-tools button:focus-visible .canvas-tool-tooltip,
+  .atlas-canvas-tools button:hover .canvas-tool-tooltip,
+  .atlas-canvas-tools button:focus-visible .canvas-tool-tooltip {
     opacity: 1;
     transform: translate(-50%, 0);
   }
-  .atlas-edit-tools .canvas-tool-tooltip kbd {
+  .atlas-edit-tools .canvas-tool-tooltip kbd,
+  .atlas-canvas-tools .canvas-tool-tooltip kbd {
     color: #a2a2a2;
     font: 10px var(--font-mono);
     white-space: nowrap;
@@ -6674,14 +8688,77 @@
     width: 32px;
     padding: 0;
   }
+  .canvas-tool-group {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+  }
+  .zoom-preset-anchor {
+    position: relative;
+    display: flex;
+    align-items: center;
+  }
+  .zoom-preset-menu {
+    position: absolute;
+    z-index: 45;
+    left: 50%;
+    bottom: calc(100% + 10px);
+    display: flex;
+    flex-direction: column;
+    min-width: 148px;
+    padding: 4px;
+    border: 1px solid var(--board-edge);
+    border-radius: 9px;
+    background: rgb(15 15 15 / 98%);
+    box-shadow: 0 10px 28px rgb(0 0 0 / 48%);
+    transform: translateX(-50%);
+  }
+  .zoom-preset-menu button {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    width: 100%;
+    height: 28px;
+    padding: 0 8px;
+    border: 1px solid transparent;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--color-text-secondary);
+    font-size: 11px;
+    text-align: left;
+    cursor: pointer;
+  }
+  .zoom-preset-menu button.active {
+    background: var(--board-selection);
+    color: var(--color-text-primary);
+  }
+  .zoom-preset-menu button kbd {
+    color: #8c8c8c;
+    font: 10px var(--font-mono);
+  }
+  .zoom-menu-divider {
+    height: 1px;
+    margin: 4px 2px;
+    background: var(--board-edge);
+  }
   .atlas-canvas-tools button {
-    min-width: 32px;
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 30px;
     padding: 0 7px;
     border: 1px solid transparent;
     border-radius: 6px;
     background: transparent;
     color: var(--color-text-secondary);
     cursor: pointer;
+  }
+  .atlas-canvas-tools .zoom-percent-button {
+    min-width: 48px;
+    font: 11px var(--font-mono);
+    font-variant-numeric: tabular-nums;
   }
   .atlas-canvas-tools button:hover:not(:disabled),
   .atlas-canvas-tools button[aria-pressed="true"] {
@@ -6749,7 +8826,7 @@
     transform: translateX(-50%);
   }
   .minimap-panel {
-    right: 18px;
+    right: calc(var(--board-inspector) + 18px);
     bottom: 64px;
     width: 196px;
     display: block;
@@ -6797,10 +8874,15 @@
   .graph-viewport.connect-active {
     cursor: crosshair;
   }
-  .atlas-edit-tools button:hover:not(:disabled),
-  .atlas-edit-tools button[aria-pressed="true"] {
+  .atlas-edit-tools button:hover:not(:disabled) {
     background: var(--board-selection);
     color: var(--color-text-primary);
+  }
+  .atlas-edit-tools button[aria-pressed="true"] {
+    border-color: #4f4f58;
+    border-radius: 7px;
+    background: #2f2f34;
+    color: #ffffff;
   }
   .atlas-edit-tools button:disabled {
     opacity: 0.4;
@@ -6810,12 +8892,299 @@
     fill: #131112;
     stroke: #413839;
   }
+  .graph-node .page-browser-bar {
+    fill: #231619;
+  }
+  .graph-node.entry .page-browser-bar,
+  .graph-node.active .page-browser-bar {
+    fill: #35181e;
+  }
+  .graph-node .page-browser-dot {
+    fill: #6d555a;
+  }
+  .graph-node.entry .page-browser-dot,
+  .graph-node.active .page-browser-dot {
+    fill: #c95868;
+  }
+  .graph-node .page-browser-tag {
+    fill: #d89ba4;
+    font: 8.5px var(--font-mono);
+    letter-spacing: 0.08em;
+  }
+  .graph-node .component-pill-card {
+    fill: #111418;
+    stroke: #343d47;
+    stroke-width: 1.25;
+  }
+  .graph-node.active .component-pill-card,
+  .graph-node:focus-visible .component-pill-card {
+    fill: #151b22;
+    stroke: #769fd1;
+    stroke-width: 1.8;
+  }
+  .graph-node .component-pill-badge {
+    fill: #19212b;
+    stroke: #344457;
+    stroke-width: 1;
+  }
+  .graph-node .component-pill-icon {
+    fill: none;
+    stroke: #8bb4e6;
+    stroke-width: 1.5;
+  }
+  .graph-node .component-meta-pills rect {
+    fill: #182029;
+    stroke: #2e3b4a;
+    stroke-width: 1;
+  }
+  .graph-node .component-meta-pills text {
+    fill: #9cb3cc;
+    font: 10px var(--font-mono);
+  }
   .graph-node.active .page-flow-card {
     fill: #241719;
     stroke: #ee7784;
   }
+  .page-flow-node.component-drop-target .page-flow-card {
+    fill: #211719;
+    stroke: var(--color-accent-hover);
+    stroke-width: 3px;
+  }
+  .page-flow-row-drop-target {
+    fill: var(--color-accent-subtle);
+    stroke: var(--color-accent-hover);
+    stroke-width: 1.5px;
+    pointer-events: none;
+  }
   .page-flow-wire {
     stroke: #d2c9ca;
+  }
+  .page-flow-wire.dependency {
+    stroke: #6e8fa3;
+    stroke-dasharray: 4 3;
+    opacity: 0.36;
+  }
+  .page-flow-wire.dependency.component-link {
+    stroke: #7b9ec4;
+    opacity: 0.42;
+  }
+  .dependency-port {
+    fill: #151b22;
+    stroke: #7b9ec4;
+    stroke-width: 1.25;
+    opacity: 0.72;
+  }
+  .scope-divider {
+    width: 1px;
+    height: 18px;
+    margin: 0 4px;
+    background: var(--board-edge);
+    align-self: center;
+  }
+  .board-mode-switch,
+  .board-layer-toggles {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+  }
+  .board-mode-switch button,
+  .board-layer-toggles button {
+    height: 26px;
+    padding: 0 8px;
+    border: 1px solid transparent;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--color-text-secondary);
+    font-size: 11px;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .board-mode-switch button[aria-pressed="true"],
+  .board-layer-toggles button[aria-pressed="true"] {
+    background: var(--board-selection);
+    border-color: var(--board-edge);
+    color: var(--color-text-primary);
+  }
+  .schematic-block rect {
+    fill: #1b1819;
+    stroke: #3c3435;
+    stroke-width: 1;
+  }
+  .schematic-block rect.bar {
+    fill: #221d1e;
+  }
+  .schematic-block text {
+    fill: #a79ea0;
+    font-size: 10px;
+    font-family: var(--font-sans);
+  }
+  .schematic-split-line {
+    stroke: #3c3435;
+    stroke-width: 1;
+  }
+  .severity-pill {
+    display: inline-block;
+    padding: 1px 5px;
+    margin-right: 6px;
+    border-radius: 4px;
+    font-size: 9px;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+  }
+  .severity-pill.error {
+    background: rgb(180 35 53 / 24%);
+    color: #f08a96;
+  }
+  .severity-pill.advisory {
+    background: rgb(161 161 161 / 16%);
+    color: #c2c2c2;
+  }
+  .page-spec-summary {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 10px 0;
+    border-bottom: 1px solid var(--board-edge);
+  }
+  .page-spec-meta-grid {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .spec-label {
+    display: block;
+    color: var(--color-text-secondary);
+    font-size: 10px;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+  }
+  .spec-value {
+    font: 12px var(--font-mono);
+    color: var(--color-text-primary);
+  }
+  .spec-badge {
+    display: inline-block;
+    padding: 2px 6px;
+    border-radius: 5px;
+    background: var(--color-bg-elevated);
+    color: var(--color-text-secondary);
+    font-size: 10px;
+  }
+  .page-purpose-copy {
+    margin: 0;
+    color: var(--color-text-secondary);
+    font-size: 12px;
+    line-height: 1.45;
+  }
+  .page-spec-section {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 10px 0;
+    border-bottom: 1px solid var(--board-edge);
+  }
+  .page-spec-section summary {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    cursor: pointer;
+    font-size: 12px;
+    font-weight: var(--weight-semibold);
+    color: var(--color-text-primary);
+  }
+  .page-spec-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .page-spec-list li {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 6px 8px;
+    border-radius: 6px;
+    background: var(--color-bg-elevated);
+    font-size: 12px;
+  }
+  .page-spec-list li small {
+    display: block;
+    color: var(--color-text-secondary);
+    font-size: 11px;
+  }
+  .page-inline-edit {
+    display: flex;
+    gap: 6px;
+    align-items: center;
+  }
+  .page-inline-edit input {
+    flex: 1;
+    min-width: 0;
+  }
+  .inspector-title-input {
+    min-width: 0;
+    flex: 1;
+    border: 1px solid transparent;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--color-text-primary);
+    font: 600 15px var(--font-sans);
+    padding: 3px 6px;
+  }
+  .inspector-title-input:hover,
+  .inspector-title-input:focus {
+    border-color: var(--board-edge);
+    background: var(--color-bg-elevated);
+    outline: none;
+  }
+  .route-edit-trigger {
+    border: 0;
+    padding: 2px 4px;
+    border-radius: 5px;
+    background: transparent;
+    cursor: pointer;
+  }
+  .route-edit-trigger:hover {
+    background: var(--color-bg-elevated);
+  }
+  .page-route-inline-input {
+    width: 100%;
+    padding: 4px 7px;
+    border: 1px solid var(--board-edge);
+    border-radius: 6px;
+    background: var(--color-bg-elevated);
+    color: var(--color-text-primary);
+    font: 12px var(--font-mono);
+  }
+  .page-notes-field {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .page-notes-field textarea {
+    width: 100%;
+    padding: 7px 9px;
+    border: 1px solid var(--board-edge);
+    border-radius: 7px;
+    background: var(--color-bg-elevated);
+    color: var(--color-text-primary);
+    font: inherit;
+    font-size: 12px;
+    resize: vertical;
+  }
+  .spec-badge.component {
+    background: rgb(110 143 163 / 18%);
+    color: #9cb3cc;
+  }
+  .page-spec-actions {
+    display: flex;
+    gap: 8px;
+    padding-top: 12px;
   }
   @media (max-width: 800px) {
     .command-trigger .command-label {

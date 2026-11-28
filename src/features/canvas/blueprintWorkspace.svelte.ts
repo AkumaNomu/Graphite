@@ -2,6 +2,36 @@ import {
   PAGE_FLOW_WIDTH,
   projectPageFlow,
 } from "../../lib/atlas-vault/pageFlowCore.ts";
+import {
+  containingBoardFrame,
+  collapsedAncestor,
+  fitFrameToContents,
+  moveFrameSubtree,
+  reparentMovedFrame,
+} from "../../lib/atlas-vault/boardFrameCore.ts";
+import {
+  arrangeBoardItems,
+  extractionPlacement,
+  projectSupplementaryCards,
+  translateBoardSelection,
+} from "../../lib/atlas-vault/unifiedBoardCore.ts";
+import {
+  applyWheelGesture,
+  panBoardBy,
+  resolvePanArrowDelta,
+  stepZoomLevel,
+  zoomBoardAt,
+} from "../../lib/atlas-vault/boardViewportCore.ts";
+import type {
+  BoardLayerVisibility,
+  PageNodeDisplayMode,
+} from "../../lib/atlas-vault/pageSpecCore.ts";
+import {
+  buildPageConnectionPatch,
+  buildInstanceConnectionPatch,
+  resetInstanceConnectionPatch,
+  pageConnectionTarget,
+} from "../../lib/atlas-vault/pageConnectionCore.ts";
 import { onDestroy, onMount, tick, untrack } from "svelte";
 import { RESOURCE_REGISTRY } from "../../lib/atlas-vault/contract.ts";
 import {
@@ -21,14 +51,41 @@ import {
 import {
   blueprintPaletteCommandLens,
   buildBlueprintPaletteResults,
+  boardSearchRows,
 } from "../../lib/atlas-vault/commandPaletteCore.ts";
 import { computeResourceListRange } from "../../lib/atlas-vault/resourceListCore.ts";
 import {
   addBlueprintCompositionElement,
+  compositionComponentIdentity,
+  compositionField,
+  findCompositionIncludingTemplates,
+  extractCompositionRange,
+  extractCollectionTemplate,
+  extractionStateBindings,
+  componentVariantOptions,
+  replaceComponentVariantReferences,
+  resolveComponentVariant,
+  componentPropOptions,
+  componentSlotOptions,
+  componentStateOptions,
+  setComponentPropOverride,
+  setComponentSlotOverride,
+  setComponentStateBinding,
+  setCompositionVariant,
+  duplicateBlueprintCompositionElement,
+  filterBoardElementKinds,
+  isBlueprintCompositionTree,
   moveBlueprintCompositionElement,
   updateBlueprintCompositionElement,
   type BlueprintCompositionOperation,
 } from "../../lib/atlas-vault/compositionCore.ts";
+import {
+  applyCollectionDraft,
+  collectionHasState,
+  collectionTemplateRows,
+  readCollectionDraft,
+  type CollectionDraft,
+} from "../../lib/atlas-vault/collectionCore.ts";
 import {
   removeBlueprintInteraction,
   updateBlueprintInteraction,
@@ -60,6 +117,8 @@ import {
   applyBlueprintResourcePatches,
   closeBlueprintVault,
   createBlueprintResource,
+  createBlueprintPageAndConnect,
+  createBlueprintComponentAndExtract,
   inspectBlueprintConflict,
   initializeBlueprintVault,
   openBlueprintVault,
@@ -69,6 +128,7 @@ import {
   readBlueprintAsset,
   replaceBlueprintAsset,
   readBlueprintLayout,
+  readBlueprintBoard,
   readBlueprintSession,
   resolveBlueprintConflict,
   inspectBlueprintStagedOperation,
@@ -76,8 +136,10 @@ import {
   undoBlueprintResourceEdit,
   redoBlueprintResourceEdit,
   saveBlueprintLayout,
+  saveBlueprintBoard,
   saveBlueprintSession,
   type BlueprintConflictReview,
+  type BlueprintBoardRead,
   type BlueprintStagedOperationReview,
   type BlueprintSavedView,
   type BlueprintVisualGroup,
@@ -143,6 +205,8 @@ export function createBlueprintWorkspaceController() {
   } | null>(null);
   let commandPaletteOpen = $state(false);
   let commandQuery = $state("");
+  let commandIndex = $state(0);
+  let commandOpener: HTMLElement | SVGElement | null = null;
   let commandInput: HTMLInputElement | undefined = $state();
   let quickCreateOpen = $state(false);
   let navigationHistory = $state<string[]>([]);
@@ -197,10 +261,12 @@ export function createBlueprintWorkspaceController() {
   let newInteractionAction = $state("navigate");
   let newInteractionTarget = $state("");
   let compositionDraft = $state("[]");
-  let newPrimitiveKind = $state("heading");
+  let newPrimitiveKind = $state("div");
   let newPrimitiveText = $state("");
   let primitiveCounter = 0;
   let newResourceName = $state("");
+  let newResourceRoute = $state("");
+  let quickCreateNameInput: HTMLInputElement | undefined = $state();
   let newComponentCategory = $state("navigation");
   let newComponentPurpose = $state("");
   let newResourceKind = $state("page");
@@ -238,6 +304,15 @@ export function createBlueprintWorkspaceController() {
   let canvasTool = $state<
     "select" | "pan" | "connect" | "insert" | "group" | "note"
   >("select");
+  let spacePanning = $state(false);
+  let minimapOpen = $state(false);
+  let pageNodeMode = $state<PageNodeDisplayMode>("structural");
+  let boardLayers = $state<BoardLayerVisibility>({
+    navigation: true,
+    components: true,
+    assets: false,
+    conditions: true,
+  });
   let graphLens = $state<BlueprintGraphLens>("overview");
   let graphViewportSize = $state({ width: 1200, height: 720 });
   let graphViewportElement: HTMLDivElement | undefined = $state();
@@ -259,6 +334,108 @@ export function createBlueprintWorkspaceController() {
   let layoutPositions = $state<
     Record<string, { readonly x: number; readonly y: number }>
   >({});
+  let legacyPositions: Record<
+    string,
+    { readonly x: number; readonly y: number }
+  > = {};
+  let autoBoardPositions = $state<
+    Record<string, { readonly x: number; readonly y: number }>
+  >({});
+  let boardPresentationReady = $state(false);
+  let expandedBoardRows = $state<Record<string, boolean>>({});
+  let collapsedFrames = $state<Record<string, boolean>>({});
+  let boardElementTarget = $state("");
+  let boardElementParent = $state<string | null>(null);
+  let boardElementKind = $state("div");
+  let boardElementName = $state("");
+  let boardElementComponent = $state("");
+  let boardElementQuery = $state("");
+  const boardElementOptions = $derived(
+    filterBoardElementKinds(boardElementQuery),
+  );
+  let boardElementSaving = $state(false);
+  let collectionEditor = $state<{
+    identity: string;
+    rowId: string;
+    fingerprint: string;
+    value: Readonly<Record<string, unknown>>;
+    row: Readonly<Record<string, unknown>>;
+    draft: CollectionDraft;
+    field: "children" | "composition";
+  } | null>(null);
+  let collectionParents = $state<
+    { row: Readonly<Record<string, unknown>>; draft: CollectionDraft }[]
+  >([]);
+  let collectionSaving = $state(false);
+  let extraction = $state<{
+    identity: string;
+    rowId: string;
+    label: string;
+    name: string;
+    fingerprint: string;
+    value: Readonly<Record<string, unknown>>;
+    mode: "row" | "template";
+    rowIds: readonly string[];
+  } | null>(null);
+  let extractionSaving = $state(false);
+  let extractionInput: HTMLInputElement | undefined = $state();
+  let variantEditor = $state<{
+    identity: string;
+    rowId: string;
+    fingerprint: string;
+    value: Readonly<Record<string, unknown>>;
+    component: string;
+    variantId: string;
+  } | null>(null);
+  let variantSaving = $state(false);
+  let variantEditIndex = $state(-1);
+  let variantEditTarget = $state("");
+  let variantEditKind = $state<"update" | "props" | "hide" | "insertAfter">(
+    "update",
+  );
+  let variantEditValue = $state("");
+  let overrideEditor = $state<{
+    identity: string;
+    rowId: string;
+    fingerprint: string;
+    value: Readonly<Record<string, unknown>>;
+    component: string;
+    category: "prop" | "slot" | "state";
+    prop: string;
+    text: string;
+    reset: boolean;
+  } | null>(null);
+  let overrideSaving = $state(false);
+  let collectionTemplateKind = $state("heading");
+  let collectionTemplateName = $state("");
+  let collectionTemplateComponent = $state("");
+  let collectionInput: HTMLInputElement | undefined = $state();
+  let boardElementInput: HTMLInputElement | undefined = $state();
+  let connectionPicker = $state<{
+    source: string;
+    element: string;
+    label: string;
+    target: string;
+    fingerprint: string;
+    value: Readonly<Record<string, unknown>>;
+    position: { x: number; y: number };
+    createOnly: boolean;
+    instancePath?: readonly string[];
+  } | null>(null);
+  let connectionQuery = $state("");
+  let connectionCreateKind = $state<"" | "page" | "overlay">("");
+  let connectionCreateName = $state("");
+  let connectionCreateInput: HTMLInputElement | undefined = $state();
+  const connectionCreateId = $derived(
+    connectionCreateName
+      .toLowerCase()
+      .trim()
+      .replace(/[^a-z0-9._/-]+/g, "-")
+      .replace(/^[-/]+|[-/]+$/g, "")
+      .slice(0, 100),
+  );
+  let connectionSaving = $state(false);
+  let connectionInput: HTMLInputElement | undefined = $state();
   let savedViews = $state<BlueprintSavedView[]>([]);
   let visualGroups = $state<BlueprintVisualGroup[]>([]);
   let groupSelection = $state<string[]>([]);
@@ -271,23 +448,48 @@ export function createBlueprintWorkspaceController() {
     readonly pointerId: number;
     readonly startX: number;
     readonly startY: number;
-    readonly x: number;
-    readonly y: number;
+    readonly origins: Readonly<
+      Record<string, { readonly x: number; readonly y: number }>
+    >;
+    readonly previous: typeof layoutPositions;
+  } | null = null;
+  let suppressGraphNodeClick = false;
+  let frameDrag: {
+    readonly id: string;
+    readonly pointerId: number;
+    readonly startX: number;
+    readonly startY: number;
+    readonly board: BlueprintBoardRead;
+    readonly positions: typeof layoutPositions;
+  } | null = null;
+  let frameResize: {
+    readonly id: string;
+    readonly pointerId: number;
+    readonly startX: number;
+    readonly startY: number;
+    readonly board: BlueprintBoardRead;
+    readonly width: number;
+    readonly height: number;
   } | null = null;
   let layoutSaveTimer: ReturnType<typeof setTimeout> | null = null;
+  let boardSaveTimer: ReturnType<typeof setTimeout> | null = null;
+  let boardRead = $state<BlueprintBoardRead | null>(null);
+  const boardFrames = $derived(boardRead?.board.frames ?? []);
+  let boardDirty = false;
+  let boardBlocked = false;
+  let boardSavePromise: Promise<boolean> | null = null;
   let sessionSaveTimer: ReturnType<typeof setTimeout> | null = null;
-  let graphDrag: {
+  let graphDrag = $state<{
     readonly pointerId: number;
     readonly x: number;
     readonly y: number;
     readonly panX: number;
     readonly panY: number;
-  } | null = null;
+  } | null>(null);
 
   const resources = $derived.by(() => {
     const q = query.trim().toLowerCase();
     return [...(snapshot?.resources ?? [])]
-      .filter((resource) => resource.kind === "page")
       .filter(
         (resource) =>
           !q ||
@@ -317,15 +519,16 @@ export function createBlueprintWorkspaceController() {
   );
   const commandResults = $derived(
     buildBlueprintPaletteResults(
-      (snapshot?.resources ?? []).filter(
-        (resource) => resource.kind === "page",
-      ),
+      snapshot?.resources ?? [],
       commandQuery,
     ).filter(
       (result) =>
-        result.id.startsWith("resource:page:") ||
+        result.id.startsWith("resource:") ||
+        result.id.startsWith("row:") ||
         [
           "create:page",
+          "create:overlay",
+          "create:component",
           "focus",
           "lens:overview",
           "lens:pages",
@@ -410,12 +613,16 @@ export function createBlueprintWorkspaceController() {
             ...(selected ? [selected] : []),
           ],
   );
-  const pageChildren = $derived.by(() =>
-    (selected?.kind === "page" || selected?.kind === "component") &&
-    Array.isArray(selected.value.children)
-      ? (selected.value.children as Record<string, unknown>[])
-      : [],
-  );
+  const pageChildren = $derived.by(() => {
+    if (
+      !selected ||
+      (selected.kind !== "page" && selected.kind !== "component")
+    )
+      return [];
+    const value =
+      selected.value[compositionField(selected.kind, selected.value)];
+    return isBlueprintCompositionTree(value) ? value : [];
+  });
   const pageInteractions = $derived.by(() =>
     selected?.kind === "page" && Array.isArray(selected.value.interactions)
       ? (selected.value.interactions as Record<string, unknown>[])
@@ -456,6 +663,66 @@ export function createBlueprintWorkspaceController() {
   const pageResources = $derived(
     (snapshot?.resources ?? []).filter((resource) => resource.kind === "page"),
   );
+  const connectionTargets = $derived.by(() => {
+    const query = connectionQuery.trim().toLowerCase();
+    return pageResources.filter(
+      (item) =>
+        item.identity !== connectionPicker?.source &&
+        (!query ||
+          `${item.name} ${item.id} ${item.value.route ?? ""}`
+            .toLowerCase()
+            .includes(query)),
+    );
+  });
+  const connectionPlan = $derived.by(() => {
+    if (!connectionPicker) return null;
+    const target = pageResources.find(
+      (item) => item.identity === connectionPicker?.target,
+    );
+    if (!target) return null;
+    const destination = {
+      id: target.id,
+      overlay: target.value.presentation === "overlay",
+    };
+    return connectionPicker.instancePath
+      ? buildInstanceConnectionPatch(
+          connectionPicker.value,
+          connectionPicker.instancePath,
+          destination,
+        )
+      : buildPageConnectionPatch(
+          connectionPicker.value,
+          connectionPicker.element,
+          destination,
+        );
+  });
+  const connectionResetPlan = $derived.by(() =>
+    connectionPicker?.instancePath
+      ? resetInstanceConnectionPatch(
+          connectionPicker.value,
+          connectionPicker.instancePath,
+        )
+      : null,
+  );
+  const connectionCreatePlan = $derived.by(() => {
+    if (!connectionPicker || !connectionCreateKind || !connectionCreateId)
+      return null;
+    const destination = {
+      id: connectionCreateId,
+      overlay: connectionCreateKind === "overlay",
+    };
+    return connectionPicker.instancePath
+      ? buildInstanceConnectionPatch(
+          connectionPicker.value,
+          connectionPicker.instancePath,
+          destination,
+        )
+      : buildPageConnectionPatch(
+          connectionPicker.value,
+          connectionPicker.element,
+          destination,
+        );
+  });
   const endpointResources = $derived(
     (snapshot?.resources ?? []).filter(
       (resource) => resource.kind === "endpoint",
@@ -510,9 +777,49 @@ export function createBlueprintWorkspaceController() {
       ? projectPageFlow(
           snapshot?.resources ?? [],
           snapshot?.entry ?? undefined,
-          layoutPositions,
+          { ...autoBoardPositions, ...layoutPositions },
+          expandedBoardRows,
+          pageNodeMode,
         )
       : null,
+  );
+  const supplementaryProjection = $derived.by(() =>
+    projectSupplementaryCards(
+      snapshot?.resources ?? [],
+      pageFlow?.nodes ?? [],
+      boardFrames,
+      layoutPositions,
+      autoBoardPositions,
+    ),
+  );
+  $effect(() => {
+    if (!boardPresentationReady || !snapshot || !pageFlow) return;
+    const next = { ...supplementaryProjection.remembered };
+    for (const node of pageFlow.nodes) {
+      if (!layoutPositions[node.page.identity] && !next[node.page.identity])
+        next[node.page.identity] = { x: node.x, y: node.y };
+    }
+    if (Object.keys(next).length !== Object.keys(autoBoardPositions).length)
+      autoBoardPositions = next;
+  });
+  const supplementaryCards = $derived.by(() =>
+    atlasScope !== "overview"
+      ? []
+      : supplementaryProjection.cards.filter(
+          (card) =>
+            !collapsedAncestor(
+              boardFrames,
+              boardRead?.board.positions[card.resource.identity]?.parentFrameId,
+              collapsedFrames,
+            ) &&
+            (!graphFocus || card.resource.identity === selectedIdentity) &&
+            (card.resource.identity === selectedIdentity ||
+              (card.x * graphZoom + graphPanX < graphViewportSize.width + 100 &&
+                (card.x + card.width) * graphZoom + graphPanX > -100 &&
+                card.y * graphZoom + graphPanY <
+                  graphViewportSize.height + 100 &&
+                (card.y + card.height) * graphZoom + graphPanY > -100)),
+        ),
   );
   const lensGraph = $derived(
     projectAtlasScopeGraph(graph, atlasScope, snapshot?.resources ?? []),
@@ -529,18 +836,85 @@ export function createBlueprintWorkspaceController() {
     }
     const nodes = pageFlow.nodes.filter(
       (node) =>
+        !collapsedAncestor(
+          boardFrames,
+          boardRead?.board.positions[node.page.identity]?.parentFrameId,
+          collapsedFrames,
+        ) &&
         (!neighborhood || neighborhood.has(node.page.identity)) &&
-        node.x * graphZoom + graphPanX < graphViewportSize.width + 100 &&
-        (node.x + PAGE_FLOW_WIDTH) * graphZoom + graphPanX > -100 &&
-        node.y * graphZoom + graphPanY < graphViewportSize.height + 100 &&
-        (node.y + node.height) * graphZoom + graphPanY > -100,
+        (node.page.identity === selectedIdentity ||
+          (node.x * graphZoom + graphPanX < graphViewportSize.width + 100 &&
+            (node.x + PAGE_FLOW_WIDTH) * graphZoom + graphPanX > -100 &&
+            node.y * graphZoom + graphPanY < graphViewportSize.height + 100 &&
+            (node.y + node.height) * graphZoom + graphPanY > -100)),
     );
     const visible = new Set(nodes.map((node) => node.page.identity));
-    const edges = pageFlow.edges.filter(
-      (edge) =>
-        (!neighborhood ||
-          (neighborhood.has(edge.source) && neighborhood.has(edge.target))) &&
-        (visible.has(edge.source) || visible.has(edge.target)),
+    const grouped = new Map<
+      string,
+      (typeof pageFlow.edges)[number] & { count: number }
+    >();
+    for (const edge of pageFlow.edges) {
+      if (
+        neighborhood &&
+        (!neighborhood.has(edge.source) || !neighborhood.has(edge.target))
+      )
+        continue;
+      const sourceFrame = collapsedAncestor(
+        boardFrames,
+        boardRead?.board.positions[edge.source]?.parentFrameId,
+        collapsedFrames,
+      );
+      const targetFrame = collapsedAncestor(
+        boardFrames,
+        boardRead?.board.positions[edge.target]?.parentFrameId,
+        collapsedFrames,
+      );
+      if (sourceFrame && sourceFrame.id === targetFrame?.id) continue;
+      if (
+        !sourceFrame &&
+        !targetFrame &&
+        !visible.has(edge.source) &&
+        !visible.has(edge.target)
+      )
+        continue;
+      if (!sourceFrame && !targetFrame) {
+        grouped.set(edge.id, { ...edge, count: 1 });
+        continue;
+      }
+      const x1 = sourceFrame ? sourceFrame.x + sourceFrame.width : edge.x1;
+      const y1 = sourceFrame ? sourceFrame.y + 16 : edge.y1;
+      const x2 = targetFrame ? targetFrame.x : edge.x2;
+      const y2 = targetFrame ? targetFrame.y + 16 : edge.y2;
+      const key = JSON.stringify([
+        sourceFrame?.id ?? edge.source,
+        targetFrame?.id ?? edge.target,
+        edge.kind,
+        x1,
+        y1,
+        x2,
+        y2,
+      ]);
+      const existing = grouped.get(key);
+      if (existing) {
+        existing.count++;
+        continue;
+      }
+      const curve = Math.max(45, Math.abs(x2 - x1) * 0.43);
+      grouped.set(key, {
+        ...edge,
+        id: key,
+        x1,
+        y1,
+        x2,
+        y2,
+        path: `M ${x1} ${y1} C ${x1 + curve} ${y1}, ${x2 - curve} ${y2}, ${x2} ${y2}`,
+        count: 1,
+      });
+    }
+    const edges = [...grouped.values()].map((edge) =>
+      edge.count > 1
+        ? { ...edge, label: `${edge.label} · ${edge.count} links` }
+        : edge,
     );
     return { ...pageFlow, nodes, edges, pageCount: pageFlow.nodes.length };
   });
@@ -782,7 +1156,11 @@ export function createBlueprintWorkspaceController() {
         null,
         2,
       );
-      compositionDraft = JSON.stringify(selected.value.children ?? [], null, 2);
+      compositionDraft = JSON.stringify(
+        selected.value[compositionField(selected.kind, selected.value)] ?? [],
+        null,
+        2,
+      );
     }
     if (
       shouldHydrateDraft &&
@@ -846,23 +1224,106 @@ export function createBlueprintWorkspaceController() {
 
   onMount(() => {
     const handleShortcut = (event: KeyboardEvent) => {
+      if (
+        event.key === "Escape" &&
+        (graphNodeDrag || frameDrag || frameResize)
+      ) {
+        event.preventDefault();
+        if (graphNodeDrag) layoutPositions = graphNodeDrag.previous;
+        if (frameDrag) {
+          boardRead = frameDrag.board;
+          layoutPositions = frameDrag.positions;
+        }
+        if (frameResize) boardRead = frameResize.board;
+        graphNodeDrag = null;
+        frameDrag = null;
+        frameResize = null;
+        suppressGraphNodeClick = true;
+        setTimeout(() => {
+          suppressGraphNodeClick = false;
+        }, 0);
+        return;
+      }
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
         event.preventDefault();
         if (snapshot) {
           commandPaletteOpen = true;
           commandQuery = "";
+          commandIndex = 0;
+          commandOpener =
+            document.activeElement instanceof HTMLElement ||
+            document.activeElement instanceof SVGElement
+              ? document.activeElement
+              : null;
           requestAnimationFrame(() => commandInput?.focus());
         } else {
           searchInput?.focus();
           searchInput?.select();
         }
+      } else if (
+        (event.ctrlKey || event.metaKey) &&
+        event.key.toLowerCase() === "z" &&
+        snapshot &&
+        !commandPaletteOpen &&
+        !quickCreateOpen &&
+        !boardElementTarget &&
+        !connectionPicker &&
+        !conflictReview
+      ) {
+        const target = event.target as HTMLElement | null;
+        if (
+          target?.isContentEditable ||
+          ["INPUT", "TEXTAREA", "SELECT"].includes(target?.tagName ?? "")
+        )
+          return;
+        event.preventDefault();
+        if (event.shiftKey ? snapshot.canRedo : snapshot.canUndo)
+          void runResourceHistory(event.shiftKey ? "redo" : "undo");
       } else if (commandPaletteOpen && event.key === "Escape") {
         event.preventDefault();
-        commandPaletteOpen = false;
+        closeCommandPalette();
+      } else if (
+        commandPaletteOpen &&
+        (event.key === "ArrowDown" || event.key === "ArrowUp")
+      ) {
+        event.preventDefault();
+        const count = commandResults.length;
+        if (count)
+          commandIndex =
+            (commandIndex + (event.key === "ArrowDown" ? 1 : -1) + count) %
+            count;
       } else if (commandPaletteOpen && event.key === "Enter") {
         event.preventDefault();
-        const first = commandResults[0];
+        const first =
+          commandResults[Math.min(commandIndex, commandResults.length - 1)];
         if (first) runCommand(first.id);
+      } else if (
+        (event.ctrlKey || event.metaKey) &&
+        !event.altKey &&
+        snapshot &&
+        !commandPaletteOpen &&
+        !quickCreateOpen &&
+        !boardElementTarget &&
+        !connectionPicker &&
+        !conflictReview &&
+        !["design", "assets", "components", "composition"].includes(atlasScope)
+      ) {
+        const target = event.target as HTMLElement | null;
+        if (
+          target?.isContentEditable ||
+          ["INPUT", "TEXTAREA", "SELECT"].includes(target?.tagName ?? "")
+        )
+          return;
+        if (event.key === "=" || event.key === "+") {
+          event.preventDefault();
+          zoomGraphIn();
+        } else if (event.key === "-" || event.key === "_") {
+          event.preventDefault();
+          zoomGraphOut();
+        } else if (event.key === "0") {
+          event.preventDefault();
+          resetGraphZoom();
+        }
       } else if (!event.ctrlKey && !event.metaKey && !event.altKey) {
         const target = event.target as HTMLElement | null;
         if (
@@ -873,10 +1334,70 @@ export function createBlueprintWorkspaceController() {
           target?.closest("[role='button']")
         )
           return;
+        const boardActive =
+          Boolean(snapshot) &&
+          !commandPaletteOpen &&
+          !quickCreateOpen &&
+          !boardElementTarget &&
+          !connectionPicker &&
+          !conflictReview &&
+          !["design", "assets", "components", "composition"].includes(
+            atlasScope,
+          );
+        if (boardActive && event.key === " ") {
+          event.preventDefault();
+          if (!event.repeat) spacePanning = true;
+          return;
+        }
+        if (boardActive && event.shiftKey) {
+          if (event.code === "Digit1") {
+            event.preventDefault();
+            resetGraphViewport();
+            return;
+          }
+          if (
+            event.code === "Digit2" &&
+            (selectedIdentity || groupSelection.length > 0)
+          ) {
+            event.preventDefault();
+            fitGraphSelection();
+            return;
+          }
+        }
+        if (boardActive && !event.shiftKey) {
+          if (event.key === "Home") {
+            event.preventDefault();
+            centerGraphOnEntry();
+            return;
+          }
+          if (event.key.toLowerCase() === "m") {
+            event.preventDefault();
+            minimapOpen = !minimapOpen;
+            return;
+          }
+        }
+        if (
+          boardActive &&
+          !target?.closest(".graph-node, .visual-group-header")
+        ) {
+          const panDelta = resolvePanArrowDelta(event.key, event.shiftKey);
+          if (panDelta) {
+            event.preventDefault();
+            const next = panBoardBy(
+              { zoom: graphZoom, panX: graphPanX, panY: graphPanY },
+              panDelta.dx,
+              panDelta.dy,
+            );
+            graphPanX = next.panX;
+            graphPanY = next.panY;
+            scheduleSessionSave();
+            return;
+          }
+        }
+        if (event.shiftKey) return;
         const toolKeys: Readonly<Record<string, typeof canvasTool>> = {
           v: "select",
           h: "pan",
-          " ": "pan",
           c: "connect",
           a: "insert",
           g: "group",
@@ -889,8 +1410,20 @@ export function createBlueprintWorkspaceController() {
         }
       }
     };
+    const handleKeyup = (event: KeyboardEvent) => {
+      if (event.key === " ") spacePanning = false;
+    };
+    const handleWindowBlur = () => {
+      spacePanning = false;
+    };
     window.addEventListener("keydown", handleShortcut);
-    return () => window.removeEventListener("keydown", handleShortcut);
+    window.addEventListener("keyup", handleKeyup);
+    window.addEventListener("blur", handleWindowBlur);
+    return () => {
+      window.removeEventListener("keydown", handleShortcut);
+      window.removeEventListener("keyup", handleKeyup);
+      window.removeEventListener("blur", handleWindowBlur);
+    };
   });
 
   function runCommand(id: string): void {
@@ -899,7 +1432,19 @@ export function createBlueprintWorkspaceController() {
     if (id.startsWith("create:")) {
       openQuickCreate(id.slice("create:".length));
     } else if (id.startsWith("resource:")) {
-      navigateResource(id.slice("resource:".length));
+      focusBoardResource(id.slice("resource:".length));
+    } else if (id.startsWith("row:")) {
+      const [encodedIdentity, encodedRow] = id.slice(4).split("|");
+      if (encodedIdentity && encodedRow) {
+        try {
+          void focusBoardRow(
+            decodeURIComponent(encodedIdentity),
+            decodeURIComponent(encodedRow),
+          );
+        } catch (cause) {
+          error = classifyError(cause, { source: "vault:search-row" });
+        }
+      }
     } else if (lens) {
       if (lens === "overview" || lens === "all") {
         navigateAtlasScope("overview");
@@ -929,9 +1474,15 @@ export function createBlueprintWorkspaceController() {
 
   function openQuickCreate(requestedKind?: string): void {
     if (!snapshot) return;
-    newResourceKind = requestedKind === "page" ? requestedKind : "page";
+    newResourceKind =
+      requestedKind === "overlay" || requestedKind === "component"
+        ? requestedKind
+        : "page";
     newResourceName = "";
+    newResourceRoute = "";
+    error = null;
     quickCreateOpen = true;
+    void tick().then(() => quickCreateNameInput?.focus());
   }
 
   function scopeForResourceKind(kind: string): AtlasScope {
@@ -1039,16 +1590,1351 @@ export function createBlueprintWorkspaceController() {
     inspectorOpen = true;
   }
 
+  function toggleBoardRow(identity: string, rowId: string): void {
+    const key = JSON.stringify([identity, rowId]);
+    expandedBoardRows = {
+      ...expandedBoardRows,
+      [key]: !expandedBoardRows[key],
+    };
+    scheduleSessionSave();
+  }
+
+  function openCollectionEditor(identity: string, rowId: string): void {
+    const source = snapshot?.resources.find(
+      (item) =>
+        item.identity === identity &&
+        (item.kind === "page" || item.kind === "component"),
+    );
+    if (!source) return;
+    const base = draftBase?.identity === identity ? draftBase : source;
+    const field = compositionField(source.kind, base.value);
+    if (!isBlueprintCompositionTree(base.value[field] ?? [])) return;
+    const row = compositionElementById(
+      (base.value[field] ?? []) as Record<string, unknown>[],
+      rowId,
+    );
+    const draft = row && readCollectionDraft(row);
+    if (!row || !draft) {
+      error = classifyError(
+        new ApplicationError(
+          "COLLECTION_UNSUPPORTED",
+          "This collection contains unsupported fields. Edit them in Advanced JSON.",
+        ),
+        { source: "vault:collection" },
+      );
+      return;
+    }
+    collectionEditor = {
+      identity,
+      rowId,
+      fingerprint: base.fingerprint,
+      value: base.value,
+      row,
+      draft,
+      field,
+    };
+    collectionParents = [];
+    collectionTemplateKind = "heading";
+    collectionTemplateName = "";
+    collectionTemplateComponent = "";
+    error = null;
+    void tick().then(() => collectionInput?.focus());
+  }
+
+  function addCollectionTemplateElement(): void {
+    if (!collectionEditor || !collectionTemplateName.trim()) return;
+    if (
+      !filterBoardElementKinds("").some(
+        ([kind]) => kind === collectionTemplateKind,
+      )
+    )
+      return;
+    const component =
+      collectionTemplateKind === "component"
+        ? componentResources.find(
+            (item) => item.identity === collectionTemplateComponent,
+          )
+        : null;
+    if (collectionTemplateKind === "component" && !component) return;
+    const used = new Set<string>();
+    const collect = (value: unknown): void => {
+      if (Array.isArray(value)) {
+        value.forEach(collect);
+      } else if (value && typeof value === "object") {
+        const item = value as Record<string, unknown>;
+        if (typeof item.id === "string") used.add(item.id);
+        collect(item.children);
+        collect(item.itemTemplate);
+      }
+    };
+    collect(collectionEditor.value[collectionEditor.field]);
+    collect(collectionEditor.draft.templateChildren);
+    for (const parent of collectionParents)
+      collect(parent.draft.templateChildren);
+    let id: string;
+    do {
+      primitiveCounter += 1;
+      id = `item-${Date.now().toString(36)}-${primitiveCounter.toString(36)}`;
+    } while (used.has(id) || used.has(`${id}-item`));
+    const row: Record<string, unknown> = component
+      ? {
+          id,
+          name: collectionTemplateName.trim(),
+          component: { kind: "component", id: component.id },
+          props: {},
+        }
+      : {
+          id,
+          type: collectionTemplateKind,
+          props: { text: collectionTemplateName.trim() },
+        };
+    if (
+      [
+        "div",
+        "section",
+        "group",
+        "container",
+        "stack",
+        "row",
+        "grid",
+        "form",
+        "card",
+        "list",
+      ].includes(collectionTemplateKind)
+    )
+      row.children = [];
+    if (collectionTemplateKind === "collection") {
+      row.children = [];
+      row.itemTemplate = { id: `${id}-item`, name: "Item", children: [] };
+    }
+    collectionEditor.draft.templateChildren = [
+      ...collectionEditor.draft.templateChildren,
+      row,
+    ];
+    collectionTemplateName = "";
+  }
+
+  function editCollectionTemplateElement(
+    id: string,
+    operation: BlueprintCompositionOperation,
+  ): void {
+    if (!collectionEditor || collectionSaving) return;
+    collectionEditor.draft.templateChildren = moveBlueprintCompositionElement(
+      collectionEditor.draft.templateChildren,
+      id,
+      operation,
+    );
+  }
+
+  function renameCollectionTemplateElement(id: string, name: string): void {
+    if (!collectionEditor || collectionSaving || !name.trim()) return;
+    collectionEditor.draft.templateChildren = updateBlueprintCompositionElement(
+      collectionEditor.draft.templateChildren,
+      id,
+      (element) => {
+        if (element.component !== undefined || typeof element.name === "string")
+          return { ...element, name: name.trim() };
+        const props =
+          element.props &&
+          typeof element.props === "object" &&
+          !Array.isArray(element.props)
+            ? (element.props as Record<string, unknown>)
+            : {};
+        return { ...element, props: { ...props, text: name.trim() } };
+      },
+    );
+  }
+
+  function openNestedCollection(id: string): void {
+    if (!collectionEditor || collectionSaving) return;
+    const row = compositionElementById(
+      collectionEditor.draft.templateChildren,
+      id,
+    );
+    const draft = row && readCollectionDraft(row);
+    if (!row || !draft) {
+      error = classifyError(
+        new ApplicationError(
+          "COLLECTION_UNSUPPORTED",
+          "This collection contains unsupported fields. Edit them in Advanced JSON.",
+        ),
+        { source: "vault:collection" },
+      );
+      return;
+    }
+    collectionParents = [
+      ...collectionParents,
+      { row: collectionEditor.row, draft: collectionEditor.draft },
+    ];
+    collectionEditor = { ...collectionEditor, row, draft };
+    error = null;
+    void tick().then(() => collectionInput?.focus());
+  }
+
+  function cancelNestedCollection(): void {
+    if (!collectionEditor || !collectionParents.length || collectionSaving)
+      return;
+    const parent = collectionParents[collectionParents.length - 1]!;
+    collectionParents = collectionParents.slice(0, -1);
+    collectionEditor = { ...collectionEditor, ...parent };
+    error = null;
+  }
+
+  function closeCollectionEditor(): void {
+    const editor = collectionEditor;
+    collectionEditor = null;
+    collectionParents = [];
+    if (editor)
+      void tick().then(() => {
+        const suffix = `${encodeURIComponent(editor.identity)}-${encodeURIComponent(editor.rowId)}`;
+        (
+          document.getElementById(`component-collection-${suffix}`) ??
+          document.getElementById(`board-row-menu-${suffix}`)
+        )?.focus();
+      });
+  }
+
+  async function saveCollectionEditor(): Promise<void> {
+    if (!snapshot || !collectionEditor || collectionSaving) return;
+    const editor = collectionEditor;
+    if (collectionParents.length) {
+      const parent = collectionParents[collectionParents.length - 1]!;
+      const nestedId = typeof editor.row.id === "string" ? editor.row.id : "";
+      const existingTemplate = editor.row.itemTemplate;
+      if (!nestedId) return;
+      const used = new Set<string>();
+      const collect = (value: unknown): void => {
+        if (Array.isArray(value)) {
+          value.forEach(collect);
+          return;
+        }
+        if (!value || typeof value !== "object") return;
+        const item = value as Record<string, unknown>;
+        if (typeof item.id === "string") used.add(item.id);
+        collect(item.children);
+        collect(item.itemTemplate);
+      };
+      collect(editor.value[editor.field]);
+      collect(editor.draft.templateChildren);
+      for (const ancestor of collectionParents)
+        collect(ancestor.draft.templateChildren);
+      let templateId = `${nestedId.slice(0, 80)}-item`;
+      const stem = templateId;
+      for (let suffix = 2; used.has(templateId); suffix++)
+        templateId = `${stem}-${suffix}`;
+      if (
+        existingTemplate &&
+        typeof existingTemplate === "object" &&
+        !Array.isArray(existingTemplate) &&
+        typeof (existingTemplate as Record<string, unknown>).id === "string"
+      )
+        templateId = (existingTemplate as Record<string, string>).id!;
+      const updated = applyCollectionDraft(
+        editor.row,
+        editor.draft,
+        templateId,
+      );
+      if (!updated) return;
+      const draft = {
+        ...parent.draft,
+        templateChildren: updateBlueprintCompositionElement(
+          parent.draft.templateChildren,
+          nestedId,
+          () => updated,
+        ),
+      };
+      collectionParents = collectionParents.slice(0, -1);
+      collectionEditor = { ...editor, row: parent.row, draft };
+      error = null;
+      return;
+    }
+    if (!isBlueprintCompositionTree(editor.value[editor.field] ?? [])) return;
+    const children = (editor.value[editor.field] ?? []) as Record<
+      string,
+      unknown
+    >[];
+    const used = new Set<string>();
+    const collect = (value: unknown): void => {
+      if (Array.isArray(value)) {
+        value.forEach(collect);
+        return;
+      }
+      if (!value || typeof value !== "object") return;
+      const item = value as Record<string, unknown>;
+      if (typeof item.id === "string") used.add(item.id);
+      collect(item.children);
+      collect(item.itemTemplate);
+    };
+    collect(children);
+    const stem = `${editor.rowId.slice(0, 80)}-item`;
+    let templateId = stem;
+    for (let suffix = 2; used.has(templateId); suffix++)
+      templateId = `${stem}-${suffix}`;
+    const updated = applyCollectionDraft(editor.row, editor.draft, templateId);
+    if (!updated) return;
+    const next = updateBlueprintCompositionElement(
+      children,
+      editor.rowId,
+      () => updated,
+    );
+    collectionSaving = true;
+    error = null;
+    try {
+      const result = await applyBlueprintResourcePatch(
+        snapshot.handle,
+        editor.identity,
+        editor.fingerprint,
+        { [editor.field]: next },
+        editor.value,
+      );
+      snapshot = result.snapshot;
+      if (result.conflict) {
+        await compareConflict(result.conflict.id);
+        return;
+      }
+      const refreshed = result.snapshot.resources.find(
+        (item) => item.identity === editor.identity,
+      );
+      if (refreshed && selectedIdentity === editor.identity) {
+        draftBase = {
+          identity: editor.identity,
+          fingerprint: refreshed.fingerprint,
+          value: refreshed.value,
+        };
+        retainActiveResourceDraft();
+      }
+      closeCollectionEditor();
+    } catch (cause) {
+      error = classifyError(cause, { source: "vault:collection" });
+    } finally {
+      collectionSaving = false;
+    }
+  }
+
+  async function editBoardRow(
+    identity: string,
+    rowId: string,
+    operation: BlueprintCompositionOperation | "duplicate",
+  ): Promise<void> {
+    if (!snapshot) return;
+    const source = snapshot.resources.find(
+      (item) => item.identity === identity && item.kind === "page",
+    );
+    if (!source) return;
+    const base = draftBase?.identity === identity ? draftBase : source;
+    const children = base.value.children ?? [];
+    if (!isBlueprintCompositionTree(children)) {
+      error = classifyError(
+        new ApplicationError(
+          "COMPOSITION_INVALID",
+          "The composition contains invalid rows. Repair it in Advanced JSON before editing.",
+        ),
+        { source: "vault:board-row" },
+      );
+      return;
+    }
+    const selectedRow = compositionElementById(children, rowId);
+    if (!selectedRow) return;
+    const interactions = Array.isArray(base.value.interactions)
+      ? base.value.interactions
+      : [];
+    let patch: Readonly<Record<string, unknown>>;
+    let focusId = rowId;
+    if (operation === "duplicate") {
+      const copied = duplicateBlueprintCompositionElement(
+        children,
+        interactions,
+        rowId,
+      );
+      if (!copied) {
+        error = classifyError(
+          new ApplicationError(
+            "COMPOSITION_INVALID",
+            "Rows need unique IDs before they can be duplicated.",
+          ),
+          { source: "vault:board-row" },
+        );
+        return;
+      }
+      patch = {
+        children: copied.children,
+        ...(Array.isArray(base.value.interactions)
+          ? { interactions: copied.interactions }
+          : {}),
+      };
+      focusId = copied.newId;
+    } else {
+      const changed = moveBlueprintCompositionElement(
+        children,
+        rowId,
+        operation,
+      );
+      if (operation === "remove") {
+        const removed = subtreeElementIds(selectedRow);
+        const isSourced = (item: unknown) => {
+          if (!item || typeof item !== "object" || Array.isArray(item))
+            return false;
+          const rule = item as Record<string, unknown>;
+          return (
+            (typeof rule.source === "string" && removed.has(rule.source)) ||
+            (Array.isArray(rule.sourcePath) &&
+              typeof rule.sourcePath[0] === "string" &&
+              removed.has(rule.sourcePath[0]))
+          );
+        };
+        const count = interactions.filter(isSourced).length;
+        if (
+          count &&
+          !window.confirm(
+            `Delete this element and remove ${count} associated interaction${count === 1 ? "" : "s"}?`,
+          )
+        )
+          return;
+        patch = {
+          children: changed,
+          ...(Array.isArray(base.value.interactions)
+            ? { interactions: interactions.filter((item) => !isSourced(item)) }
+            : {}),
+        };
+        const rows =
+          pageFlow?.nodes.find((node) => node.page.identity === identity)
+            ?.rows ?? [];
+        const index = rows.findIndex((row) => row.id === rowId);
+        const depth = rows[index]?.depth ?? 0;
+        let next = index + 1;
+        while (next < rows.length && rows[next]!.depth > depth) next++;
+        const following = rows[next]?.depth === depth ? rows[next] : undefined;
+        let previous = index - 1;
+        while (previous >= 0 && rows[previous]!.depth > depth) previous--;
+        const prior =
+          rows[previous]?.depth === depth ? rows[previous] : undefined;
+        let parent = index - 1;
+        while (parent >= 0 && rows[parent]!.depth >= depth) parent--;
+        focusId = following?.id ?? prior?.id ?? rows[parent]?.id ?? "";
+      } else patch = { children: changed };
+    }
+    error = null;
+    try {
+      const result = await applyBlueprintResourcePatch(
+        snapshot.handle,
+        identity,
+        base.fingerprint,
+        patch,
+        base.value,
+      );
+      snapshot = result.snapshot;
+      if (result.conflict) {
+        await compareConflict(result.conflict.id);
+        return;
+      }
+      const updated = result.snapshot.resources.find(
+        (item) => item.identity === identity,
+      );
+      if (updated && selectedIdentity === identity) {
+        draftBase = {
+          identity,
+          fingerprint: updated.fingerprint,
+          value: updated.value,
+        };
+        retainActiveResourceDraft();
+      }
+      await tick();
+      const target = focusId
+        ? `board-row-${encodeURIComponent(identity)}-${encodeURIComponent(focusId)}`
+        : `board-add-section-${encodeURIComponent(identity)}`;
+      document.getElementById(target)?.focus();
+    } catch (cause) {
+      error = classifyError(cause, { source: "vault:board-row" });
+    }
+  }
+
+  function openBoardComponentDefinition(identity: string, rowId: string): void {
+    const source = snapshot?.resources.find(
+      (item) => item.identity === identity && item.kind === "page",
+    );
+    const base = draftBase?.identity === identity ? draftBase : source;
+    const children = base?.value.children;
+    const row = isBlueprintCompositionTree(children)
+      ? findCompositionIncludingTemplates(children, rowId)
+      : null;
+    const target = row && compositionComponentIdentity(row);
+    if (
+      !target ||
+      !snapshot?.resources.some(
+        (item) => item.identity === target && item.kind === "component",
+      )
+    ) {
+      error = classifyError(
+        new ApplicationError(
+          "COMPONENT_MISSING",
+          "The component definition is missing or invalid.",
+        ),
+        { source: "vault:component" },
+      );
+      return;
+    }
+    error = null;
+    focusBoardResource(target);
+  }
+
+  function openExtraction(
+    identity: string,
+    rowId: string,
+    label: string,
+    mode: "row" | "template" = "row",
+    rowIds: readonly string[] = [rowId],
+  ): void {
+    const source = snapshot?.resources.find(
+      (item) => item.identity === identity && item.kind === "page",
+    );
+    const base = draftBase?.identity === identity ? draftBase : source;
+    const row =
+      base && isBlueprintCompositionTree(base.value.children)
+        ? compositionElementById(base.value.children, rowId)
+        : null;
+    if (
+      !base ||
+      !row ||
+      (mode === "row"
+        ? rowIds.length === 1 &&
+          !["div", "section", "group"].includes(String(row.type))
+        : row.type !== "collection" || !readCollectionDraft(row))
+    )
+      return;
+    extraction = {
+      identity,
+      rowId,
+      label,
+      name: label,
+      fingerprint: base.fingerprint,
+      value: base.value,
+      mode,
+      rowIds,
+    };
+    error = null;
+    void tick().then(() => {
+      extractionInput?.focus();
+      extractionInput?.select();
+    });
+  }
+
+  function closeExtraction(): void {
+    const current = extraction;
+    extraction = null;
+    if (current)
+      void tick().then(() =>
+        document
+          .getElementById(
+            `board-row-menu-${encodeURIComponent(current.identity)}-${encodeURIComponent(current.rowId)}`,
+          )
+          ?.focus(),
+      );
+  }
+
+  async function saveExtraction(): Promise<void> {
+    if (!snapshot || !extraction || extractionSaving || !extraction.name.trim())
+      return;
+    const draft = extraction;
+    const name = draft.name.trim();
+    const id = name
+      .toLowerCase()
+      .replace(/[^a-z0-9._-]+/g, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, 80);
+    if (
+      !id ||
+      snapshot.resources.some((item) => item.identity === `component:${id}`)
+    ) {
+      error = classifyError(
+        new ApplicationError(
+          "COMPONENT_ID_INVALID",
+          "Choose a name that produces a unique component ID.",
+        ),
+        { source: "vault:extract" },
+      );
+      return;
+    }
+    if (!isBlueprintCompositionTree(draft.value.children ?? [])) return;
+    const sourceRows = (draft.value.children ?? []) as Record<
+      string,
+      unknown
+    >[];
+    const row = compositionElementById(sourceRows, draft.rowId);
+    if (!row) return;
+    primitiveCounter++;
+    const instanceId = `instance-${Date.now().toString(36)}-${primitiveCounter.toString(36)}`;
+    const interactions = Array.isArray(draft.value.interactions)
+      ? draft.value.interactions
+      : [];
+    if (
+      draft.value.interactions !== undefined &&
+      !Array.isArray(draft.value.interactions)
+    ) {
+      error = classifyError(
+        new ApplicationError(
+          "EXTRACTION_UNSUPPORTED",
+          "The page interactions are not a supported list.",
+        ),
+        { source: "vault:extract" },
+      );
+      return;
+    }
+    const plan =
+      draft.mode === "template"
+        ? extractCollectionTemplate(
+            sourceRows,
+            interactions,
+            draft.rowId,
+            id,
+            instanceId,
+            name,
+          )
+        : extractCompositionRange(
+            sourceRows,
+            interactions,
+            draft.rowIds,
+            id,
+            instanceId,
+            name,
+          );
+    if (!plan) {
+      error = classifyError(
+        new ApplicationError(
+          "EXTRACTION_UNSUPPORTED",
+          "The selected row or its interaction paths need repair before extraction.",
+        ),
+        { source: "vault:extract" },
+      );
+      return;
+    }
+    const statePlan = extractionStateBindings(plan.moved, draft.value.states);
+    if (!statePlan) {
+      error = classifyError(
+        new ApplicationError(
+          "EXTRACTION_STATE_UNSUPPORTED",
+          "The selection contains an unsupported or undeclared state reference. Repair it before extraction.",
+        ),
+        { source: "vault:extract" },
+      );
+      return;
+    }
+    const extractedChildren = statePlan.states.length
+      ? draft.mode === "template"
+        ? updateBlueprintCompositionElement(
+            plan.children,
+            draft.rowId,
+            (item) => {
+              const template = item.itemTemplate as Record<string, unknown>;
+              const children = template.children as Record<string, unknown>[];
+              return {
+                ...item,
+                itemTemplate: {
+                  ...template,
+                  children: updateBlueprintCompositionElement(
+                    children,
+                    instanceId,
+                    (instance) => ({
+                      ...instance,
+                      stateBindings: statePlan.bindings,
+                    }),
+                  ),
+                },
+              };
+            },
+          )
+        : updateBlueprintCompositionElement(
+            plan.children,
+            instanceId,
+            (item) => ({ ...item, stateBindings: statePlan.bindings }),
+          )
+      : plan.children;
+    extractionSaving = true;
+    error = null;
+    try {
+      if (!(await flushBoardSave()) || !snapshot || !boardRead) return;
+      const sourceNode = pageFlow?.nodes.find(
+        (item) => item.page.identity === draft.identity,
+      );
+      if (!sourceNode)
+        throw new ApplicationError(
+          "EXTRACTION_SOURCE_MISSING",
+          "The source card is not available on the board.",
+        );
+      const board = currentBoardDraft();
+      const source = {
+        identity: draft.identity,
+        x: sourceNode.x,
+        y: sourceNode.y,
+        width: PAGE_FLOW_WIDTH,
+        height: sourceNode.height,
+      };
+      const occupied = [
+        ...(pageFlow?.nodes ?? []).map((item) => ({
+          identity: item.page.identity,
+          x: item.x,
+          y: item.y,
+          width: PAGE_FLOW_WIDTH,
+          height: item.height,
+        })),
+        ...supplementaryProjection.cards.map((item) => ({
+          identity: item.resource.identity,
+          x: item.x,
+          y: item.y,
+          width: item.width,
+          height: item.height,
+        })),
+      ];
+      const position = extractionPlacement(
+        source,
+        occupied,
+        board.frames,
+        board.positions[draft.identity]?.parentFrameId ?? null,
+      );
+      if (!position)
+        throw new ApplicationError(
+          "EXTRACTION_NO_SPACE",
+          "No free position was found for the component card.",
+        );
+      const componentIdentity = `component:${id}`;
+      const result = await createBlueprintComponentAndExtract(
+        snapshot.handle,
+        {
+          kind: "component",
+          id,
+          name,
+          children: plan.moved,
+          ...(statePlan.states.length ? { states: statePlan.states } : {}),
+        },
+        {
+          identity: draft.identity,
+          expectedFingerprint: draft.fingerprint,
+          patch: {
+            children: extractedChildren,
+            ...(Array.isArray(draft.value.interactions)
+              ? { interactions: plan.interactions }
+              : {}),
+          },
+        },
+        {
+          ...board,
+          positions: { ...board.positions, [componentIdentity]: position },
+        },
+        boardRead.fingerprint,
+      );
+      snapshot = result.snapshot;
+      if (result.conflict) {
+        await compareConflict(result.conflict.id);
+        return;
+      }
+      if (result.stagedOperation?.status !== "complete") {
+        if (result.stagedOperation)
+          await inspectStagedOperation(result.stagedOperation.id, 0);
+        refreshNotice =
+          "Extraction is incomplete. Finish or restore the staged operation.";
+        return;
+      }
+      const updated = result.snapshot.resources.find(
+        (item) => item.identity === draft.identity,
+      );
+      if (updated && selectedIdentity === draft.identity) {
+        draftBase = {
+          identity: draft.identity,
+          fingerprint: updated.fingerprint,
+          value: updated.value,
+        };
+        retainActiveResourceDraft();
+      }
+      await refreshBoard(snapshot.handle);
+      closeExtraction();
+      focusBoardResource(componentIdentity);
+    } catch (cause) {
+      error = classifyError(cause, { source: "vault:extract" });
+    } finally {
+      extractionSaving = false;
+    }
+  }
+
+  function openVariantEditor(identity: string, rowId: string): void {
+    const source = snapshot?.resources.find(
+      (item) => item.identity === identity && item.kind === "page",
+    );
+    const base = draftBase?.identity === identity ? draftBase : source;
+    const children = base?.value.children;
+    const row = isBlueprintCompositionTree(children)
+      ? compositionElementById(children, rowId)
+      : null;
+    const component = row && compositionComponentIdentity(row);
+    if (
+      !base ||
+      !row ||
+      !component ||
+      (row.variantId !== undefined && typeof row.variantId !== "string") ||
+      !snapshot?.resources.some(
+        (item) => item.identity === component && item.kind === "component",
+      )
+    ) {
+      error = classifyError(
+        new ApplicationError(
+          "COMPONENT_MISSING",
+          "The component definition or variant reference is missing or invalid.",
+        ),
+        { source: "vault:variant" },
+      );
+      return;
+    }
+    variantEditor = {
+      identity,
+      rowId,
+      fingerprint: base.fingerprint,
+      value: base.value,
+      component,
+      variantId: typeof row.variantId === "string" ? row.variantId : "",
+    };
+    error = null;
+  }
+
+  function closeVariantEditor(): void {
+    const editor = variantEditor;
+    variantEditor = null;
+    if (editor)
+      void tick().then(() =>
+        document
+          .getElementById(
+            `board-row-menu-${encodeURIComponent(editor.identity)}-${encodeURIComponent(editor.rowId)}`,
+          )
+          ?.focus(),
+      );
+  }
+
+  async function saveVariantEditor(): Promise<void> {
+    if (!snapshot || !variantEditor || variantSaving) return;
+    const editor = variantEditor;
+    const children = editor.value.children;
+    if (!isBlueprintCompositionTree(children)) return;
+    const row = compositionElementById(children, editor.rowId);
+    if (!row || compositionComponentIdentity(row) !== editor.component) return;
+    const component = snapshot.resources.find(
+      (item) => item.identity === editor.component && item.kind === "component",
+    );
+    if (
+      !component ||
+      (editor.variantId &&
+        editor.variantId !== row.variantId &&
+        !componentVariantOptions(component.value.variants).some(
+          (item) => item.id === editor.variantId,
+        ))
+    ) {
+      error = classifyError(
+        new ApplicationError(
+          "VARIANT_MISSING",
+          "The selected variant is no longer available.",
+        ),
+        { source: "vault:variant" },
+      );
+      return;
+    }
+    variantSaving = true;
+    error = null;
+    try {
+      const result = await applyBlueprintResourcePatch(
+        snapshot.handle,
+        editor.identity,
+        editor.fingerprint,
+        {
+          children: updateBlueprintCompositionElement(
+            children,
+            editor.rowId,
+            (item) => setCompositionVariant(item, editor.variantId),
+          ),
+        },
+        editor.value,
+      );
+      snapshot = result.snapshot;
+      if (result.conflict) {
+        await compareConflict(result.conflict.id);
+        return;
+      }
+      const refreshed = result.snapshot.resources.find(
+        (item) => item.identity === editor.identity,
+      );
+      if (refreshed && selectedIdentity === editor.identity) {
+        draftBase = {
+          identity: editor.identity,
+          fingerprint: refreshed.fingerprint,
+          value: refreshed.value,
+        };
+        retainActiveResourceDraft();
+      }
+      closeVariantEditor();
+    } catch (cause) {
+      error = classifyError(cause, { source: "vault:variant" });
+    } finally {
+      variantSaving = false;
+    }
+  }
+
+  function openOverrideEditor(
+    identity: string,
+    rowId: string,
+    category: "prop" | "slot" | "state" = "prop",
+  ): void {
+    const source = snapshot?.resources.find(
+      (item) => item.identity === identity && item.kind === "page",
+    );
+    const base = draftBase?.identity === identity ? draftBase : source;
+    const children = base?.value.children;
+    const row = isBlueprintCompositionTree(children)
+      ? compositionElementById(children, rowId)
+      : null;
+    const component = row && compositionComponentIdentity(row);
+    const definition = snapshot?.resources.find(
+      (item) => item.identity === component && item.kind === "component",
+    );
+    if (
+      !base ||
+      !row ||
+      !component ||
+      !definition ||
+      !(category === "prop"
+        ? setComponentPropOverride(row, "", undefined)
+        : category === "slot"
+          ? setComponentSlotOverride(row, "", undefined)
+          : setComponentStateBinding(row, "", undefined))
+    ) {
+      error = classifyError(
+        new ApplicationError(
+          "COMPONENT_MISSING",
+          "The component definition or its overrides are missing or invalid.",
+        ),
+        { source: "vault:override" },
+      );
+      return;
+    }
+    const prop =
+      (category === "prop"
+        ? componentPropOptions(definition.value.props)
+        : category === "slot"
+          ? componentSlotOptions(definition.value.slots)
+          : componentStateOptions(definition.value.states))[0]?.name ?? "";
+    const props = ((category === "prop"
+      ? row.props
+      : category === "slot"
+        ? row.slots
+        : row.stateBindings) ?? {}) as Record<string, unknown>;
+    overrideEditor = {
+      identity,
+      rowId,
+      fingerprint: base.fingerprint,
+      value: base.value,
+      component,
+      category,
+      prop,
+      text: Object.hasOwn(props, prop) ? JSON.stringify(props[prop]) : "",
+      reset: !Object.hasOwn(props, prop),
+    };
+    error = null;
+  }
+
+  function selectOverrideProp(prop: string): boolean {
+    if (!overrideEditor) return false;
+    const children = overrideEditor.value.children;
+    const row = isBlueprintCompositionTree(children)
+      ? compositionElementById(children, overrideEditor.rowId)
+      : null;
+    const sourceOverrides =
+      overrideEditor.category === "prop"
+        ? row?.props
+        : overrideEditor.category === "slot"
+          ? row?.slots
+          : row?.stateBindings;
+    const props =
+      sourceOverrides &&
+      typeof sourceOverrides === "object" &&
+      !Array.isArray(sourceOverrides)
+        ? (sourceOverrides as Record<string, unknown>)
+        : {};
+    const hadOverride = Object.hasOwn(props, overrideEditor.prop);
+    const originalText = hadOverride
+      ? JSON.stringify(props[overrideEditor.prop])
+      : "";
+    if (
+      (overrideEditor.reset === hadOverride ||
+        (!overrideEditor.reset && overrideEditor.text !== originalText)) &&
+      !window.confirm("Discard the unsaved override for this selection?")
+    )
+      return false;
+    overrideEditor = {
+      ...overrideEditor,
+      prop,
+      text: Object.hasOwn(props, prop) ? JSON.stringify(props[prop]) : "",
+      reset: !Object.hasOwn(props, prop),
+    };
+    return true;
+  }
+
+  function closeOverrideEditor(): void {
+    const editor = overrideEditor;
+    overrideEditor = null;
+    if (editor)
+      void tick().then(() =>
+        document
+          .getElementById(
+            `board-row-menu-${encodeURIComponent(editor.identity)}-${encodeURIComponent(editor.rowId)}`,
+          )
+          ?.focus(),
+      );
+  }
+
+  async function saveOverrideEditor(): Promise<void> {
+    if (!snapshot || !overrideEditor || overrideSaving) return;
+    const editor = overrideEditor;
+    const children = editor.value.children;
+    const row = isBlueprintCompositionTree(children)
+      ? compositionElementById(children, editor.rowId)
+      : null;
+    const component = snapshot.resources.find(
+      (item) => item.identity === editor.component && item.kind === "component",
+    );
+    if (
+      !row ||
+      compositionComponentIdentity(row) !== editor.component ||
+      !component ||
+      !(
+        editor.category === "prop"
+          ? componentPropOptions(component.value.props)
+          : editor.category === "slot"
+            ? componentSlotOptions(component.value.slots)
+            : componentStateOptions(component.value.states)
+      ).some((item) => item.name === editor.prop)
+    ) {
+      error = classifyError(
+        new ApplicationError(
+          "PROP_MISSING",
+          "The component occurrence or declaration changed.",
+        ),
+        { source: "vault:override" },
+      );
+      return;
+    }
+    try {
+      const value: unknown = editor.reset ? undefined : JSON.parse(editor.text);
+      if (
+        editor.category === "state" &&
+        value !== undefined &&
+        !componentStateOptions(editor.value.states).some(
+          (item) => item.name === value,
+        )
+      )
+        throw new Error("Choose a declared page state.");
+      const updated =
+        editor.category === "prop"
+          ? setComponentPropOverride(row, editor.prop, value)
+          : editor.category === "slot"
+            ? setComponentSlotOverride(row, editor.prop, value)
+            : setComponentStateBinding(row, editor.prop, value);
+      if (!updated || !isBlueprintCompositionTree(children)) return;
+      overrideSaving = true;
+      error = null;
+      const result = await applyBlueprintResourcePatch(
+        snapshot.handle,
+        editor.identity,
+        editor.fingerprint,
+        {
+          children: updateBlueprintCompositionElement(
+            children,
+            editor.rowId,
+            () => updated,
+          ),
+        },
+        editor.value,
+      );
+      snapshot = result.snapshot;
+      if (result.conflict) {
+        await compareConflict(result.conflict.id);
+        return;
+      }
+      const refreshed = result.snapshot.resources.find(
+        (item) => item.identity === editor.identity,
+      );
+      if (refreshed && selectedIdentity === editor.identity) {
+        draftBase = {
+          identity: editor.identity,
+          fingerprint: refreshed.fingerprint,
+          value: refreshed.value,
+        };
+        retainActiveResourceDraft();
+      }
+      closeOverrideEditor();
+    } catch (cause) {
+      error = classifyError(cause, { source: "vault:override" });
+    } finally {
+      overrideSaving = false;
+    }
+  }
+
+  function openBoardElement(
+    identity: string,
+    parentId: string | null = null,
+  ): void {
+    if (
+      !snapshot?.resources.some(
+        (item) => item.identity === identity && item.kind === "page",
+      )
+    )
+      return;
+    selectedIdentity = identity;
+    boardElementTarget = identity;
+    boardElementParent = parentId;
+    boardElementKind = "div";
+    boardElementName = "";
+    boardElementComponent = "";
+    boardElementQuery = "";
+    error = null;
+    void tick().then(() => boardElementInput?.focus());
+  }
+
+  function addComponentToPage(
+    pageIdentity: string,
+    componentIdentity: string,
+    parentId: string | null = null,
+  ): void {
+    const page = snapshot?.resources.find(
+      (item) => item.identity === pageIdentity && item.kind === "page",
+    );
+    const component = componentResources.find(
+      (item) => item.identity === componentIdentity,
+    );
+    if (!page || !component || boardElementSaving) return;
+    selectedIdentity = pageIdentity;
+    boardElementTarget = pageIdentity;
+    boardElementParent = parentId;
+    boardElementKind = "component";
+    boardElementName = component.name;
+    boardElementComponent = component.identity;
+    boardElementQuery = "";
+    void createBoardElement();
+  }
+
+  async function createBoardElement(): Promise<void> {
+    if (
+      !snapshot ||
+      !boardElementTarget ||
+      !boardElementName.trim() ||
+      boardElementSaving
+    )
+      return;
+    const identity = boardElementTarget;
+    const source = snapshot.resources.find(
+      (item) => item.identity === identity && item.kind === "page",
+    );
+    if (!source) return;
+    const base = draftBase?.identity === identity ? draftBase : source;
+    const existingChildren = base.value.children ?? [];
+    if (!isBlueprintCompositionTree(existingChildren)) {
+      error = classifyError(
+        new ApplicationError(
+          "COMPOSITION_INVALID",
+          "The composition contains invalid rows. Repair it in Advanced JSON before editing.",
+        ),
+        { source: "vault:create-board-element" },
+      );
+      return;
+    }
+    const children = existingChildren;
+    if (
+      boardElementParent &&
+      !compositionElementById(children, boardElementParent)
+    ) {
+      error = classifyError(
+        new ApplicationError(
+          "ELEMENT_NOT_FOUND",
+          "The parent element is no longer available.",
+        ),
+        { source: "vault:create-board-element" },
+      );
+      return;
+    }
+    primitiveCounter += 1;
+    const type = boardElementKind;
+    const component =
+      type === "component"
+        ? componentResources.find(
+            (item) => item.identity === boardElementComponent,
+          )
+        : null;
+    if (
+      (type === "component" && !component) ||
+      !filterBoardElementKinds("").some(([value]) => value === type)
+    )
+      return;
+    const element: Record<string, unknown> = component
+      ? {
+          id: `instance-${Date.now().toString(36)}-${primitiveCounter.toString(36)}`,
+          name: boardElementName.trim(),
+          component: { kind: "component", id: component.id },
+          props: {},
+        }
+      : {
+          id: `${type}-${Date.now().toString(36)}-${primitiveCounter.toString(36)}`,
+          type,
+          props: { text: boardElementName.trim() },
+        };
+    if (
+      [
+        "div",
+        "section",
+        "group",
+        "collection",
+        "container",
+        "stack",
+        "row",
+        "grid",
+        "split",
+        "scrollArea",
+        "form",
+        "card",
+        "list",
+        "table",
+        "header",
+        "navigation",
+        "bottomNavigation",
+        "tabs",
+        "breadcrumbs",
+        "modal",
+        "drawer",
+        "popover",
+        "tooltip",
+      ].includes(type)
+    )
+      element.children = [];
+    if (type === "collection")
+      element.itemTemplate = {
+        id: `${String(element.id)}-item`,
+        name: "Item",
+        children: [],
+      };
+    const next = addBlueprintCompositionElement(
+      children,
+      boardElementParent,
+      element,
+    );
+    error = null;
+    boardElementSaving = true;
+    try {
+      const result = await applyBlueprintResourcePatch(
+        snapshot.handle,
+        identity,
+        base.fingerprint,
+        { children: next },
+        base.value,
+      );
+      snapshot = result.snapshot;
+      if (result.conflict) {
+        await compareConflict(result.conflict.id);
+        return;
+      }
+      if (boardElementParent)
+        expandedBoardRows = {
+          ...expandedBoardRows,
+          [JSON.stringify([identity, boardElementParent])]: true,
+        };
+      if (boardElementParent) scheduleSessionSave();
+      boardElementTarget = "";
+      boardElementName = "";
+      const updated = result.snapshot.resources.find(
+        (item) => item.identity === identity,
+      );
+      if (updated && selectedIdentity === identity) {
+        draftBase = {
+          identity,
+          fingerprint: updated.fingerprint,
+          value: updated.value,
+        };
+        retainActiveResourceDraft();
+      }
+      await tick();
+      document
+        .getElementById(`board-add-section-${encodeURIComponent(identity)}`)
+        ?.focus();
+    } catch (cause) {
+      error = classifyError(cause, { source: "vault:create-board-element" });
+    } finally {
+      boardElementSaving = false;
+    }
+  }
+
+  function focusBoardResource(identity: string): void {
+    const resource = snapshot?.resources.find(
+      (item) => item.identity === identity,
+    );
+    if (!resource) return;
+    let parent = boardRead?.board.positions[identity]?.parentFrameId;
+    const nextCollapsed = { ...collapsedFrames };
+    const seen = new Set<string>();
+    while (parent && !seen.has(parent)) {
+      seen.add(parent);
+      delete nextCollapsed[parent];
+      parent = boardFrames.find((frame) => frame.id === parent)?.parentFrameId;
+    }
+    collapsedFrames = nextCollapsed;
+    scheduleSessionSave();
+    if (atlasScope !== "overview") navigateAtlasScope("overview");
+    selectAtlasResource(identity);
+    const page = pageFlow?.nodes.find(
+      (item) => item.page.identity === identity,
+    );
+    const card = supplementaryProjection.cards.find(
+      (item) => item.resource.identity === identity,
+    );
+    if (page)
+      centerGraphOn(page.x + PAGE_FLOW_WIDTH / 2, page.y + page.height / 2);
+    else if (card)
+      centerGraphOn(card.x + card.width / 2, card.y + card.height / 2);
+  }
+
+  async function focusBoardRow(identity: string, rowId: string): Promise<void> {
+    const resource = snapshot?.resources.find(
+      (item) => item.identity === identity,
+    );
+    const row =
+      resource && boardSearchRows(resource).find((item) => item.id === rowId);
+    if (!resource || !row) return;
+    expandedBoardRows = {
+      ...expandedBoardRows,
+      ...Object.fromEntries(
+        row.ancestors.map((id) => [JSON.stringify([identity, id]), true]),
+      ),
+    };
+    if (graphZoom < 0.5)
+      setGraphZoom(0.7, {
+        x: graphViewportSize.width / 2,
+        y: graphViewportSize.height / 2,
+      });
+    focusBoardResource(identity);
+    const page = pageFlow?.nodes.find(
+      (item) => item.page.identity === identity,
+    );
+    const visibleRow = page?.rows.find((item) => item.id === rowId);
+    if (page && visibleRow)
+      centerGraphOn(page.x + PAGE_FLOW_WIDTH / 2, page.y + visibleRow.y);
+    scheduleSessionSave();
+    await tick();
+    document
+      .getElementById(
+        `board-row-${encodeURIComponent(identity)}-${encodeURIComponent(rowId)}`,
+      )
+      ?.focus();
+  }
+
   function navigateResource(identity: string): void {
     const resource = snapshot?.resources.find(
       (item) => item.identity === identity,
     );
     if (!resource) return;
-    if (resource.kind === "component") {
-      navigateAtlasScope("components");
+    if (resource.kind !== "page") {
+      focusBoardResource(identity);
       return;
     }
-    if (resource.kind !== "page") return;
     const scope =
       resource.kind === "page"
         ? "composition"
@@ -1122,7 +3008,7 @@ export function createBlueprintWorkspaceController() {
     const next = resources[index + (event.key === "ArrowDown" ? 1 : -1)];
     if (!next) return;
     event.preventDefault();
-    navigateResource(next.identity);
+    focusBoardResource(next.identity);
     requestAnimationFrame(() => {
       document
         .getElementById(`vault-resource-${encodeURIComponent(next.identity)}`)
@@ -1202,6 +3088,9 @@ export function createBlueprintWorkspaceController() {
     error = null;
     preview = null;
     loading = true;
+    boardPresentationReady = false;
+    autoBoardPositions = {};
+    expandedBoardRows = {};
     try {
       const path = await pickBlueprintVaultDirectory();
       if (!path) return;
@@ -1256,6 +3145,9 @@ export function createBlueprintWorkspaceController() {
     )
       return;
     loading = true;
+    boardPresentationReady = false;
+    autoBoardPositions = {};
+    expandedBoardRows = {};
     error = null;
     try {
       snapshot = await initializeBlueprintVault(
@@ -1289,6 +3181,10 @@ export function createBlueprintWorkspaceController() {
         base.value,
       );
       snapshot = result.snapshot;
+      if (result.conflict) {
+        await compareConflict(result.conflict.id);
+        return;
+      }
       if (!result.conflict) {
         const updatedBase = result.snapshot.resources.find(
           (resource) => resource.identity === selected.identity,
@@ -1309,6 +3205,7 @@ export function createBlueprintWorkspaceController() {
 
   async function runResourceHistory(direction: "undo" | "redo"): Promise<void> {
     if (!snapshot) return;
+    if (!(await flushBoardSave())) return;
     error = null;
     try {
       const result =
@@ -1316,6 +3213,9 @@ export function createBlueprintWorkspaceController() {
           ? await undoBlueprintResourceEdit(snapshot.handle)
           : await redoBlueprintResourceEdit(snapshot.handle);
       snapshot = result.snapshot;
+      reconcileSessionResources();
+      await refreshBoard(snapshot.handle);
+      scheduleSessionSave();
       if (result.conflict) {
         refreshNotice = "History edit conflicted with an external file change.";
       }
@@ -1329,41 +3229,55 @@ export function createBlueprintWorkspaceController() {
     error = null;
     try {
       const resource: Record<string, unknown> = {
-        kind: "page",
+        kind: newResourceKind === "component" ? "component" : "page",
         id: newResourceId,
         name: newResourceName.trim(),
         children: [],
       };
+      if (newResourceKind === "overlay") resource.presentation = "overlay";
+      else if (newResourceKind === "page" && newResourceRoute.trim())
+        resource.route = newResourceRoute.trim();
       const result = await createBlueprintResource(snapshot.handle, resource);
       snapshot = result.snapshot;
+      if (result.conflict) {
+        await compareConflict(result.conflict.id);
+        return;
+      }
+      if (result.stagedOperation?.status !== "complete") {
+        if (result.stagedOperation)
+          await inspectStagedOperation(result.stagedOperation.id, 0);
+        refreshNotice =
+          "Creation is incomplete. Finish or restore the staged operation.";
+        return;
+      }
       rememberCurrentViewport();
       const created = result.snapshot.resources.find(
         (resource) => resource.identity === result.identity,
       );
       if (created) {
-        const scope =
-          created.kind === "page"
-            ? "composition"
-            : scopeForResourceKind(created.kind);
-        atlasScope = scope;
-        selectedCollectionId =
-          scope === "overview" ? "" : scope === "composition" ? "pages" : scope;
-        graphLens =
-          scope === "overview"
-            ? "overview"
-            : scope === "composition" || scope === "layouts"
-              ? "composition"
-              : scope;
-        inspectorOpen = true;
-        activateResource(result.identity);
+        atlasScope = "overview";
+        selectedCollectionId = "";
+        graphLens = "overview";
+        selectAtlasResource(result.identity);
+        await tick();
+        focusBoardResource(result.identity);
       }
       if (!openResourceTabs.includes(result.identity)) {
         openResourceTabs = [...openResourceTabs, result.identity].slice(-16);
       }
       scheduleSessionSave();
       newResourceName = "";
+      newResourceRoute = "";
       newComponentPurpose = "";
       quickCreateOpen = false;
+      if (created?.kind === "page") {
+        await tick();
+        document
+          .getElementById(
+            `board-add-section-${encodeURIComponent(created.identity)}`,
+          )
+          ?.focus();
+      }
     } catch (cause) {
       error = classifyError(cause, { source: "vault:create-resource" });
     }
@@ -1449,10 +3363,128 @@ export function createBlueprintWorkspaceController() {
       );
       snapshot = result.snapshot;
       if (!result.conflict) {
+        if (identity === "board:layout") {
+          boardDirty = false;
+          boardBlocked = false;
+          await refreshBoard(snapshot.handle);
+        }
         const updatedBase = result.snapshot.resources.find(
           (resource) => resource.identity === identity,
         );
+        if (extraction?.identity === identity) {
+          const children = updatedBase?.value.children;
+          const row = isBlueprintCompositionTree(children)
+            ? compositionElementById(children, extraction.rowId)
+            : null;
+          if (
+            updatedBase &&
+            row &&
+            (extraction.mode === "template"
+              ? row.type === "collection" && readCollectionDraft(row)
+              : extraction.rowIds.length > 1 ||
+                ["div", "section", "group"].includes(String(row.type)))
+          )
+            extraction = {
+              ...extraction,
+              fingerprint: updatedBase.fingerprint,
+              value: updatedBase.value,
+            };
+          else
+            error = classifyError(
+              new ApplicationError(
+                "EXTRACTION_SOURCE_CHANGED",
+                "The selected source row was removed or changed.",
+              ),
+              { source: "vault:extract" },
+            );
+        }
+        if (overrideEditor?.identity === identity) {
+          const children = updatedBase?.value.children;
+          const row = isBlueprintCompositionTree(children)
+            ? compositionElementById(children, overrideEditor.rowId)
+            : null;
+          if (
+            updatedBase &&
+            row &&
+            compositionComponentIdentity(row) === overrideEditor.component &&
+            (overrideEditor.category === "prop"
+              ? setComponentPropOverride(row, "", undefined)
+              : overrideEditor.category === "slot"
+                ? setComponentSlotOverride(row, "", undefined)
+                : setComponentStateBinding(row, "", undefined))
+          )
+            overrideEditor = {
+              ...overrideEditor,
+              fingerprint: updatedBase.fingerprint,
+              value: updatedBase.value,
+            };
+          else
+            error = classifyError(
+              new ApplicationError(
+                "COMPONENT_CHANGED",
+                "The component occurrence was removed or changed. Review the override before closing.",
+              ),
+              { source: "vault:override" },
+            );
+        }
+        if (variantEditor?.identity === identity) {
+          const children = updatedBase?.value.children;
+          const row = isBlueprintCompositionTree(children)
+            ? compositionElementById(children, variantEditor.rowId)
+            : null;
+          if (
+            updatedBase &&
+            row &&
+            compositionComponentIdentity(row) === variantEditor.component
+          ) {
+            variantEditor = {
+              ...variantEditor,
+              fingerprint: updatedBase.fingerprint,
+              value: updatedBase.value,
+            };
+          } else {
+            error = classifyError(
+              new ApplicationError(
+                "COMPONENT_CHANGED",
+                "The component occurrence was removed or changed. Review the selection before closing.",
+              ),
+              { source: "vault:variant" },
+            );
+          }
+        }
+        if (collectionEditor?.identity === identity) {
+          const field = updatedBase
+            ? compositionField(updatedBase.kind, updatedBase.value)
+            : collectionEditor.field;
+          const children = updatedBase?.value[field];
+          const row = isBlueprintCompositionTree(children)
+            ? compositionElementById(children, collectionEditor.rowId)
+            : null;
+          if (updatedBase && row && readCollectionDraft(row)) {
+            collectionEditor = {
+              ...collectionEditor,
+              fingerprint: updatedBase.fingerprint,
+              value: updatedBase.value,
+              row,
+              field,
+            };
+          } else {
+            error = classifyError(
+              new ApplicationError(
+                "COLLECTION_CHANGED",
+                "The collection was removed or changed to an unsupported format. Copy your draft before closing the editor.",
+              ),
+              { source: "vault:collection" },
+            );
+          }
+        }
         if (updatedBase) {
+          if (connectionPicker?.source === identity)
+            connectionPicker = {
+              ...connectionPicker,
+              fingerprint: updatedBase.fingerprint,
+              value: updatedBase.value,
+            };
           const key = resourceEditorDraftKey(result.snapshot, identity);
           if (selected?.identity === identity) {
             draftBase = {
@@ -1485,6 +3517,7 @@ export function createBlueprintWorkspaceController() {
             : "Merged source saved; other unsaved editor drafts were retained.";
       }
       conflictReview = null;
+      if (result.conflict) await compareConflict(result.conflict.id);
     } catch (cause) {
       error = classifyError(cause, { source: "vault:resolve-conflict" });
     }
@@ -1523,6 +3556,9 @@ export function createBlueprintWorkspaceController() {
         resolution,
       );
       snapshot = result.snapshot;
+      reconcileSessionResources();
+      await refreshBoard(snapshot.handle);
+      scheduleSessionSave();
       if (result.conflict) {
         conflictReview = await inspectBlueprintConflict(
           snapshot.handle,
@@ -1648,19 +3684,28 @@ export function createBlueprintWorkspaceController() {
   }
 
   function beginGraphPan(event: PointerEvent): void {
-    const clickedNode = Boolean(
-      (event.target as HTMLElement).closest(".graph-node"),
-    );
     if (
-      ["design", "assets", "components", "composition"].includes(atlasScope) ||
-      event.button !== 0 ||
-      (clickedNode && canvasTool !== "pan") ||
-      (event.target as HTMLElement).closest(
-        ".atlas-collection-card, .schematic-element, button, input, select, a",
-      )
+      ["design", "assets", "components", "composition"].includes(atlasScope)
     ) {
       return;
     }
+    const isMiddleMouse = event.button === 1;
+    const isLeftMouse = event.button === 0;
+    if (!isMiddleMouse && !isLeftMouse) return;
+
+    const target = event.target as HTMLElement;
+    const clickedInteractiveControl = Boolean(
+      target.closest("button, input, select, a"),
+    );
+    if (clickedInteractiveControl) return;
+
+    const panModeActive = canvasTool === "pan" || spacePanning || isMiddleMouse;
+    const clickedNodeOrContent = Boolean(
+      target.closest(".graph-node, .atlas-collection-card, .schematic-element"),
+    );
+    if (!panModeActive && clickedNodeOrContent) return;
+
+    if (isMiddleMouse) event.preventDefault();
     graphDrag = {
       pointerId: event.pointerId,
       x: event.clientX,
@@ -1671,57 +3716,296 @@ export function createBlueprintWorkspaceController() {
     (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
   }
 
+  function openConnectionPicker(
+    sourceIdentity: string,
+    elementId: string,
+    label: string,
+    proposedTarget = "",
+    position?: { x: number; y: number },
+    createOnly = false,
+    instancePath?: readonly string[],
+  ): void {
+    const source = snapshot?.resources.find(
+      (item) => item.identity === sourceIdentity && item.kind === "page",
+    );
+    if (!source) return;
+    const base = draftBase?.identity === sourceIdentity ? draftBase : source;
+    const targets = pageResources.filter(
+      (item) => item.identity !== sourceIdentity,
+    );
+    const currentTarget = pageConnectionTarget(base.value, elementId);
+    const preferred = proposedTarget || currentTarget;
+    const target = targets.some((item) => item.identity === preferred)
+      ? preferred!
+      : (targets[0]?.identity ?? "");
+    connectionPicker = {
+      source: sourceIdentity,
+      element: elementId,
+      label,
+      target,
+      fingerprint: base.fingerprint,
+      value: base.value,
+      position: position ?? {
+        x: (graphViewportSize.width / 2 - graphPanX) / graphZoom,
+        y: (graphViewportSize.height / 2 - graphPanY) / graphZoom,
+      },
+      createOnly,
+      ...(instancePath ? { instancePath } : {}),
+    };
+    connectionQuery = "";
+    connectionCreateKind = "";
+    connectionCreateName = label;
+    error = null;
+    void tick().then(() => connectionInput?.focus());
+  }
+
+  function setConnectionTarget(identity: string): void {
+    if (connectionPicker)
+      connectionPicker = { ...connectionPicker, target: identity };
+  }
+
+  function startConnectionCreation(kind: "page" | "overlay"): void {
+    connectionCreateKind = kind;
+    error = null;
+    void tick().then(() => {
+      connectionCreateInput?.focus();
+      connectionCreateInput?.select();
+    });
+  }
+
+  async function createConnectionDestination(): Promise<void> {
+    if (
+      !snapshot ||
+      !connectionPicker ||
+      !connectionCreateKind ||
+      !connectionCreateName.trim() ||
+      !connectionCreateId ||
+      connectionSaving
+    )
+      return;
+    const picker = connectionPicker;
+    const plan = connectionCreatePlan;
+    const createId = connectionCreateId;
+    const createKind = connectionCreateKind;
+    const createName = connectionCreateName.trim();
+    if (!plan || !("patch" in plan)) return;
+    connectionSaving = true;
+    error = null;
+    try {
+      if (!(await flushBoardSave()) || !snapshot || !boardRead) return;
+      const identity = `page:${createId}`;
+      const board = currentBoardDraft();
+      const parentFrameId = containingBoardFrame(
+        board.frames,
+        picker.position.x + PAGE_FLOW_WIDTH / 2,
+        picker.position.y + 50,
+      );
+      const intendedBoard = {
+        ...board,
+        positions: {
+          ...board.positions,
+          [identity]: {
+            x: picker.position.x,
+            y: picker.position.y,
+            parentFrameId,
+          },
+        },
+      };
+      const resource: Record<string, unknown> = {
+        kind: "page",
+        id: createId,
+        name: createName,
+        children: [],
+      };
+      if (createKind === "overlay") resource.presentation = "overlay";
+      const result = await createBlueprintPageAndConnect(
+        snapshot.handle,
+        resource,
+        {
+          identity: picker.source,
+          expectedFingerprint: picker.fingerprint,
+          patch: plan.patch,
+        },
+        intendedBoard,
+        boardRead.fingerprint,
+      );
+      snapshot = result.snapshot;
+      if (result.conflict) {
+        await compareConflict(result.conflict.id);
+        return;
+      }
+      if (result.stagedOperation?.status !== "complete") {
+        if (result.stagedOperation)
+          await inspectStagedOperation(result.stagedOperation.id, 0);
+        refreshNotice =
+          "The connection is incomplete. Finish or restore the staged operation.";
+        return;
+      }
+      await refreshBoard(snapshot.handle);
+      connectionPicker = null;
+      connectionCreateKind = "";
+      focusBoardResource(identity);
+      await tick();
+      document
+        .getElementById(`board-add-section-${encodeURIComponent(identity)}`)
+        ?.focus();
+    } catch (cause) {
+      error = classifyError(cause, { source: "vault:connect" });
+    } finally {
+      connectionSaving = false;
+    }
+  }
+
+  function closeConnectionPicker(): void {
+    const picker = connectionPicker;
+    connectionPicker = null;
+    if (picker)
+      void tick().then(() =>
+        document
+          .getElementById(
+            `board-port-${encodeURIComponent(picker.source)}-${encodeURIComponent(picker.element)}`,
+          )
+          ?.focus(),
+      );
+  }
+
+  async function resetInstanceConnection(): Promise<void> {
+    if (
+      !snapshot ||
+      !connectionPicker?.instancePath ||
+      connectionSaving ||
+      connectionResetPlan?.status !== "replace"
+    )
+      return;
+    const picker = connectionPicker;
+    connectionSaving = true;
+    error = null;
+    try {
+      const result = await applyBlueprintResourcePatch(
+        snapshot.handle,
+        picker.source,
+        picker.fingerprint,
+        connectionResetPlan.patch,
+        picker.value,
+      );
+      snapshot = result.snapshot;
+      if (result.conflict) {
+        await compareConflict(result.conflict.id);
+        return;
+      }
+      const updated = result.snapshot.resources.find(
+        (item) => item.identity === picker.source,
+      );
+      if (updated && selectedIdentity === picker.source) {
+        draftBase = {
+          identity: picker.source,
+          fingerprint: updated.fingerprint,
+          value: updated.value,
+        };
+        retainActiveResourceDraft();
+      }
+      closeConnectionPicker();
+    } catch (cause) {
+      error = classifyError(cause, { source: "vault:connect" });
+    } finally {
+      connectionSaving = false;
+    }
+  }
+
   async function connectPageElement(
     sourceIdentity: string,
     elementId: string,
     targetIdentity: string,
+    label = "Action",
+    approved = false,
   ): Promise<void> {
-    if (!snapshot || sourceIdentity === targetIdentity) return;
+    if (!snapshot || sourceIdentity === targetIdentity || connectionSaving)
+      return;
     const source = snapshot.resources.find(
       (item) => item.identity === sourceIdentity && item.kind === "page",
     );
     const target = snapshot.resources.find(
       (item) => item.identity === targetIdentity && item.kind === "page",
     );
-    if (!source || !target || !Array.isArray(source.value.children)) return;
-    const children = source.value.children as Record<string, unknown>[];
-    const element = compositionElementById(children, elementId);
-    if (!element || element.action !== undefined) return;
-    const interactions = Array.isArray(source.value.interactions)
-      ? (source.value.interactions as Record<string, unknown>[])
-      : [];
-    if (interactions.some((item) => item.source === elementId)) {
+    if (!source || !target) return;
+    const picker =
+      connectionPicker?.source === sourceIdentity &&
+      connectionPicker.element === elementId
+        ? connectionPicker
+        : null;
+    const base =
+      picker ?? (draftBase?.identity === sourceIdentity ? draftBase : source);
+    const destination = {
+      id: target.id,
+      overlay: target.value.presentation === "overlay",
+    };
+    const plan = picker?.instancePath
+      ? buildInstanceConnectionPatch(
+          base.value,
+          picker.instancePath,
+          destination,
+        )
+      : buildPageConnectionPatch(base.value, elementId, destination);
+    if (!approved && plan.status !== "new") {
+      openConnectionPicker(sourceIdentity, elementId, label, targetIdentity);
+      return;
+    }
+    if (!("patch" in plan)) {
       error = classifyError(
         new ApplicationError(
-          "INTERACTION_EXISTS",
-          "This element already has an interaction. Edit it in the page inspector.",
+          "INTERACTION_COMPLEX",
+          "This action has multiple or non-navigation behaviors. Edit its interaction in the inspector.",
         ),
         { source: "vault:connect" },
       );
       return;
     }
-    const nextChildren = updateBlueprintCompositionElement(
-      children,
-      elementId,
-      (item) => ({
-        ...item,
-        action: { type: "navigate", target: { kind: "page", id: target.id } },
-      }),
-    );
+    connectionSaving = true;
+    error = null;
     try {
       const result = await applyBlueprintResourcePatch(
         snapshot.handle,
         source.identity,
-        source.fingerprint,
-        { children: nextChildren },
-        source.value,
+        base.fingerprint,
+        plan.patch,
+        base.value,
       );
       snapshot = result.snapshot;
-      if (result.conflict)
+      if (result.conflict) {
+        if (!connectionPicker)
+          openConnectionPicker(
+            sourceIdentity,
+            elementId,
+            label,
+            targetIdentity,
+          );
         refreshNotice =
           "The page changed externally. Review the conflict before connecting.";
+        await compareConflict(result.conflict.id);
+        return;
+      }
+      const updated = result.snapshot.resources.find(
+        (item) => item.identity === sourceIdentity,
+      );
+      if (updated && selectedIdentity === sourceIdentity) {
+        draftBase = {
+          identity: sourceIdentity,
+          fingerprint: updated.fingerprint,
+          value: updated.value,
+        };
+        retainActiveResourceDraft();
+      }
+      connectionPicker = null;
+      await tick();
+      document
+        .getElementById(
+          `board-port-${encodeURIComponent(sourceIdentity)}-${encodeURIComponent(elementId)}`,
+        )
+        ?.focus();
     } catch (cause) {
       error = classifyError(cause, { source: "vault:connect" });
+    } finally {
+      connectionSaving = false;
     }
   }
 
@@ -1736,14 +4020,26 @@ export function createBlueprintWorkspaceController() {
       return;
     if ((event.target as Element).closest("input, select, textarea")) return;
     event.preventDefault();
-    const unit =
-      event.deltaMode === 1
-        ? 16
-        : event.deltaMode === 2
-          ? graphViewportSize.height
-          : 1;
-    graphPanX -= event.deltaX * unit;
-    graphPanY -= event.deltaY * unit;
+    const bounds = graphViewportElement?.getBoundingClientRect();
+    const anchor = bounds
+      ? { x: event.clientX - bounds.left, y: event.clientY - bounds.top }
+      : { x: graphViewportSize.width / 2, y: graphViewportSize.height / 2 };
+    const next = applyWheelGesture(
+      { zoom: graphZoom, panX: graphPanX, panY: graphPanY },
+      {
+        deltaX: event.deltaX,
+        deltaY: event.deltaY,
+        deltaMode: event.deltaMode,
+        ctrlKey: event.ctrlKey,
+        metaKey: event.metaKey,
+        shiftKey: event.shiftKey,
+        viewportHeight: graphViewportSize.height,
+        anchor,
+      },
+    );
+    graphZoom = next.zoom;
+    graphPanX = next.panX;
+    graphPanY = next.panY;
     scheduleSessionSave();
   }
 
@@ -1753,22 +4049,46 @@ export function createBlueprintWorkspaceController() {
     scheduleSessionSave();
   }
 
+  function viewportCenterAnchor(): { x: number; y: number } {
+    return {
+      x: graphViewportSize.width / 2,
+      y: graphViewportSize.height / 2,
+    };
+  }
+
   function zoomGraphOut(): void {
-    graphZoom = Math.max(0.1, graphZoom - 0.1);
-    scheduleSessionSave();
+    setGraphZoom(stepZoomLevel(graphZoom, "out"), viewportCenterAnchor());
   }
 
   function zoomGraphIn(): void {
-    graphZoom = Math.min(1.6, graphZoom + 0.1);
+    setGraphZoom(stepZoomLevel(graphZoom, "in"), viewportCenterAnchor());
+  }
+
+  function setGraphZoomPreset(zoom: number): void {
+    setGraphZoom(zoom, viewportCenterAnchor());
+  }
+
+  function setGraphZoom(zoom: number, anchor: { x: number; y: number }): void {
+    const result = zoomBoardAt(
+      { zoom: graphZoom, panX: graphPanX, panY: graphPanY },
+      zoom,
+      anchor,
+    );
+    graphZoom = result.zoom;
+    graphPanX = result.panX;
+    graphPanY = result.panY;
     scheduleSessionSave();
   }
 
   function resetGraphViewport(): void {
-    fitPageNodes(pageFlow?.nodes ?? []);
+    fitPageNodes([
+      ...(pageFlow?.nodes ?? []),
+      ...(atlasScope === "overview" ? supplementaryProjection.cards : []),
+    ]);
   }
 
   function fitPageNodes(
-    nodes: readonly { x: number; y: number; height: number }[],
+    nodes: readonly { x: number; y: number; height: number; width?: number }[],
   ): void {
     if (nodes.length) {
       let left = Infinity;
@@ -1778,7 +4098,7 @@ export function createBlueprintWorkspaceController() {
       for (const node of nodes) {
         left = Math.min(left, node.x);
         top = Math.min(top, node.y);
-        right = Math.max(right, node.x + PAGE_FLOW_WIDTH);
+        right = Math.max(right, node.x + (node.width ?? PAGE_FLOW_WIDTH));
         bottom = Math.max(bottom, node.y + node.height);
       }
       const width = Math.max(1, graphViewportSize.width - 120);
@@ -1806,10 +4126,14 @@ export function createBlueprintWorkspaceController() {
     const identities = new Set(
       groupSelection.length ? groupSelection : [selectedIdentity],
     );
-    fitPageNodes(
-      pageFlow?.nodes.filter((node) => identities.has(node.page.identity)) ??
-        [],
-    );
+    fitPageNodes([
+      ...(pageFlow?.nodes.filter((node) =>
+        identities.has(node.page.identity),
+      ) ?? []),
+      ...supplementaryProjection.cards.filter((card) =>
+        identities.has(card.resource.identity),
+      ),
+    ]);
   }
 
   function resetGraphZoom(): void {
@@ -1851,7 +4175,31 @@ export function createBlueprintWorkspaceController() {
     canvasTool = "select";
   }
 
+  function arrangeSelection(): void {
+    if (boardBlocked || groupSelection.length < 2) return;
+    const items = [
+      ...(pageFlow?.nodes ?? []).map((node) => ({
+        identity: node.page.identity,
+        x: node.x,
+        y: node.y,
+        width: PAGE_FLOW_WIDTH,
+        height: node.height,
+      })),
+      ...supplementaryProjection.cards.map((card) => ({
+        identity: card.resource.identity,
+        x: card.x,
+        y: card.y,
+        width: card.width,
+        height: card.height,
+      })),
+    ].filter((item) => groupSelection.includes(item.identity));
+    if (items.length !== groupSelection.length) return;
+    layoutPositions = { ...layoutPositions, ...arrangeBoardItems(items) };
+    scheduleBoardSave();
+  }
+
   function alignPageSelection(axis: "left" | "top"): void {
+    if (boardBlocked) return;
     const selectedNodes =
       pageFlow?.nodes.filter((node) =>
         groupSelection.includes(node.page.identity),
@@ -1873,10 +4221,11 @@ export function createBlueprintWorkspaceController() {
         ]),
       ),
     };
-    scheduleLayoutSave();
+    scheduleBoardSave();
   }
 
   function distributePageSelection(): void {
+    if (boardBlocked) return;
     const selectedNodes = [
       ...(pageFlow?.nodes.filter((node) =>
         groupSelection.includes(node.page.identity),
@@ -1898,7 +4247,7 @@ export function createBlueprintWorkspaceController() {
         ]),
       ),
     };
-    scheduleLayoutSave();
+    scheduleBoardSave();
   }
 
   function toggleGraphFocus(): void {
@@ -1910,11 +4259,23 @@ export function createBlueprintWorkspaceController() {
   }
 
   function activateGraphNode(identity: string, event: MouseEvent): void {
+    if (suppressGraphNodeClick) {
+      suppressGraphNodeClick = false;
+      return;
+    }
     if (event.shiftKey || groupSelectMode) {
+      if (
+        !groupSelection.length &&
+        selectedIdentity &&
+        selectedIdentity !== identity
+      )
+        groupSelection = [selectedIdentity];
       toggleGroupSelection(identity);
     } else if (event.detail > 1) {
+      groupSelection = [];
       navigateResource(identity);
     } else {
+      groupSelection = [];
       selectAtlasResource(identity);
     }
   }
@@ -1925,13 +4286,27 @@ export function createBlueprintWorkspaceController() {
   ): void {
     if (event.key !== "Enter" && event.key !== " ") return;
     event.preventDefault();
-    if (event.shiftKey || groupSelectMode) toggleGroupSelection(identity);
-    else if (event.key === "Enter") navigateResource(identity);
+    if (event.shiftKey || groupSelectMode) {
+      if (
+        !groupSelection.length &&
+        selectedIdentity &&
+        selectedIdentity !== identity
+      )
+        groupSelection = [selectedIdentity];
+      toggleGroupSelection(identity);
+    } else if (event.key === "Enter") navigateResource(identity);
     else selectAtlasResource(identity);
   }
 
   function dismissCommandPaletteBackdrop(event: MouseEvent): void {
-    if (event.target === event.currentTarget) commandPaletteOpen = false;
+    if (event.target === event.currentTarget) closeCommandPalette();
+  }
+
+  function closeCommandPalette(): void {
+    commandPaletteOpen = false;
+    const opener = commandOpener;
+    commandOpener = null;
+    if (opener?.isConnected) requestAnimationFrame(() => opener.focus());
   }
 
   function dismissConflictReview(): void {
@@ -1945,11 +4320,32 @@ export function createBlueprintWorkspaceController() {
   async function savePageChildren(
     children: readonly Record<string, unknown>[],
   ): Promise<void> {
-    await saveResourcePatch({ children });
+    if (
+      !selected ||
+      (selected.kind !== "page" && selected.kind !== "component")
+    )
+      return;
+    const field = compositionField(selected.kind, selected.value);
+    const existing = selected.value[field];
+    if (existing !== undefined && !isBlueprintCompositionTree(existing)) {
+      error = classifyError(
+        new ApplicationError(
+          "COMPOSITION_INVALID",
+          "The composition contains invalid rows. Repair it in Advanced JSON before editing.",
+        ),
+        { source: "vault:board-row" },
+      );
+      return;
+    }
+    await saveResourcePatch({ [field]: children });
   }
 
   async function savePageCompositionDraft(): Promise<void> {
-    if (!selected || selected.kind !== "page") return;
+    if (
+      !selected ||
+      (selected.kind !== "page" && selected.kind !== "component")
+    )
+      return;
     try {
       const parsed: unknown = JSON.parse(compositionDraft);
       if (
@@ -2069,12 +4465,40 @@ export function createBlueprintWorkspaceController() {
   }
 
   async function savePageDetails(): Promise<void> {
-    if (!selected || selected.kind !== "page" || !pageRouteDraft.trim()) return;
+    if (!selected || selected.kind !== "page") return;
     await saveResourcePatch({
-      route: pageRouteDraft.trim(),
+      ...(selected.value.presentation === "overlay"
+        ? {}
+        : { route: pageRouteDraft.trim() }),
       purpose: pagePurposeDraft.trim(),
       access: pageAccessDraft,
     });
+  }
+
+  async function savePageRequires(requires: readonly string[]): Promise<void> {
+    if (!selected || selected.kind !== "page") return;
+    await saveResourcePatch({
+      requires: requires.map((item) => item.trim()).filter(Boolean),
+    });
+  }
+
+  async function savePageRequirements(
+    requirements: readonly string[],
+  ): Promise<void> {
+    if (!selected || selected.kind !== "page") return;
+    await saveResourcePatch({
+      requirements: requirements.map((item) => item.trim()).filter(Boolean),
+    });
+  }
+
+  async function saveComponentOverviewField(
+    field: "category" | "description",
+    value: string,
+  ): Promise<void> {
+    if (!selected || selected.kind !== "component") return;
+    const normalized = value.trim();
+    if (normalized === String(selected.value[field] ?? "")) return;
+    await saveResourcePatch({ [field]: normalized });
   }
 
   async function updateSelectedPagesAccess(access: string): Promise<void> {
@@ -2110,12 +4534,18 @@ export function createBlueprintWorkspaceController() {
     }
   }
 
-  async function addPagePrimitive(): Promise<void> {
-    if (!selected || selected.kind !== "page") return;
+  async function addPagePrimitive(): Promise<string | undefined> {
+    if (
+      !selected ||
+      (selected.kind !== "page" && selected.kind !== "component")
+    )
+      return undefined;
+    const element = createPagePrimitive();
     await savePageChildren(
-      addBlueprintCompositionElement(pageChildren, null, createPagePrimitive()),
+      addBlueprintCompositionElement(pageChildren, null, element),
     );
     newPrimitiveText = "";
+    return String(element.id);
   }
 
   function createPagePrimitive(): Record<string, unknown> {
@@ -2129,6 +4559,7 @@ export function createBlueprintWorkspaceController() {
     };
     if (
       [
+        "div",
         "section",
         "container",
         "stack",
@@ -2264,14 +4695,37 @@ export function createBlueprintWorkspaceController() {
       ? (selected.value[field] as unknown[])
       : [];
     if (
-      items.some(
-        (item) =>
-          typeof item === "string" &&
-          item.toLowerCase() === name.trim().toLowerCase(),
-      )
+      items.some((item) => {
+        const label =
+          typeof item === "string"
+            ? item
+            : item && typeof item === "object" && !Array.isArray(item)
+              ? (item as Record<string, unknown>).name
+              : null;
+        return (
+          typeof label === "string" &&
+          label.toLowerCase() === name.trim().toLowerCase()
+        );
+      })
     )
       return;
-    await saveResourcePatch({ [field]: [...items, name.trim()] });
+    if (field === "variants") {
+      const used = new Set(
+        componentVariantOptions(items).map((item) => item.id),
+      );
+      const stem =
+        name
+          .trim()
+          .toLowerCase()
+          .replace(/[^a-z0-9._-]+/g, "-")
+          .replace(/^-+|-+$/g, "")
+          .slice(0, 80) || "variant";
+      let id = stem;
+      for (let suffix = 2; used.has(id); suffix++) id = `${stem}-${suffix}`;
+      await saveResourcePatch({
+        variants: [...items, { id, name: name.trim(), edits: [] }],
+      });
+    } else await saveResourcePatch({ [field]: [...items, name.trim()] });
   }
 
   async function setComponentToken(
@@ -2318,6 +4772,110 @@ export function createBlueprintWorkspaceController() {
       !Array.isArray(selected.value[field])
     )
       return;
+    if (field === "variants") {
+      if (!snapshot) return;
+      const item = (selected.value.variants as unknown[])[index];
+      const variantId =
+        typeof item === "string"
+          ? item
+          : item &&
+              typeof item === "object" &&
+              !Array.isArray(item) &&
+              typeof (item as Record<string, unknown>).id === "string"
+            ? (item as Record<string, string>).id
+            : null;
+      if (!variantId) return;
+      const uses = snapshot.resources
+        .map((resource) => ({
+          resource,
+          result: replaceComponentVariantReferences(
+            resource.value,
+            selected!.id,
+            variantId,
+            "",
+          ),
+        }))
+        .filter((item) => item.result.count > 0);
+      const count = uses.reduce((sum, item) => sum + item.result.count, 0);
+      let replacement = "";
+      if (count) {
+        const choices = componentVariantOptions(selected.value.variants).filter(
+          (option) => option.id !== variantId,
+        );
+        const answer = window.prompt(
+          `This variant is used by ${count} instance${count === 1 ? "" : "s"}. Enter Base or a replacement variant ID: ${choices.map((option) => option.id).join(", ")}`,
+          "Base",
+        );
+        if (answer === null) return;
+        replacement =
+          answer.trim().toLowerCase() === "base" ? "" : answer.trim();
+        if (
+          replacement &&
+          !choices.some((option) => option.id === replacement)
+        ) {
+          error = classifyError(
+            new ApplicationError(
+              "VARIANT_MISSING",
+              "Choose Base or an existing replacement variant ID.",
+            ),
+            { source: "vault:variant" },
+          );
+          return;
+        }
+      } else if (!window.confirm("Delete this variant?")) return;
+      const patches = snapshot.resources.flatMap((resource) => {
+        const changed = replaceComponentVariantReferences(
+          resource.value,
+          selected!.id,
+          variantId,
+          replacement,
+        );
+        const value = changed.value as Readonly<Record<string, unknown>>;
+        const patch: Record<string, unknown> = {};
+        if (changed.count)
+          for (const key of ["children", "composition", "variants"])
+            if (value[key] !== resource.value[key]) patch[key] = value[key];
+        if (resource.identity === selected!.identity)
+          patch.variants = (
+            Array.isArray(value.variants)
+              ? value.variants
+              : (selected!.value.variants as unknown[])
+          ).filter((_, itemIndex) => itemIndex !== index);
+        return Object.keys(patch).length
+          ? [
+              {
+                identity: resource.identity,
+                expectedFingerprint: resource.fingerprint,
+                patch,
+              },
+            ]
+          : [];
+      });
+      try {
+        const result = await applyBlueprintResourcePatches(
+          snapshot.handle,
+          patches,
+        );
+        snapshot = result.snapshot;
+        if (result.conflict) await compareConflict(result.conflict.id);
+        else {
+          const refreshed = result.snapshot.resources.find(
+            (resource) => resource.identity === selected?.identity,
+          );
+          if (refreshed) {
+            draftBase = {
+              identity: refreshed.identity,
+              fingerprint: refreshed.fingerprint,
+              value: refreshed.value,
+            };
+            retainActiveResourceDraft();
+          }
+        }
+      } catch (cause) {
+        error = classifyError(cause, { source: "vault:variant" });
+      }
+      return;
+    }
     await saveResourcePatch({
       [field]: selected.value[field].filter(
         (_, itemIndex) => itemIndex !== index,
@@ -2339,11 +4897,144 @@ export function createBlueprintWorkspaceController() {
       return;
     const items = [...selected.value[field]];
     const old = items[index];
-    if (typeof old === "string") items[index] = name.trim();
+    if (typeof old === "string")
+      items[index] =
+        field === "variants"
+          ? { id: old, name: name.trim(), edits: [] }
+          : name.trim();
     else if (old && typeof old === "object" && !Array.isArray(old))
       items[index] = { ...old, name: name.trim() };
     else return;
     await saveResourcePatch({ [field]: items });
+  }
+
+  function selectedVariantEdits(): readonly unknown[] | null {
+    if (
+      !selected ||
+      selected.kind !== "component" ||
+      !Array.isArray(selected.value.variants)
+    )
+      return null;
+    const item = selected.value.variants[variantEditIndex];
+    if (typeof item === "string") return [];
+    if (!item || typeof item !== "object" || Array.isArray(item)) return null;
+    const edits = (item as Record<string, unknown>).edits;
+    return edits === undefined ? [] : Array.isArray(edits) ? edits : null;
+  }
+
+  function variantOutline(): {
+    id: string;
+    depth: number;
+    label: string;
+    kind: string;
+  }[] {
+    if (!selected || selected.kind !== "component") return [];
+    const base =
+      selected.value[compositionField(selected.kind, selected.value)] ?? [];
+    const edits = selectedVariantEdits();
+    return isBlueprintCompositionTree(base) && edits
+      ? collectionTemplateRows(resolveComponentVariant(base, edits).children)
+      : [];
+  }
+
+  async function appendVariantEdit(): Promise<void> {
+    if (
+      !selected ||
+      selected.kind !== "component" ||
+      !Array.isArray(selected.value.variants)
+    )
+      return;
+    const edits = selectedVariantEdits();
+    if (!edits || !variantOutline().some((row) => row.id === variantEditTarget))
+      return;
+    if (variantEditKind !== "hide" && !variantEditValue.trim()) return;
+    const variants = [...selected.value.variants];
+    const item = variants[variantEditIndex];
+    const variant =
+      typeof item === "string"
+        ? { id: item, name: item }
+        : item && typeof item === "object" && !Array.isArray(item)
+          ? (item as Record<string, unknown>)
+          : null;
+    if (!variant) return;
+    let edit: Record<string, unknown>;
+    if (variantEditKind === "insertAfter") {
+      const used = new Set<string>();
+      const collect = (value: unknown): void => {
+        if (Array.isArray(value)) {
+          value.forEach(collect);
+          return;
+        }
+        if (!value || typeof value !== "object") return;
+        const row = value as Record<string, unknown>;
+        if (typeof row.id === "string") used.add(row.id);
+        for (const key of [
+          "children",
+          "composition",
+          "itemTemplate",
+          "variants",
+          "edits",
+          "row",
+        ])
+          collect(row[key]);
+      };
+      collect(selected.value);
+      let id: string;
+      do {
+        primitiveCounter++;
+        id = `variant-row-${Date.now().toString(36)}-${primitiveCounter.toString(36)}`;
+      } while (used.has(id));
+      edit = {
+        type: "insertAfter",
+        target: variantEditTarget,
+        row: { id, type: "text", props: { text: variantEditValue.trim() } },
+      };
+    } else if (variantEditKind === "props") {
+      try {
+        const props: unknown = JSON.parse(variantEditValue);
+        if (!props || typeof props !== "object" || Array.isArray(props))
+          throw new Error("Prop overrides must be a JSON object.");
+        edit = { type: "update", target: variantEditTarget, props };
+      } catch (cause) {
+        error = classifyError(cause, { source: "vault:variant" });
+        return;
+      }
+    } else
+      edit = {
+        type: variantEditKind,
+        target: variantEditTarget,
+        ...(variantEditKind === "update"
+          ? { label: variantEditValue.trim() }
+          : {}),
+      };
+    variants[variantEditIndex] = { ...variant, edits: [...edits, edit] };
+    await saveResourcePatch({ variants });
+  }
+
+  async function resetVariantEdit(index: number): Promise<void> {
+    if (
+      !selected ||
+      selected.kind !== "component" ||
+      !Array.isArray(selected.value.variants)
+    )
+      return;
+    const edits = selectedVariantEdits();
+    const item = selected.value.variants[variantEditIndex];
+    if (
+      !edits ||
+      index < 0 ||
+      index >= edits.length ||
+      !item ||
+      typeof item !== "object" ||
+      Array.isArray(item)
+    )
+      return;
+    const variants = [...selected.value.variants];
+    variants[variantEditIndex] = {
+      ...item,
+      edits: edits.filter((_, itemIndex) => itemIndex !== index),
+    };
+    await saveResourcePatch({ variants });
   }
 
   async function duplicateComponentNamedItem(
@@ -2358,6 +5049,23 @@ export function createBlueprintWorkspaceController() {
       return;
     const items = [...selected.value[field]];
     const old = items[index];
+    if (
+      field === "variants" &&
+      old &&
+      typeof old === "object" &&
+      !Array.isArray(old) &&
+      Array.isArray((old as Record<string, unknown>).edits) &&
+      ((old as Record<string, unknown>).edits as unknown[]).length
+    ) {
+      error = classifyError(
+        new ApplicationError(
+          "VARIANT_DUPLICATE_UNSUPPORTED",
+          "Variants with edits cannot yet be duplicated safely.",
+        ),
+        { source: "vault:variant" },
+      );
+      return;
+    }
     const copy =
       typeof old === "string"
         ? old + " copy"
@@ -2537,6 +5245,16 @@ export function createBlueprintWorkspaceController() {
     for (const child of nested) {
       for (const id of subtreeElementIds(child)) ids.add(id);
     }
+    if (
+      element.itemTemplate &&
+      typeof element.itemTemplate === "object" &&
+      !Array.isArray(element.itemTemplate)
+    ) {
+      for (const id of subtreeElementIds(
+        element.itemTemplate as Record<string, unknown>,
+      ))
+        ids.add(id);
+    }
     return ids;
   }
 
@@ -2556,14 +5274,123 @@ export function createBlueprintWorkspaceController() {
     const removedElement = compositionElementById(pageChildren, childId);
     if (!removedElement || !selected) return;
     const removedIds = subtreeElementIds(removedElement);
+    const sourceInteractions = Array.isArray(selected.value.interactions)
+      ? selected.value.interactions
+      : [];
+    const isRemovedSource = (item: unknown) => {
+      if (!item || typeof item !== "object" || Array.isArray(item))
+        return false;
+      const interaction = item as Record<string, unknown>;
+      return (
+        (typeof interaction.source === "string" &&
+          removedIds.has(interaction.source)) ||
+        (Array.isArray(interaction.sourcePath) &&
+          typeof interaction.sourcePath[0] === "string" &&
+          removedIds.has(interaction.sourcePath[0]))
+      );
+    };
+    const affected = sourceInteractions.filter(isRemovedSource).length;
+    if (
+      affected > 0 &&
+      !window.confirm(
+        `Delete this element and remove ${affected} associated interaction${affected === 1 ? "" : "s"}?`,
+      )
+    )
+      return;
     const interactions = Array.isArray(selected.value.interactions)
-      ? (selected.value.interactions as Record<string, unknown>[]).filter(
-          (interaction) =>
-            typeof interaction.source !== "string" ||
-            !removedIds.has(interaction.source),
+      ? sourceInteractions.filter(
+          (interaction) => !isRemovedSource(interaction),
         )
       : [];
-    await saveResourcePatch({ children, interactions });
+    const field = compositionField(selected.kind, selected.value);
+    if (
+      selected.value[field] !== undefined &&
+      !isBlueprintCompositionTree(selected.value[field])
+    )
+      return;
+    await saveResourcePatch({
+      [field]: children,
+      ...(Array.isArray(selected.value.interactions) ? { interactions } : {}),
+    });
+  }
+
+  async function duplicatePagePrimitive(childId: string): Promise<void> {
+    if (
+      !selected ||
+      (selected.kind !== "page" && selected.kind !== "component")
+    )
+      return;
+    const interactions = Array.isArray(selected.value.interactions)
+      ? selected.value.interactions
+      : [];
+    const copied = duplicateBlueprintCompositionElement(
+      pageChildren,
+      interactions,
+      childId,
+    );
+    if (!copied) {
+      error = classifyError(
+        new ApplicationError(
+          "COMPOSITION_INVALID",
+          "This element cannot be duplicated because its IDs are incomplete or repeated.",
+        ),
+        { source: "vault:composition-duplicate" },
+      );
+      return;
+    }
+    const field = compositionField(selected.kind, selected.value);
+    await saveResourcePatch({
+      [field]: copied.children,
+      ...(Array.isArray(selected.value.interactions)
+        ? { interactions: copied.interactions }
+        : {}),
+    });
+  }
+
+  async function reorderPageComposition(
+    sourceId: string,
+    targetId: string,
+  ): Promise<void> {
+    if (
+      !selected ||
+      (selected.kind !== "page" && selected.kind !== "component") ||
+      sourceId === targetId
+    )
+      return;
+    const reorder = (
+      items: readonly Record<string, unknown>[],
+    ): Record<string, unknown>[] | null => {
+      const sourceIndex = items.findIndex((item) => item.id === sourceId);
+      const targetIndex = items.findIndex((item) => item.id === targetId);
+      if (sourceIndex !== -1 && targetIndex !== -1) {
+        const result = [...items];
+        const [source] = result.splice(sourceIndex, 1);
+        if (!source) return null;
+        const nextTargetIndex = result.findIndex(
+          (item) => item.id === targetId,
+        );
+        result.splice(nextTargetIndex, 0, source);
+        return result;
+      }
+      for (let index = 0; index < items.length; index += 1) {
+        const item = items[index];
+        if (!item || !Array.isArray(item.children)) continue;
+        const nested = item.children.filter(
+          (child): child is Record<string, unknown> =>
+            Boolean(child) &&
+            typeof child === "object" &&
+            !Array.isArray(child),
+        );
+        const reordered = reorder(nested);
+        if (reordered)
+          return items.map((entry, entryIndex) =>
+            entryIndex === index ? { ...entry, children: reordered } : entry,
+          );
+      }
+      return null;
+    };
+    const children = reorder(pageChildren);
+    if (children) await savePageChildren(children);
   }
 
   async function addNestedPagePrimitive(parentId: string): Promise<void> {
@@ -2632,6 +5459,7 @@ export function createBlueprintWorkspaceController() {
       "table",
       "avatar",
       "badge",
+      "div",
       "section",
       "container",
       "stack",
@@ -2726,7 +5554,16 @@ export function createBlueprintWorkspaceController() {
           },
         )
       : [];
-    await saveResourcePatch({ children, interactions });
+    const field = compositionField(selected.kind, selected.value);
+    if (
+      selected.value[field] !== undefined &&
+      !isBlueprintCompositionTree(selected.value[field])
+    )
+      return;
+    await saveResourcePatch({
+      [field]: children,
+      ...(Array.isArray(selected.value.interactions) ? { interactions } : {}),
+    });
   }
 
   async function addNavigationButton(): Promise<void> {
@@ -2829,22 +5666,71 @@ export function createBlueprintWorkspaceController() {
         readBlueprintSession(handle),
       ]);
       layoutPositions = { ...layout.positions };
+      legacyPositions = { ...layout.positions };
       savedViews = [...layout.savedViews];
       visualGroups = [...layout.visualGroups];
+      boardRead = null;
+      boardDirty = false;
+      boardBlocked = false;
+      try {
+        const loaded = await readBlueprintBoard(handle);
+        if (snapshot?.handle !== handle) return;
+        boardRead = loaded;
+        layoutPositions = { ...loaded.board.positions };
+      } catch (cause) {
+        error = classifyError(cause, { source: "vault:read-board" });
+      }
+      boardPresentationReady = true;
       graphZoom = session.zoom;
       graphPanX = session.panX;
       graphPanY = session.panY;
       resourceViewports = { ...session.resourceViewports };
+      expandedBoardRows = { ...session.expandedRows };
+      collapsedFrames = { ...session.collapsedFrames };
       openResourceTabs = session.openTabs.filter((identity) =>
         snapshot?.resources.some((resource) => resource.identity === identity),
       );
       await tick();
-      if (snapshot?.handle === handle && atlasScope === "overview") {
-        resetGraphViewport();
+      if (
+        snapshot?.handle === handle &&
+        atlasScope === "overview" &&
+        !session.persisted
+      ) {
+        const entry = snapshot.entry;
+        const initial = new Set(entry ? [entry] : []);
+        for (const edge of pageFlow?.edges ?? []) {
+          if (edge.source === entry) initial.add(edge.target);
+        }
+        const nodes = pageFlow?.nodes ?? [];
+        const entryNodes = nodes.filter((node) =>
+          initial.has(node.page.identity),
+        );
+        fitPageNodes(
+          entryNodes.length
+            ? entryNodes
+            : [...nodes, ...supplementaryProjection.cards],
+        );
       }
     } catch (cause) {
       error = classifyError(cause, { source: "vault:restore-presentation" });
     }
+  }
+
+  function reconcileSessionResources(): void {
+    if (!snapshot) return;
+    const available = new Set(
+      snapshot.resources.map((resource) => resource.identity),
+    );
+    if (selectedIdentity && !available.has(selectedIdentity))
+      selectedIdentity = "";
+    openResourceTabs = openResourceTabs.filter((identity) =>
+      available.has(identity),
+    );
+    resourceViewports = Object.fromEntries(
+      Object.entries(resourceViewports).filter(([identity]) =>
+        openResourceTabs.includes(identity),
+      ),
+    );
   }
 
   function scheduleSessionSave(): void {
@@ -2853,15 +5739,25 @@ export function createBlueprintWorkspaceController() {
     if (sessionSaveTimer !== null) clearTimeout(sessionSaveTimer);
     sessionSaveTimer = setTimeout(() => {
       if (!snapshot) return;
+      const available = new Set(
+        snapshot.resources.map((resource) => resource.identity),
+      );
+      const tabs = openResourceTabs
+        .filter((identity) => available.has(identity))
+        .slice(-16);
       void saveBlueprintSession(snapshot.handle, {
         version: 1,
         zoom: graphZoom,
         panX: graphPanX,
         panY: graphPanY,
-        selectedIdentity: selectedIdentity || null,
-        openTabs: openResourceTabs.slice(-16),
+        selectedIdentity: available.has(selectedIdentity)
+          ? selectedIdentity
+          : null,
+        openTabs: tabs,
+        expandedRows: expandedBoardRows,
+        collapsedFrames,
         resourceViewports: Object.fromEntries(
-          openResourceTabs.slice(-16).flatMap((identity) => {
+          tabs.flatMap((identity) => {
             const viewport = resourceViewports[identity];
             return viewport ? [[identity, viewport]] : [];
           }),
@@ -2879,13 +5775,117 @@ export function createBlueprintWorkspaceController() {
       if (!snapshot) return;
       void saveBlueprintLayout(snapshot.handle, {
         version: 1,
-        positions: layoutPositions,
+        positions: legacyPositions,
         savedViews,
         visualGroups,
       }).catch((cause: unknown) => {
         error = classifyError(cause, { source: "vault:save-layout" });
       });
     }, 300);
+  }
+
+  function scheduleBoardSave(): void {
+    if (!snapshot) return;
+    boardDirty = true;
+    if (boardSaveTimer !== null) clearTimeout(boardSaveTimer);
+    boardSaveTimer = setTimeout(() => {
+      boardSaveTimer = null;
+      void flushBoardSave();
+    }, 300);
+  }
+
+  async function flushBoardSave(): Promise<boolean> {
+    if (boardSavePromise) {
+      const pending = boardSavePromise;
+      const saved = await pending;
+      if (boardSavePromise === pending) boardSavePromise = null;
+      return saved ? flushBoardSave() : false;
+    }
+    if (!boardDirty) return true;
+    if (boardBlocked || !snapshot) return false;
+    const handle = snapshot.handle;
+    const board = currentBoardDraft();
+    const expectedFingerprint = boardRead?.fingerprint ?? null;
+    boardDirty = false;
+    const operation = (async () => {
+      try {
+        const result = await saveBlueprintBoard(
+          handle,
+          board,
+          expectedFingerprint,
+        );
+        if (snapshot?.handle !== handle) return false;
+        if (result.snapshot.revision >= snapshot.revision)
+          snapshot = result.snapshot;
+        if (result.conflict) {
+          const hasNewerEdits = boardDirty;
+          boardDirty = true;
+          boardBlocked = true;
+          await compareConflict(result.conflict.id);
+          if (hasNewerEdits)
+            mergeText = JSON.stringify(currentBoardDraft(), null, 2);
+          return false;
+        }
+        if (!result.board) throw new Error("Board save returned no board.");
+        boardRead =
+          boardDirty && boardRead
+            ? {
+                ...boardRead,
+                fingerprint: result.board.fingerprint,
+                fromLegacy: false,
+              }
+            : result.board;
+        return true;
+      } catch (cause) {
+        boardDirty = true;
+        error = classifyError(cause, { source: "vault:save-board" });
+        return false;
+      }
+    })();
+    boardSavePromise = operation;
+    const saved = await operation;
+    if (boardSavePromise === operation) boardSavePromise = null;
+    if (saved && boardDirty) return flushBoardSave();
+    return saved;
+  }
+
+  function currentBoardDraft() {
+    const prior = boardRead?.board ?? { version: 1, positions: {}, frames: [] };
+    const positions = Object.fromEntries(
+      Object.entries(layoutPositions).map(([identity, position]) => [
+        identity,
+        { ...prior.positions[identity], x: position.x, y: position.y },
+      ]),
+    );
+    return { ...prior, positions: { ...prior.positions, ...positions } };
+  }
+
+  async function refreshBoard(handle: string): Promise<void> {
+    if (
+      boardDirty ||
+      boardSavePromise ||
+      graphNodeDrag ||
+      frameDrag ||
+      frameResize ||
+      boardBlocked
+    )
+      return;
+    try {
+      const loaded = await readBlueprintBoard(handle);
+      if (
+        snapshot?.handle !== handle ||
+        boardDirty ||
+        boardSavePromise ||
+        graphNodeDrag ||
+        frameDrag ||
+        frameResize
+      )
+        return;
+      boardRead = loaded;
+      layoutPositions = { ...loaded.board.positions };
+    } catch (cause) {
+      error = classifyError(cause, { source: "vault:read-board" });
+    }
   }
 
   function saveNamedView(): void {
@@ -2918,7 +5918,6 @@ export function createBlueprintWorkspaceController() {
     else if (lens === "documentation" || lens === "requirements")
       navigateAtlasScope("documentation");
     if (view.focusIdentity) navigateResource(view.focusIdentity);
-    scheduleLayoutSave();
   }
 
   function toggleGroupSelection(identity: string): void {
@@ -2927,22 +5926,311 @@ export function createBlueprintWorkspaceController() {
       : [...groupSelection, identity].slice(-100);
   }
 
+  function toggleFrameCollapsed(id: string): void {
+    collapsedFrames = { ...collapsedFrames, [id]: !collapsedFrames[id] };
+    scheduleSessionSave();
+  }
+
   function createVisualGroup(): void {
-    if (!newVisualGroupName.trim() || groupSelection.length < 2) return;
-    const group: BlueprintVisualGroup = {
-      id: `group-${Date.now().toString(36)}`,
-      name: newVisualGroupName.trim(),
-      members: groupSelection,
+    if (boardBlocked || !newVisualGroupName.trim() || groupSelection.length < 1)
+      return;
+    const nodes = [
+      ...(pageFlow?.nodes ?? []).map((node) => ({
+        identity: node.page.identity,
+        x: node.x,
+        y: node.y,
+        width: PAGE_FLOW_WIDTH,
+        height: node.height,
+      })),
+      ...supplementaryProjection.cards.map((card) => ({
+        identity: card.resource.identity,
+        x: card.x,
+        y: card.y,
+        width: card.width,
+        height: card.height,
+      })),
+    ].filter((node) => groupSelection.includes(node.identity));
+    if (nodes.length !== groupSelection.length) return;
+    const prior = boardRead ?? {
+      board: { version: 1, positions: {}, frames: [] },
+      fingerprint: null,
+      fromLegacy: true,
     };
-    visualGroups = [...visualGroups, group].slice(-64);
+    const id = `frame-${Date.now().toString(36)}`;
+    const left = Math.min(...nodes.map((node) => node.x)) - 24;
+    const top = Math.min(...nodes.map((node) => node.y)) - 24;
+    const right = Math.max(...nodes.map((node) => node.x + node.width)) + 24;
+    const bottom = Math.max(...nodes.map((node) => node.y + node.height)) + 24;
+    const positions = { ...prior.board.positions };
+    for (const node of nodes) {
+      positions[node.identity] = {
+        ...positions[node.identity],
+        x: node.x,
+        y: node.y,
+        parentFrameId: id,
+      };
+    }
+    boardRead = {
+      ...prior,
+      board: {
+        ...prior.board,
+        positions,
+        frames: [
+          ...prior.board.frames,
+          {
+            id,
+            name: newVisualGroupName.trim(),
+            x: left,
+            y: top,
+            width: right - left,
+            height: bottom - top,
+          },
+        ],
+      },
+    };
     groupSelection = [];
     newVisualGroupName = "";
-    scheduleLayoutSave();
+    scheduleBoardSave();
   }
 
   function removeVisualGroup(groupId: string): void {
-    visualGroups = visualGroups.filter((group) => group.id !== groupId);
-    scheduleLayoutSave();
+    if (boardBlocked || !boardRead) return;
+    const parent = boardRead.board.frames.find((frame) => frame.id === groupId);
+    if (!parent) return;
+    const reparent = (item: { readonly parentFrameId?: string | null }) =>
+      item.parentFrameId === groupId
+        ? (parent.parentFrameId ?? null)
+        : (item.parentFrameId ?? null);
+    const positions = Object.fromEntries(
+      Object.entries(boardRead.board.positions).map(([identity, position]) => [
+        identity,
+        { ...position, parentFrameId: reparent(position) },
+      ]),
+    );
+    const frames = boardRead.board.frames
+      .filter((frame) => frame.id !== groupId)
+      .map((frame) => ({
+        ...frame,
+        parentFrameId: reparent(frame),
+      }));
+    boardRead = {
+      ...boardRead,
+      board: { ...boardRead.board, positions, frames },
+    };
+    scheduleBoardSave();
+  }
+
+  function fitFrame(id: string): void {
+    if (boardBlocked || !boardRead) return;
+    const sizes = Object.fromEntries([
+      ...(pageFlow?.nodes ?? []).map(
+        (node) =>
+          [
+            node.page.identity,
+            { width: PAGE_FLOW_WIDTH, height: node.height },
+          ] as const,
+      ),
+      ...supplementaryProjection.cards.map(
+        (card) =>
+          [
+            card.resource.identity,
+            { width: card.width, height: card.height },
+          ] as const,
+      ),
+    ]);
+    const fitted = fitFrameToContents(currentBoardDraft(), id, sizes);
+    if (!fitted) {
+      error = classifyError(
+        new Error(
+          "Cannot fit an empty frame or a frame containing unavailable resources.",
+        ),
+        { source: "vault:fit-frame" },
+      );
+      return;
+    }
+    boardRead = { ...boardRead, board: fitted };
+    scheduleBoardSave();
+  }
+
+  function focusFrame(id: string): void {
+    const frame = boardFrames.find((item) => item.id === id);
+    if (frame) fitPageNodes([frame]);
+  }
+
+  function beginFrameResize(event: PointerEvent, id: string): void {
+    const frame = boardFrames.find((item) => item.id === id);
+    if (
+      event.button !== 0 ||
+      boardBlocked ||
+      boardDirty ||
+      boardSavePromise ||
+      !boardRead ||
+      !frame
+    )
+      return;
+    event.stopPropagation();
+    frameResize = {
+      id,
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startY: event.clientY,
+      board: boardRead,
+      width: frame.width,
+      height: frame.height,
+    };
+    (event.currentTarget as Element).setPointerCapture(event.pointerId);
+  }
+
+  function moveFrameResize(event: PointerEvent): void {
+    if (!frameResize || frameResize.pointerId !== event.pointerId || !boardRead)
+      return;
+    event.stopPropagation();
+    const drag = frameResize;
+    const width = Math.max(
+      80,
+      drag.width + (event.clientX - drag.startX) / graphZoom,
+    );
+    const height = Math.max(
+      48,
+      drag.height + (event.clientY - drag.startY) / graphZoom,
+    );
+    boardRead = {
+      ...boardRead,
+      board: {
+        ...drag.board.board,
+        frames: drag.board.board.frames.map((frame) =>
+          frame.id === drag.id ? { ...frame, width, height } : frame,
+        ),
+      },
+    };
+  }
+
+  function endFrameResize(event: PointerEvent): void {
+    if (!frameResize || frameResize.pointerId !== event.pointerId || !boardRead)
+      return;
+    event.stopPropagation();
+    const drag = frameResize;
+    frameResize = null;
+    if (
+      event.type === "pointercancel" ||
+      (event.clientX === drag.startX && event.clientY === drag.startY)
+    ) {
+      boardRead = drag.board;
+      return;
+    }
+    scheduleBoardSave();
+  }
+
+  function resizeFrameWithKeyboard(event: KeyboardEvent, id: string): void {
+    const directions: Record<string, readonly [number, number]> = {
+      ArrowLeft: [-1, 0],
+      ArrowRight: [1, 0],
+      ArrowUp: [0, -1],
+      ArrowDown: [0, 1],
+    };
+    const direction = directions[event.key];
+    if (!direction || boardBlocked || !boardRead) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const amount = event.shiftKey ? 10 : 1;
+    boardRead = {
+      ...boardRead,
+      board: {
+        ...boardRead.board,
+        frames: boardRead.board.frames.map((frame) =>
+          frame.id === id
+            ? {
+                ...frame,
+                width: Math.max(80, frame.width + direction[0] * amount),
+                height: Math.max(48, frame.height + direction[1] * amount),
+              }
+            : frame,
+        ),
+      },
+    };
+    scheduleBoardSave();
+  }
+
+  function moveFrameWithKeyboard(event: KeyboardEvent, id: string): void {
+    const directions: Record<string, readonly [number, number]> = {
+      ArrowLeft: [-1, 0],
+      ArrowRight: [1, 0],
+      ArrowUp: [0, -1],
+      ArrowDown: [0, 1],
+    };
+    const direction = directions[event.key];
+    if (!direction || boardBlocked || !boardRead) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const amount = event.shiftKey ? 10 : 1;
+    const moved = reparentMovedFrame(
+      moveFrameSubtree(
+        currentBoardDraft(),
+        id,
+        direction[0] * amount,
+        direction[1] * amount,
+      ),
+      id,
+    );
+    boardRead = { ...boardRead, board: moved };
+    layoutPositions = { ...layoutPositions, ...moved.positions };
+    scheduleBoardSave();
+  }
+
+  function beginFrameDrag(event: PointerEvent, id: string): void {
+    if (
+      event.button !== 0 ||
+      boardBlocked ||
+      boardDirty ||
+      boardSavePromise ||
+      !boardRead
+    )
+      return;
+    event.stopPropagation();
+    frameDrag = {
+      id,
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startY: event.clientY,
+      board: { ...boardRead, board: currentBoardDraft() },
+      positions: layoutPositions,
+    };
+    (event.currentTarget as Element).setPointerCapture(event.pointerId);
+  }
+
+  function moveFrameDrag(event: PointerEvent): void {
+    if (!frameDrag || frameDrag.pointerId !== event.pointerId || !boardRead)
+      return;
+    event.stopPropagation();
+    const moved = moveFrameSubtree(
+      frameDrag.board.board,
+      frameDrag.id,
+      (event.clientX - frameDrag.startX) / graphZoom,
+      (event.clientY - frameDrag.startY) / graphZoom,
+    );
+    boardRead = { ...boardRead, board: moved };
+    layoutPositions = { ...frameDrag.positions, ...moved.positions };
+  }
+
+  function endFrameDrag(event: PointerEvent): void {
+    if (!frameDrag || frameDrag.pointerId !== event.pointerId || !boardRead)
+      return;
+    event.stopPropagation();
+    const drag = frameDrag;
+    frameDrag = null;
+    if (
+      event.type === "pointercancel" ||
+      (event.clientX === drag.startX && event.clientY === drag.startY)
+    ) {
+      boardRead = drag.board;
+      layoutPositions = drag.positions;
+      return;
+    }
+    boardRead = {
+      ...boardRead,
+      board: reparentMovedFrame(boardRead.board, drag.id),
+    };
+    scheduleBoardSave();
   }
 
   function beginNodeDrag(
@@ -2951,19 +6239,38 @@ export function createBlueprintWorkspaceController() {
     position?: { x: number; y: number },
   ): void {
     const node = position ?? graphNodesById.get(identity);
-    if (!node || event.button !== 0) return;
+    if (!node || event.button !== 0 || boardBlocked) return;
     if (event.shiftKey || groupSelectMode) {
       event.stopPropagation();
       return;
     }
     event.stopPropagation();
+    const moving = groupSelection.includes(identity)
+      ? groupSelection
+      : [identity];
+    const known = new Map<string, { readonly x: number; readonly y: number }>([
+      ...graph.nodes.map((item) => [item.identity, item] as const),
+      ...(pageFlow?.nodes ?? []).map(
+        (item) => [item.page.identity, item] as const,
+      ),
+      ...supplementaryProjection.cards.map(
+        (item) => [item.resource.identity, item] as const,
+      ),
+    ]);
+    const origins = Object.fromEntries(
+      moving.flatMap((id) => {
+        const point = id === identity ? node : known.get(id);
+        return point ? [[id, { x: point.x, y: point.y }]] : [];
+      }),
+    );
+    if (Object.keys(origins).length !== moving.length) return;
     graphNodeDrag = {
       identity,
       pointerId: event.pointerId,
       startX: event.clientX,
       startY: event.clientY,
-      x: node.x,
-      y: node.y,
+      origins,
+      previous: layoutPositions,
     };
     (event.currentTarget as Element).setPointerCapture(event.pointerId);
   }
@@ -2973,18 +6280,71 @@ export function createBlueprintWorkspaceController() {
     event.stopPropagation();
     layoutPositions = {
       ...layoutPositions,
-      [graphNodeDrag.identity]: {
-        x: graphNodeDrag.x + (event.clientX - graphNodeDrag.startX) / graphZoom,
-        y: graphNodeDrag.y + (event.clientY - graphNodeDrag.startY) / graphZoom,
-      },
+      ...translateBoardSelection(
+        graphNodeDrag.origins,
+        (event.clientX - graphNodeDrag.startX) / graphZoom,
+        (event.clientY - graphNodeDrag.startY) / graphZoom,
+      ),
     };
   }
 
   function endNodeDrag(event: PointerEvent): void {
     if (!graphNodeDrag || graphNodeDrag.pointerId !== event.pointerId) return;
     event.stopPropagation();
+    const drag = graphNodeDrag;
     graphNodeDrag = null;
-    scheduleLayoutSave();
+    if (
+      event.type === "pointercancel" ||
+      (event.clientX === drag.startX && event.clientY === drag.startY)
+    ) {
+      layoutPositions = drag.previous;
+      return;
+    }
+    if (event.clientX !== drag.startX || event.clientY !== drag.startY) {
+      suppressGraphNodeClick = true;
+      setTimeout(() => {
+        suppressGraphNodeClick = false;
+      }, 0);
+      if (!groupSelection.includes(drag.identity)) {
+        groupSelection = [];
+        selectAtlasResource(drag.identity);
+      }
+      if (boardRead) {
+        const positions = { ...boardRead.board.positions };
+        for (const identity of Object.keys(drag.origins)) {
+          const position = layoutPositions[identity];
+          const page = pageFlow?.nodes.find(
+            (item) => item.page.identity === identity,
+          );
+          const card = supplementaryProjection.cards.find(
+            (item) => item.resource.identity === identity,
+          );
+          const node = page
+            ? { width: PAGE_FLOW_WIDTH, height: page.height }
+            : card;
+          if (!position || !node) continue;
+          const parentFrameId = containingBoardFrame(
+            boardRead.board.frames,
+            position.x + node.width / 2,
+            position.y + node.height / 2,
+          );
+          positions[identity] = {
+            ...positions[identity],
+            x: position.x,
+            y: position.y,
+            parentFrameId,
+          };
+        }
+        boardRead = {
+          ...boardRead,
+          board: {
+            ...boardRead.board,
+            positions,
+          },
+        };
+      }
+      scheduleBoardSave();
+    }
   }
 
   async function refreshVault(handle: string): Promise<void> {
@@ -2998,6 +6358,9 @@ export function createBlueprintWorkspaceController() {
         batch.revision > snapshot.revision
       ) {
         snapshot = batch.snapshot;
+        reconcileSessionResources();
+        if (batch.changedPaths.includes("board.json"))
+          await refreshBoard(handle);
         refreshNotice = `${batch.changedPaths.length} file change${batch.changedPaths.length === 1 ? "" : "s"} indexed`;
         window.setTimeout(() => (refreshNotice = ""), 2500);
       }
@@ -3010,6 +6373,11 @@ export function createBlueprintWorkspaceController() {
 
   async function closeVault(): Promise<void> {
     retainActiveResourceDraft();
+    if (boardSaveTimer !== null) {
+      clearTimeout(boardSaveTimer);
+      boardSaveTimer = null;
+    }
+    if (!(await flushBoardSave())) return;
     if (snapshot) {
       try {
         await closeBlueprintVault(snapshot.handle);
@@ -3035,11 +6403,24 @@ export function createBlueprintWorkspaceController() {
     resourceViewports = {};
     navigationHistory = [];
     preview = null;
+    boardPresentationReady = false;
+    autoBoardPositions = {};
+    expandedBoardRows = {};
+    boardElementTarget = "";
+    connectionPicker = null;
+    boardRead = null;
+    boardDirty = false;
+    boardBlocked = false;
   }
 
   onDestroy(() => {
     if (pollTimer !== null) clearInterval(pollTimer);
-    if (snapshot) void closeBlueprintVault(snapshot.handle);
+    if (boardSaveTimer !== null) clearTimeout(boardSaveTimer);
+    const handle = snapshot?.handle;
+    if (handle)
+      void flushBoardSave().then((saved) => {
+        if (saved) return closeBlueprintVault(handle);
+      });
   });
 
   return {
@@ -3102,6 +6483,10 @@ export function createBlueprintWorkspaceController() {
     },
     set commandQuery(value: typeof commandQuery) {
       commandQuery = value;
+      commandIndex = 0;
+    },
+    get commandIndex() {
+      return commandIndex;
     },
     get commandInput() {
       return commandInput;
@@ -3421,6 +6806,18 @@ export function createBlueprintWorkspaceController() {
     get newResourceName() {
       return newResourceName;
     },
+    get newResourceRoute() {
+      return newResourceRoute;
+    },
+    set newResourceRoute(value: string) {
+      newResourceRoute = value;
+    },
+    get quickCreateNameInput() {
+      return quickCreateNameInput;
+    },
+    set quickCreateNameInput(value: HTMLInputElement | undefined) {
+      quickCreateNameInput = value;
+    },
     get newComponentCategory() {
       return newComponentCategory;
     },
@@ -3489,6 +6886,30 @@ export function createBlueprintWorkspaceController() {
     },
     set polling(value: typeof polling) {
       polling = value;
+    },
+    get spacePanning() {
+      return spacePanning;
+    },
+    get isPanning() {
+      return Boolean(graphDrag);
+    },
+    get minimapOpen() {
+      return minimapOpen;
+    },
+    set minimapOpen(value: typeof minimapOpen) {
+      minimapOpen = value;
+    },
+    get pageNodeMode() {
+      return pageNodeMode;
+    },
+    set pageNodeMode(value: typeof pageNodeMode) {
+      pageNodeMode = value;
+    },
+    get boardLayers() {
+      return boardLayers;
+    },
+    set boardLayers(value: typeof boardLayers) {
+      boardLayers = value;
     },
     get graphZoom() {
       return graphZoom;
@@ -3733,6 +7154,284 @@ export function createBlueprintWorkspaceController() {
     get visualGroupBounds() {
       return visualGroupBounds;
     },
+    get boardFrames() {
+      return boardFrames;
+    },
+    get visibleBoardFrames() {
+      return boardFrames.filter(
+        (frame) =>
+          !collapsedAncestor(boardFrames, frame.parentFrameId, collapsedFrames),
+      );
+    },
+    get collapsedFrames() {
+      return collapsedFrames;
+    },
+    toggleFrameCollapsed,
+    get boardElementTarget() {
+      return boardElementTarget;
+    },
+    set boardElementTarget(value: string) {
+      boardElementTarget = value;
+    },
+    get boardElementParent() {
+      return boardElementParent;
+    },
+    get boardElementKind() {
+      return boardElementKind;
+    },
+    set boardElementKind(value: string) {
+      boardElementKind = value;
+    },
+    get boardElementName() {
+      return boardElementName;
+    },
+    set boardElementName(value: string) {
+      boardElementName = value;
+    },
+    get boardElementComponent() {
+      return boardElementComponent;
+    },
+    set boardElementComponent(value: string) {
+      boardElementComponent = value;
+    },
+    get boardElementQuery() {
+      return boardElementQuery;
+    },
+    set boardElementQuery(value: string) {
+      boardElementQuery = value;
+      const options = filterBoardElementKinds(value);
+      if (!options.some(([kind]) => kind === boardElementKind))
+        boardElementKind = options[0]?.[0] ?? "";
+    },
+    get boardElementOptions() {
+      return boardElementOptions;
+    },
+    get boardElementSaving() {
+      return boardElementSaving;
+    },
+    get boardElementInput() {
+      return boardElementInput;
+    },
+    get connectionPicker() {
+      return connectionPicker;
+    },
+    get collectionEditor() {
+      return collectionEditor;
+    },
+    get extraction() {
+      return extraction;
+    },
+    get extractionSaving() {
+      return extractionSaving;
+    },
+    get extractionInput() {
+      return extractionInput;
+    },
+    set extractionInput(value: HTMLInputElement | undefined) {
+      extractionInput = value;
+    },
+    get variantEditor() {
+      return variantEditor;
+    },
+    get variantEditIndex() {
+      return variantEditIndex;
+    },
+    set variantEditIndex(value: number) {
+      variantEditIndex = value;
+      variantEditTarget = "";
+    },
+    get variantEditTarget() {
+      return variantEditTarget;
+    },
+    set variantEditTarget(value: string) {
+      variantEditTarget = value;
+    },
+    get variantEditKind() {
+      return variantEditKind;
+    },
+    set variantEditKind(value: "update" | "props" | "hide" | "insertAfter") {
+      variantEditKind = value;
+    },
+    get variantEditValue() {
+      return variantEditValue;
+    },
+    set variantEditValue(value: string) {
+      variantEditValue = value;
+    },
+    get variantEditRows() {
+      return variantOutline();
+    },
+    get variantEdits() {
+      return selectedVariantEdits();
+    },
+    get variantUnresolved() {
+      if (!selected || selected.kind !== "component") return [];
+      const base =
+        selected.value[compositionField(selected.kind, selected.value)] ?? [];
+      const edits = selectedVariantEdits();
+      return isBlueprintCompositionTree(base) && edits
+        ? resolveComponentVariant(base, edits).unresolved
+        : [-1];
+    },
+    get overrideEditor() {
+      return overrideEditor;
+    },
+    get overrideSaving() {
+      return overrideSaving;
+    },
+    get overrideOptions() {
+      const component = snapshot?.resources.find(
+        (item) =>
+          item.identity === overrideEditor?.component &&
+          item.kind === "component",
+      );
+      return overrideEditor?.category === "slot"
+        ? componentSlotOptions(component?.value.slots)
+        : overrideEditor?.category === "state"
+          ? componentStateOptions(component?.value.states)
+          : componentPropOptions(component?.value.props);
+    },
+    get overridePageStates() {
+      return componentStateOptions(overrideEditor?.value.states);
+    },
+    get variantSaving() {
+      return variantSaving;
+    },
+    get variantOptions() {
+      const component = snapshot?.resources.find(
+        (item) =>
+          item.identity === variantEditor?.component &&
+          item.kind === "component",
+      );
+      return componentVariantOptions(component?.value.variants);
+    },
+    get collectionSaving() {
+      return collectionSaving;
+    },
+    get collectionTemplateRows() {
+      return collectionTemplateRows(
+        collectionEditor?.draft.templateChildren ?? [],
+      );
+    },
+    get collectionDepth() {
+      return collectionParents.length;
+    },
+    get collectionTemplateKind() {
+      return collectionTemplateKind;
+    },
+    set collectionTemplateKind(value: string) {
+      collectionTemplateKind = value;
+    },
+    get collectionTemplateName() {
+      return collectionTemplateName;
+    },
+    set collectionTemplateName(value: string) {
+      collectionTemplateName = value;
+    },
+    get collectionTemplateComponent() {
+      return collectionTemplateComponent;
+    },
+    set collectionTemplateComponent(value: string) {
+      collectionTemplateComponent = value;
+    },
+    get collectionInput() {
+      return collectionInput;
+    },
+    set collectionInput(value: HTMLInputElement | undefined) {
+      collectionInput = value;
+    },
+    get collectionModels() {
+      return (snapshot?.resources ?? []).filter(
+        (item) => item.kind === "model",
+      );
+    },
+    get collectionStateOptions() {
+      const states = collectionEditor?.value.states;
+      return Array.isArray(states)
+        ? states.flatMap((state) => {
+            if (typeof state === "string") return [{ id: state, name: state }];
+            if (!state || typeof state !== "object" || Array.isArray(state))
+              return [];
+            const value = state as Record<string, unknown>;
+            const id =
+              typeof value.id === "string"
+                ? value.id
+                : typeof value.name === "string"
+                  ? value.name
+                  : "";
+            return id
+              ? [{ id, name: typeof value.name === "string" ? value.name : id }]
+              : [];
+          })
+        : [];
+    },
+    get collectionHasLoading() {
+      return collectionEditor
+        ? collectionHasState(collectionEditor.row, "loading")
+        : false;
+    },
+    get collectionHasEmpty() {
+      return collectionEditor
+        ? collectionHasState(collectionEditor.row, "empty")
+        : false;
+    },
+    set connectionPicker(value: typeof connectionPicker) {
+      connectionPicker = value;
+    },
+    get connectionQuery() {
+      return connectionQuery;
+    },
+    set connectionQuery(value: string) {
+      connectionQuery = value;
+    },
+    get connectionTargets() {
+      return connectionTargets;
+    },
+    get connectionPlan() {
+      return connectionPlan;
+    },
+    get connectionResetPlan() {
+      return connectionResetPlan;
+    },
+    get connectionCreateKind() {
+      return connectionCreateKind;
+    },
+    set connectionCreateKind(value: typeof connectionCreateKind) {
+      connectionCreateKind = value;
+    },
+    get connectionCreateName() {
+      return connectionCreateName;
+    },
+    set connectionCreateName(value: string) {
+      connectionCreateName = value;
+    },
+    get connectionCreateId() {
+      return connectionCreateId;
+    },
+    get connectionCreatePlan() {
+      return connectionCreatePlan;
+    },
+    get connectionCreateInput() {
+      return connectionCreateInput;
+    },
+    set connectionCreateInput(value: HTMLInputElement | undefined) {
+      connectionCreateInput = value;
+    },
+    get connectionSaving() {
+      return connectionSaving;
+    },
+    get connectionInput() {
+      return connectionInput;
+    },
+    set connectionInput(value: HTMLInputElement | undefined) {
+      connectionInput = value;
+    },
+    set boardElementInput(value: HTMLInputElement | undefined) {
+      boardElementInput = value;
+    },
+    get supplementaryCards() {
+      return supplementaryCards;
+    },
     captureResourceEditorDraft,
     restoreResourceEditorDraft,
     resourceEditorDraftKey,
@@ -3740,6 +7439,31 @@ export function createBlueprintWorkspaceController() {
     runCommand,
     openQuickCreate,
     navigateResource,
+    focusBoardResource,
+    toggleBoardRow,
+    editBoardRow,
+    openCollectionEditor,
+    closeCollectionEditor,
+    saveCollectionEditor,
+    addCollectionTemplateElement,
+    openBoardComponentDefinition,
+    openExtraction,
+    closeExtraction,
+    saveExtraction,
+    openVariantEditor,
+    openOverrideEditor,
+    closeOverrideEditor,
+    selectOverrideProp,
+    saveOverrideEditor,
+    closeVariantEditor,
+    saveVariantEditor,
+    openNestedCollection,
+    cancelNestedCollection,
+    editCollectionTemplateElement,
+    renameCollectionTemplateElement,
+    openBoardElement,
+    addComponentToPage,
+    createBoardElement,
     updateResourceListViewport,
     resetResourceListScroll,
     revealResourceInList,
@@ -3770,11 +7494,18 @@ export function createBlueprintWorkspaceController() {
     replaceAsset,
     beginGraphPan,
     connectPageElement,
+    openConnectionPicker,
+    setConnectionTarget,
+    startConnectionCreation,
+    createConnectionDestination,
+    closeConnectionPicker,
+    resetInstanceConnection,
     panGraphWithWheel,
     moveGraphPan,
     endGraphPan,
     zoomGraphOut,
     zoomGraphIn,
+    setGraphZoomPreset,
     resetGraphViewport,
     fitGraphSelection,
     resetGraphZoom,
@@ -3783,6 +7514,7 @@ export function createBlueprintWorkspaceController() {
     setCanvasTool,
     alignPageSelection,
     distributePageSelection,
+    arrangeSelection,
     toggleGraphFocus,
     toggleGroupSelectionMode,
     activateGraphNode,
@@ -3799,6 +7531,8 @@ export function createBlueprintWorkspaceController() {
     deletePageInteraction,
     savePageStates,
     savePageDetails,
+    savePageRequires,
+    savePageRequirements,
     updateSelectedPagesAccess,
     addPagePrimitive,
     createPagePrimitive,
@@ -3814,14 +7548,19 @@ export function createBlueprintWorkspaceController() {
     removeComponentToken,
     removeComponentNamedItem,
     renameComponentNamedItem,
+    appendVariantEdit,
+    resetVariantEdit,
     duplicateComponentNamedItem,
     componentPropContractObject,
     saveComponentFields,
+    saveComponentOverviewField,
     addComponentInstance,
     editChildText,
     compositionElementById,
     subtreeElementIds,
     changePageComposition,
+    duplicatePagePrimitive,
+    reorderPageComposition,
     addNestedPagePrimitive,
     childText,
     childDestination,
@@ -3841,6 +7580,16 @@ export function createBlueprintWorkspaceController() {
     createVisualGroup,
     removeVisualGroup,
     beginNodeDrag,
+    beginFrameDrag,
+    moveFrameWithKeyboard,
+    fitFrame,
+    focusFrame,
+    beginFrameResize,
+    moveFrameResize,
+    endFrameResize,
+    resizeFrameWithKeyboard,
+    moveFrameDrag,
+    endFrameDrag,
     moveNodeDrag,
     endNodeDrag,
     refreshVault,

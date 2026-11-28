@@ -5,6 +5,7 @@ import type { BlueprintResource } from "../ipc/vault.ts";
 import {
   blueprintPaletteCommandLens,
   buildBlueprintPaletteResults,
+  boardSearchRows,
 } from "./commandPaletteCore.ts";
 
 const page: BlueprintResource = {
@@ -51,4 +52,64 @@ test("palette accepts only declared lens commands", () => {
   );
   assert.equal(blueprintPaletteCommandLens("lens:unknown"), null);
   assert.equal(blueprintPaletteCommandLens("resource:page:home"), null);
+});
+
+test("palette finds nested composition rows and preserves their ancestor path", () => {
+  const nested: BlueprintResource = {
+    ...page,
+    value: {
+      children: [
+        {
+          id: "header",
+          type: "section",
+          children: [
+            { id: "search", type: "button", props: { label: "Search action" } },
+          ],
+        },
+      ],
+    },
+  };
+  const result = buildBlueprintPaletteResults([nested], "search action");
+  assert.equal(result[0]?.id, "row:page%3Ahome|search");
+  assert.deepEqual(boardSearchRows(nested)[1]?.ancestors, ["header"]);
+});
+
+test("palette finds item-template rows and expands their owning collection", () => {
+  const resource: BlueprintResource = {
+    ...page,
+    value: {
+      children: [
+        {
+          id: "section",
+          type: "section",
+          children: [
+            {
+              id: "feed",
+              type: "collection",
+              itemTemplate: {
+                id: "item",
+                name: "Post card",
+                children: [
+                  {
+                    id: "author",
+                    type: "text",
+                    props: { text: "Author name" },
+                  },
+                ],
+              },
+            },
+          ],
+        },
+      ],
+    },
+  };
+  const row = boardSearchRows(resource).find(
+    (item) => item.label === "Author name",
+  );
+  assert.deepEqual(row?.ancestors, ["section", "feed"]);
+  assert.equal(row?.id, JSON.stringify(["template-preview", "feed", "root.0"]));
+  assert.equal(
+    buildBlueprintPaletteResults([resource], "author name")[0]?.label,
+    "Author name",
+  );
 });

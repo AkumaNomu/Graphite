@@ -61,6 +61,8 @@ export interface BlueprintBatchMutationResult {
 export interface BlueprintCreateResourceResult {
   readonly snapshot: BlueprintVaultSnapshot;
   readonly identity: string;
+  readonly conflict: BlueprintVaultConflict | null;
+  readonly stagedOperation: BlueprintStagedOperation | null;
 }
 
 export interface BlueprintDiagnostic {
@@ -135,6 +137,43 @@ export interface BlueprintCanvasLayout {
   readonly visualGroups: readonly BlueprintVisualGroup[];
 }
 
+export interface BlueprintBoardPosition {
+  readonly x: number;
+  readonly y: number;
+  readonly parentFrameId?: string | null;
+  readonly [key: string]: unknown;
+}
+
+export interface BlueprintBoardFrame {
+  readonly id: string;
+  readonly name: string;
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+  readonly parentFrameId?: string | null;
+  readonly [key: string]: unknown;
+}
+
+export interface BlueprintBoard {
+  readonly version: number;
+  readonly positions: Readonly<Record<string, BlueprintBoardPosition>>;
+  readonly frames: readonly BlueprintBoardFrame[];
+  readonly [key: string]: unknown;
+}
+
+export interface BlueprintBoardRead {
+  readonly board: BlueprintBoard;
+  readonly fingerprint: string | null;
+  readonly fromLegacy: boolean;
+}
+
+export interface BlueprintBoardWrite {
+  readonly board: BlueprintBoardRead | null;
+  readonly conflict: BlueprintVaultConflict | null;
+  readonly snapshot: BlueprintVaultSnapshot;
+}
+
 export interface BlueprintSavedView {
   readonly id: string;
   readonly name: string;
@@ -150,11 +189,14 @@ export interface BlueprintVisualGroup {
 
 export interface BlueprintSessionState {
   readonly version: number;
+  readonly persisted?: boolean;
   readonly zoom: number;
   readonly panX: number;
   readonly panY: number;
   readonly selectedIdentity?: string | null;
   readonly openTabs: readonly string[];
+  readonly expandedRows?: Readonly<Record<string, boolean>>;
+  readonly collapsedFrames?: Readonly<Record<string, boolean>>;
   readonly resourceViewports: Readonly<
     Record<
       string,
@@ -280,6 +322,30 @@ export function readBlueprintLayout(
   );
 }
 
+export function readBlueprintBoard(
+  handle: string,
+): Promise<BlueprintBoardRead> {
+  return invokeCommand<BlueprintBoardRead, { handle: string }>(
+    "read_blueprint_board",
+    { handle },
+  );
+}
+
+export function saveBlueprintBoard(
+  handle: string,
+  board: BlueprintBoard,
+  expectedFingerprint: string | null,
+): Promise<BlueprintBoardWrite> {
+  return invokeCommand<
+    BlueprintBoardWrite,
+    {
+      handle: string;
+      board: BlueprintBoard;
+      expectedFingerprint: string | null;
+    }
+  >("save_blueprint_board", { handle, board, expectedFingerprint });
+}
+
 export function saveBlueprintLayout(
   handle: string,
   layout: BlueprintCanvasLayout,
@@ -342,6 +408,47 @@ export function applyBlueprintResourcePatches(
     BlueprintBatchMutationResult,
     { handle: string; patches: readonly BlueprintResourcePatch[] }
   >("apply_blueprint_resource_patches", { handle, patches });
+}
+
+export function createBlueprintPageAndConnect(
+  handle: string,
+  resource: Readonly<Record<string, unknown>>,
+  patch: BlueprintResourcePatch,
+  board: BlueprintBoard,
+  expectedBoardFingerprint: string | null,
+): Promise<BlueprintBatchMutationResult> {
+  return invokeCommand<
+    BlueprintBatchMutationResult,
+    {
+      handle: string;
+      resource: Readonly<Record<string, unknown>>;
+      patch: BlueprintResourcePatch;
+      board: BlueprintBoard;
+      expectedBoardFingerprint: string | null;
+    }
+  >("create_blueprint_page_and_connect", {
+    handle,
+    resource,
+    patch,
+    board,
+    expectedBoardFingerprint,
+  });
+}
+
+export function createBlueprintComponentAndExtract(
+  handle: string,
+  resource: Readonly<Record<string, unknown>>,
+  patch: BlueprintResourcePatch,
+  board: BlueprintBoard,
+  expectedBoardFingerprint: string | null,
+): Promise<BlueprintBatchMutationResult> {
+  return invokeCommand("create_blueprint_component_and_extract", {
+    handle,
+    resource,
+    patch,
+    board,
+    expectedBoardFingerprint,
+  });
 }
 
 export function undoBlueprintResourceEdit(

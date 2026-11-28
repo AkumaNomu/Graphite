@@ -13,6 +13,7 @@ use serde_json::Value;
 use crate::error::AppError;
 
 const MANIFEST_FILE: &str = "graphite.json";
+const BOARD_FILE: &str = "board.json";
 const MANIFEST_FORMAT: &str = "graphite.blueprint";
 const MANIFEST_VERSION: u64 = 1;
 const MAX_RESOURCE_FILE_BYTES: u64 = 8 * 1024 * 1024;
@@ -193,6 +194,8 @@ pub struct VaultAssetContent {
 pub struct VaultCreateResourceResult {
     pub snapshot: VaultSnapshot,
     pub identity: String,
+    pub conflict: Option<VaultConflict>,
+    pub staged_operation: Option<VaultStagedOperation>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -232,10 +235,66 @@ pub struct VaultNodePosition {
     pub y: f64,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct VaultBoard {
+    pub version: u32,
+    #[serde(default)]
+    pub positions: BTreeMap<String, VaultBoardPosition>,
+    #[serde(default)]
+    pub frames: Vec<VaultBoardFrame>,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VaultBoardPosition {
+    pub x: f64,
+    pub y: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_frame_id: Option<String>,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VaultBoardFrame {
+    pub id: String,
+    pub name: String,
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_frame_id: Option<String>,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, Value>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VaultBoardRead {
+    pub board: VaultBoard,
+    pub fingerprint: Option<String>,
+    pub from_legacy: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VaultBoardWrite {
+    pub board: Option<VaultBoardRead>,
+    pub conflict: Option<VaultConflict>,
+    pub snapshot: VaultSnapshot,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VaultSessionState {
     pub version: u32,
+    #[serde(default)]
+    pub persisted: bool,
     pub zoom: f64,
     pub pan_x: f64,
     pub pan_y: f64,
@@ -245,6 +304,10 @@ pub struct VaultSessionState {
     pub open_tabs: Vec<String>,
     #[serde(default)]
     pub resource_viewports: BTreeMap<String, VaultResourceViewport>,
+    #[serde(default)]
+    pub expanded_rows: BTreeMap<String, bool>,
+    #[serde(default)]
+    pub collapsed_frames: BTreeMap<String, bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -259,12 +322,15 @@ impl Default for VaultSessionState {
     fn default() -> Self {
         Self {
             version: 1,
+            persisted: false,
             zoom: 1.0,
             pan_x: 0.0,
             pan_y: 0.0,
             selected_identity: None,
             open_tabs: Vec::new(),
             resource_viewports: BTreeMap::new(),
+            expanded_rows: BTreeMap::new(),
+            collapsed_frames: BTreeMap::new(),
         }
     }
 }
@@ -289,10 +355,17 @@ struct VaultEditHistory {
     after: Vec<u8>,
 }
 
+#[derive(Clone)]
+enum VaultHistory {
+    Single(VaultEditHistory),
+    Staged(String),
+}
+
 struct StagedFileData {
     relative_path: String,
     primary_identity: String,
     before: Vec<u8>,
+    before_absent: bool,
     after: Vec<u8>,
     applied: bool,
 }
@@ -307,8 +380,9 @@ struct OpenVault {
     conflicts: Vec<VaultConflict>,
     diagnostics: Vec<VaultDiagnostic>,
     self_writes: BTreeMap<String, String>,
-    undo_history: Vec<VaultEditHistory>,
-    redo_history: Vec<VaultEditHistory>,
+    undo_history: Vec<VaultHistory>,
+    redo_history: Vec<VaultHistory>,
+    pending_history: Option<(String, bool)>,
     _watcher: RecommendedWatcher,
     receiver: Receiver<notify::Result<notify::Event>>,
 }
@@ -430,6 +504,7 @@ impl VaultService {
             self_writes: BTreeMap::new(),
             undo_history: Vec::new(),
             redo_history: Vec::new(),
+            pending_history: None,
             _watcher: watcher,
             receiver,
         });
@@ -688,6 +763,85 @@ impl VaultService {
         Ok(snapshot_of(vault))
     }
 
+    pub fn read_board(&self, handle: &str) -> Result<VaultBoardRead, AppError> {
+        let active = self
+            .active
+            .lock()
+            .map_err(|_| AppError::internal("vault state is unavailable"))?;
+        let vault = active.as_ref().ok_or_else(|| AppError::Application {
+            code: "NO_OPEN_VAULT",
+            message: "Open a blueprint vault first.".into(),
+        })?;
+        validate_handle(vault, handle)?;
+        read_board_file(&vault.root)
+    }
+
+    pub fn save_board(
+        &self,
+        handle: &str,
+        board: VaultBoard,
+        expected_fingerprint: Option<String>,
+    ) -> Result<VaultBoardWrite, AppError> {
+        let mut active = self
+            .active
+            .lock()
+            .map_err(|_| AppError::internal("vault state is unavailable"))?;
+        let vault = active.as_mut().ok_or_else(|| AppError::Application {
+            code: "NO_OPEN_VAULT",
+            message: "Open a blueprint vault first.".into(),
+        })?;
+        validate_handle(vault, handle)?;
+        ensure_history_ready(vault)?;
+        validate_board(&board)?;
+        let intended =
+            serde_json::to_vec_pretty(&board).map_err(|err| AppError::Infrastructure {
+                code: "VAULT_SERIALIZE_ERROR",
+                message: format!("failed to serialize board: {err}"),
+            })?;
+        let path = vault.root.join(BOARD_FILE);
+        let current = read_optional_board_bytes(&vault.root)?;
+        let observed = current.as_ref().map(|bytes| stable_fingerprint(bytes));
+        if observed != expected_fingerprint {
+            let conflict = persist_conflict(
+                &vault.root,
+                &self.sequence,
+                ConflictFiles {
+                    identity: "board:layout",
+                    relative_path: BOARD_FILE,
+                    resource_location: BOARD_FILE,
+                    expected_fingerprint: expected_fingerprint.as_deref().unwrap_or("<absent>"),
+                    observed_fingerprint: observed.as_deref().unwrap_or("<absent>"),
+                    external: current.as_deref().unwrap_or_default(),
+                    intended: std::str::from_utf8(&intended).map_err(|err| {
+                        AppError::internal(format!("board encoding failed: {err}"))
+                    })?,
+                    base_resource: None,
+                },
+            )?;
+            vault.diagnostics.push(conflict_diagnostic(&conflict));
+            vault.conflicts.push(conflict.clone());
+            return Ok(VaultBoardWrite {
+                board: None,
+                conflict: Some(conflict),
+                snapshot: snapshot_of(vault),
+            });
+        }
+        write_board_checked(&path, &intended, observed.is_none())?;
+        let fingerprint = stable_fingerprint(&intended);
+        vault
+            .self_writes
+            .insert(BOARD_FILE.into(), fingerprint.clone());
+        Ok(VaultBoardWrite {
+            board: Some(VaultBoardRead {
+                board,
+                fingerprint: Some(fingerprint),
+                from_legacy: false,
+            }),
+            conflict: None,
+            snapshot: snapshot_of(vault),
+        })
+    }
+
     pub fn read_layout(&self, handle: &str) -> Result<VaultCanvasLayout, AppError> {
         let active = self
             .active
@@ -805,11 +959,25 @@ impl VaultService {
             message: "Open a blueprint vault first.".into(),
         })?;
         validate_handle(vault, handle)?;
-        let session = read_state_file(
+        let mut session = read_state_file(
             &vault.root,
             ".graphite/sessions/local.json",
             VaultSessionState::default(),
         )?;
+        session.persisted = vault.root.join(".graphite/sessions/local.json").is_file();
+        if session
+            .selected_identity
+            .as_ref()
+            .is_some_and(|identity| !vault.resources.contains_key(identity))
+        {
+            session.selected_identity = None;
+        }
+        session
+            .open_tabs
+            .retain(|identity| vault.resources.contains_key(identity));
+        session
+            .resource_viewports
+            .retain(|identity, _| session.open_tabs.contains(identity));
         validate_session_state(vault, &session)?;
         Ok(session)
     }
@@ -858,16 +1026,20 @@ impl VaultService {
             return Ok(None);
         }
         changed.retain(|path| {
-            let Some(expected) = vault.self_writes.remove(path) else {
+            let Some(expected) = vault.self_writes.get(path) else {
                 return true;
             };
-            if expected == "<deleted>" {
+            let differs = if expected == "<deleted>" {
                 vault.root.join(path).exists()
             } else {
                 fs::read(vault.root.join(path))
-                    .map(|bytes| stable_fingerprint(&bytes) != expected)
+                    .map(|bytes| stable_fingerprint(&bytes) != *expected)
                     .unwrap_or(true)
+            };
+            if differs {
+                vault.self_writes.remove(path);
             }
+            differs
         });
         if changed.is_empty() {
             return Ok(None);
@@ -877,6 +1049,9 @@ impl VaultService {
         vault.resources = resources;
         vault.reverse_references = build_reverse_index(&vault.resources);
         vault.diagnostics = diagnostics;
+        if changed.contains(MANIFEST_FILE) {
+            refresh_manifest_state(vault);
+        }
         let (conflicts, recovery_diagnostics) = load_pending_conflicts(&vault.root)?;
         vault.conflicts = conflicts;
         vault
@@ -908,7 +1083,7 @@ impl VaultService {
         handle: &str,
         identity: &str,
         expected_fingerprint: &str,
-        patch: Value,
+        mut patch: Value,
         base_resource: Option<Value>,
     ) -> Result<VaultMutationResult, AppError> {
         let mut active = self
@@ -925,6 +1100,7 @@ impl VaultService {
                 "resource identity must use a valid kind:id form",
             ));
         }
+        ensure_history_ready(vault)?;
         let indexed =
             vault
                 .resources
@@ -942,6 +1118,9 @@ impl VaultService {
         }
         if !patch.is_object() {
             return Err(AppError::validation("resource patch must be a JSON object"));
+        }
+        if indexed.kind == "page" {
+            normalize_page_fields(&mut patch);
         }
         if let Some(base) = &base_resource {
             validate_mutated_resource(base, identity)?;
@@ -993,6 +1172,20 @@ impl VaultService {
             });
         }
         let before_bytes = current_bytes;
+        if indexed.kind == "component" {
+            let mut proposed = vault.resources.clone();
+            if let Some(resource) = proposed.get_mut(identity) {
+                merge_json(&mut resource.value, &patch);
+            }
+            validate_new_component_cycles(&vault.resources, &proposed)?;
+        }
+        if indexed.kind == "page"
+            && (patch.get("route").is_some() || patch.get("presentation").is_some())
+        {
+            let mut proposed = indexed.value.clone();
+            merge_json(&mut proposed, &patch);
+            validate_page_route(&proposed, Some(&indexed.value), &vault.resources, identity)?;
+        }
         let current =
             String::from_utf8(before_bytes.clone()).map_err(|err| AppError::Application {
                 code: "RESOURCE_ENCODING_INVALID",
@@ -1068,13 +1261,15 @@ impl VaultService {
         vault
             .self_writes
             .insert(source_relative.into(), stable_fingerprint(&after_bytes));
-        vault.undo_history.push(VaultEditHistory {
-            identity: identity.into(),
-            relative_path: source_relative.into(),
-            created: false,
-            before: before_bytes,
-            after: after_bytes,
-        });
+        vault
+            .undo_history
+            .push(VaultHistory::Single(VaultEditHistory {
+                identity: identity.into(),
+                relative_path: source_relative.into(),
+                created: false,
+                before: before_bytes,
+                after: after_bytes,
+            }));
         if vault.undo_history.len() > 50 {
             vault.undo_history.remove(0);
         }
@@ -1105,17 +1300,117 @@ impl VaultService {
         })
     }
 
+    pub fn create_page_and_connect(
+        &self,
+        handle: &str,
+        resource: Value,
+        patch: VaultResourcePatch,
+        board: VaultBoard,
+        expected_board_fingerprint: Option<String>,
+    ) -> Result<VaultBatchMutationResult, AppError> {
+        if resource.get("kind").and_then(Value::as_str) != Some("page")
+            || !patch.identity.starts_with("page:")
+            || resource
+                .get("route")
+                .and_then(Value::as_str)
+                .is_some_and(|route| !route.trim().is_empty())
+        {
+            return Err(AppError::validation(
+                "connections create a route-free page or overlay from a page",
+            ));
+        }
+        let id = resource
+            .get("id")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let identity = format!("page:{id}");
+        let mut references = BTreeSet::new();
+        extract_references(&patch.patch, &mut references);
+        if !is_resource_identity(&identity)
+            || !references.contains(&identity)
+            || !board.positions.contains_key(&identity)
+        {
+            return Err(AppError::validation(
+                "connection patch and board must reference the new page",
+            ));
+        }
+        self.apply_resource_changes_with_writer(
+            handle,
+            vec![patch],
+            Some(resource),
+            Some((board, expected_board_fingerprint)),
+            crate::storage::atomic::write_atomic,
+        )
+    }
+
+    pub fn create_component_and_extract(
+        &self,
+        handle: &str,
+        resource: Value,
+        patch: VaultResourcePatch,
+        board: VaultBoard,
+        expected_board_fingerprint: Option<String>,
+    ) -> Result<VaultBatchMutationResult, AppError> {
+        if resource.get("kind").and_then(Value::as_str) != Some("component")
+            || !(patch.identity.starts_with("page:") || patch.identity.starts_with("component:"))
+            || !resource.get("children").is_some_and(Value::is_array)
+        {
+            return Err(AppError::validation(
+                "extraction requires a component and a page or component source",
+            ));
+        }
+        let id = resource
+            .get("id")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let identity = format!("component:{id}");
+        let mut references = BTreeSet::new();
+        extract_references(&patch.patch, &mut references);
+        if !is_resource_identity(&identity)
+            || !references.contains(&identity)
+            || !board.positions.contains_key(&identity)
+        {
+            return Err(AppError::validation(
+                "extraction patch and board must reference the new component",
+            ));
+        }
+        self.apply_resource_changes_with_writer(
+            handle,
+            vec![patch],
+            Some(resource),
+            Some((board, expected_board_fingerprint)),
+            crate::storage::atomic::write_atomic,
+        )
+    }
+
     fn apply_resource_patches_with_writer<F>(
         &self,
         handle: &str,
         patches: Vec<VaultResourcePatch>,
+        write_target: F,
+    ) -> Result<VaultBatchMutationResult, AppError>
+    where
+        F: FnMut(&Path, &[u8]) -> Result<(), AppError>,
+    {
+        self.apply_resource_changes_with_writer(handle, patches, None, None, write_target)
+    }
+
+    fn apply_resource_changes_with_writer<F>(
+        &self,
+        handle: &str,
+        mut patches: Vec<VaultResourcePatch>,
+        mut created: Option<Value>,
+        board_update: Option<(VaultBoard, Option<String>)>,
         mut write_target: F,
     ) -> Result<VaultBatchMutationResult, AppError>
     where
         F: FnMut(&Path, &[u8]) -> Result<(), AppError>,
     {
         const MAX_BATCH_PATCHES: usize = 32;
-        if patches.is_empty() || patches.len() > MAX_BATCH_PATCHES {
+        if (patches.is_empty() && created.is_none())
+            || patches.len() + usize::from(created.is_some()) + usize::from(board_update.is_some())
+                > MAX_BATCH_PATCHES
+        {
             return Err(AppError::validation(format!(
                 "a batch must contain between 1 and {MAX_BATCH_PATCHES} resource patches"
             )));
@@ -1129,6 +1424,96 @@ impl VaultService {
             message: "Open a blueprint vault first.".into(),
         })?;
         validate_handle(vault, handle)?;
+
+        ensure_history_ready(vault)?;
+        for edit in &mut patches {
+            if vault
+                .resources
+                .get(&edit.identity)
+                .is_some_and(|item| item.kind == "page")
+            {
+                normalize_page_fields(&mut edit.patch);
+            }
+        }
+        // Validate page routes against the complete proposed batch, including swaps.
+        let mut proposed_resources = vault.resources.clone();
+        for edit in &patches {
+            if let Some(resource) = proposed_resources.get_mut(&edit.identity) {
+                merge_json(&mut resource.value, &edit.patch);
+            }
+        }
+
+        let new_resource = if let Some(value) = created.as_mut() {
+            if value.get("kind").and_then(Value::as_str) == Some("page") {
+                normalize_page_fields(value);
+            }
+            let kind = value
+                .get("kind")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let id = value.get("id").and_then(Value::as_str).unwrap_or_default();
+            let identity = format!("{kind}:{id}");
+            if !is_resource_identity(&identity) || !is_editable_kind(kind) {
+                return Err(AppError::validation("new resource kind and ID are invalid"));
+            }
+            validate_mutated_resource(value, &identity)?;
+            if kind == "page" {
+                validate_page_route(value, None, &proposed_resources, &identity)?;
+            }
+            if proposed_resources.contains_key(&identity) {
+                return Err(AppError::Application {
+                    code: "RESOURCE_ALREADY_EXISTS",
+                    message: format!("resource '{identity}' already exists"),
+                });
+            }
+            let relative = format!("resources/{kind}/{id}.json");
+            if !is_safe_relative_path(&relative) {
+                return Err(AppError::validation("new resource path is invalid"));
+            }
+            let bytes =
+                serde_json::to_vec_pretty(value).map_err(|err| AppError::Infrastructure {
+                    code: "VAULT_SERIALIZE_ERROR",
+                    message: format!("failed to serialize new resource: {err}"),
+                })?;
+            let resource = VaultResource {
+                identity,
+                kind: kind.into(),
+                id: id.into(),
+                name: value
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or(id)
+                    .into(),
+                relative_path: relative.clone(),
+                value: value.clone(),
+                references: Vec::new(),
+                fingerprint: "absent".into(),
+                stale: false,
+            };
+            Some((relative, resource, bytes))
+        } else {
+            None
+        };
+        if let Some((_, resource, _)) = &new_resource {
+            proposed_resources.insert(resource.identity.clone(), resource.clone());
+        }
+        validate_new_component_cycles(&vault.resources, &proposed_resources)?;
+        for edit in &patches {
+            if (edit.patch.get("route").is_some() || edit.patch.get("presentation").is_some())
+                && let (Some(previous), Some(proposed)) = (
+                    vault.resources.get(&edit.identity),
+                    proposed_resources.get(&edit.identity),
+                )
+                && proposed.kind == "page"
+            {
+                validate_page_route(
+                    &proposed.value,
+                    Some(&previous.value),
+                    &proposed_resources,
+                    &edit.identity,
+                )?;
+            }
+        }
 
         let mut identities = BTreeSet::new();
         let mut by_path: BTreeMap<String, Vec<(VaultResource, Value, String)>> = BTreeMap::new();
@@ -1231,9 +1616,126 @@ impl VaultService {
             staged_files.push((
                 relative.clone(),
                 edits[0].0.clone(),
-                before,
+                Some(before),
                 after.into_bytes(),
             ));
+        }
+
+        if let Some((relative, indexed, after)) = new_resource {
+            let first_page = indexed.kind == "page"
+                && indexed.value.get("presentation").and_then(Value::as_str) != Some("overlay")
+                && !vault.resources.values().any(|resource| {
+                    resource.kind == "page"
+                        && resource.value.get("presentation").and_then(Value::as_str)
+                            != Some("overlay")
+                });
+            let manifest_update = if first_page {
+                let path = vault.root.join(MANIFEST_FILE);
+                let before = read_optional_spec_file(&vault.root, &path)?
+                    .ok_or_else(|| AppError::validation("vault manifest is missing"))?;
+                let mut value: Value = serde_json::from_slice(&before).map_err(|err| {
+                    AppError::validation(format!("vault manifest is invalid: {err}"))
+                })?;
+                let parsed: VaultManifest =
+                    serde_json::from_value(value.clone()).map_err(|err| {
+                        AppError::validation(format!("vault manifest is invalid: {err}"))
+                    })?;
+                validate_manifest(&parsed)?;
+                if parsed
+                    .entry
+                    .as_deref()
+                    .is_none_or(|entry| entry.trim().is_empty())
+                {
+                    value["entry"] = Value::String(indexed.identity.clone());
+                    let after = serde_json::to_vec_pretty(&value).map_err(|err| {
+                        AppError::internal(format!("manifest serialization failed: {err}"))
+                    })?;
+                    let synthetic = VaultResource {
+                        identity: "manifest:project".into(),
+                        kind: "manifest".into(),
+                        id: "project".into(),
+                        name: parsed.name,
+                        relative_path: MANIFEST_FILE.into(),
+                        value,
+                        references: Vec::new(),
+                        fingerprint: stable_fingerprint(&before),
+                        stale: false,
+                    };
+                    Some((MANIFEST_FILE.into(), synthetic, Some(before), after))
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            let parent = Path::new(&relative)
+                .parent()
+                .ok_or_else(|| AppError::validation("new resource path has no parent"))?;
+            ensure_vault_directory(&vault.root, &parent.to_string_lossy().replace('\\', "/"))?;
+            let path = vault.root.join(&relative);
+            if read_optional_spec_file(&vault.root, &path)?.is_some() {
+                return Err(AppError::Application {
+                    code: "VAULT_FILE_EXISTS",
+                    message: format!("Graphite will not overwrite {relative}."),
+                });
+            }
+            staged_files.insert(0, (relative, indexed, None, after));
+            if let Some(manifest) = manifest_update {
+                staged_files.insert(1, manifest);
+            }
+        }
+
+        if let Some((board, expected_fingerprint)) = board_update {
+            validate_board(&board)?;
+            let intended =
+                serde_json::to_vec_pretty(&board).map_err(|err| AppError::Infrastructure {
+                    code: "VAULT_SERIALIZE_ERROR",
+                    message: format!("failed to serialize board: {err}"),
+                })?;
+            if intended.len() as u64 > MAX_RESOURCE_FILE_BYTES {
+                return Err(AppError::validation("board.json exceeds 8 MiB"));
+            }
+            let current = read_optional_board_bytes(&vault.root)?;
+            let observed = current.as_ref().map(|bytes| stable_fingerprint(bytes));
+            if observed != expected_fingerprint {
+                let conflict = persist_conflict(
+                    &vault.root,
+                    &self.sequence,
+                    ConflictFiles {
+                        identity: "board:layout",
+                        relative_path: BOARD_FILE,
+                        resource_location: BOARD_FILE,
+                        expected_fingerprint: expected_fingerprint.as_deref().unwrap_or("absent"),
+                        observed_fingerprint: observed.as_deref().unwrap_or("absent"),
+                        external: current.as_deref().unwrap_or_default(),
+                        intended: std::str::from_utf8(&intended).map_err(|err| {
+                            AppError::internal(format!("board encoding failed: {err}"))
+                        })?,
+                        base_resource: None,
+                    },
+                )?;
+                vault.conflicts.push(conflict.clone());
+                vault.diagnostics.push(conflict_diagnostic(&conflict));
+                return Ok(VaultBatchMutationResult {
+                    snapshot: snapshot_of(vault),
+                    conflict: Some(conflict),
+                    staged_operation: None,
+                });
+            }
+            let indexed = VaultResource {
+                identity: "board:layout".into(),
+                kind: "board".into(),
+                id: "layout".into(),
+                name: "Board".into(),
+                relative_path: BOARD_FILE.into(),
+                value: serde_json::to_value(&board).map_err(|err| {
+                    AppError::internal(format!("board serialization failed: {err}"))
+                })?,
+                references: Vec::new(),
+                fingerprint: observed.unwrap_or_else(|| "absent".into()),
+                stale: false,
+            };
+            staged_files.push((BOARD_FILE.into(), indexed, current, intended));
         }
 
         // Recheck every source before staging or changing any of them. This catches
@@ -1241,12 +1743,15 @@ impl VaultService {
         for (relative, indexed, before, after) in &staged_files {
             let source_path = vault.root.join(relative);
             validate_no_symlink_components(&vault.root, &source_path)?;
-            let current = fs::read(&source_path).map_err(|err| AppError::Infrastructure {
-                code: "VAULT_READ_ERROR",
-                message: format!("failed to recheck batch source before writing: {err}"),
-            })?;
-            let observed = stable_fingerprint(&current);
-            let expected = stable_fingerprint(before);
+            let current = read_optional_spec_file(&vault.root, &source_path)?;
+            let observed = current
+                .as_ref()
+                .map(|bytes| stable_fingerprint(bytes))
+                .unwrap_or_else(|| "absent".into());
+            let expected = before
+                .as_ref()
+                .map(|bytes| stable_fingerprint(bytes))
+                .unwrap_or_else(|| "absent".into());
             if observed != expected {
                 let intended = String::from_utf8_lossy(after).into_owned();
                 let conflict = persist_conflict(
@@ -1258,9 +1763,9 @@ impl VaultService {
                         resource_location: &indexed.relative_path,
                         expected_fingerprint: &expected,
                         observed_fingerprint: &observed,
-                        external: &current,
+                        external: current.as_deref().unwrap_or_default(),
                         intended: &intended,
-                        base_resource: Some(&indexed.value),
+                        base_resource: before.as_ref().map(|_| &indexed.value),
                     },
                 )?;
                 vault.conflicts.push(conflict.clone());
@@ -1290,21 +1795,23 @@ impl VaultService {
         for (index, (relative, indexed, before, after)) in staged_files.iter().enumerate() {
             let before_name = format!("files/{index:03}.before");
             let after_name = format!("files/{index:03}.after");
-            crate::storage::atomic::write_atomic(
-                &files_directory.join(format!("{index:03}.before")),
-                before,
-            )?;
+            if let Some(before) = before {
+                crate::storage::atomic::write_atomic(
+                    &files_directory.join(format!("{index:03}.before")),
+                    before,
+                )?;
+            }
             crate::storage::atomic::write_atomic(
                 &files_directory.join(format!("{index:03}.after")),
                 after,
             )?;
             record_files.push(serde_json::json!({
                 "path": relative,
-                "identities": by_path.get(relative).map(|edits| edits.iter().map(|(resource, _, _)| resource.identity.clone()).collect::<Vec<_>>()).unwrap_or_default(),
+                "identities": by_path.get(relative).map(|edits| edits.iter().map(|(resource, _, _)| resource.identity.clone()).collect::<Vec<_>>()).unwrap_or_else(|| vec![indexed.identity.clone()]),
                 "primaryIdentity": indexed.identity,
-                "beforeFingerprint": stable_fingerprint(before),
+                "beforeFingerprint": before.as_ref().map(|bytes| stable_fingerprint(bytes)).unwrap_or_else(|| "absent".into()),
                 "afterFingerprint": stable_fingerprint(after),
-                "beforeFile": before_name,
+                "beforeFile": before.as_ref().map(|_| before_name),
                 "afterFile": after_name,
                 "applied": false
             }));
@@ -1339,7 +1846,11 @@ impl VaultService {
                     break;
                 }
             };
-            let expected = stable_fingerprint(&staged_files[index].2);
+            let expected = staged_files[index]
+                .2
+                .as_ref()
+                .map(|bytes| stable_fingerprint(bytes))
+                .unwrap_or_else(|| "absent".into());
             let observed = if source_path.exists() {
                 stable_fingerprint(&current)
             } else {
@@ -1360,7 +1871,7 @@ impl VaultService {
                         observed_fingerprint: &observed,
                         external: &current,
                         intended: &intended_text,
-                        base_resource: Some(&indexed.value),
+                        base_resource: staged_files[index].2.as_ref().map(|_| &indexed.value),
                     },
                 )?;
                 vault.conflicts.push(conflict.clone());
@@ -1372,7 +1883,21 @@ impl VaultService {
                 );
                 break;
             }
-            if let Err(err) = write_target(&source_path, after) {
+            let write_result = if staged_files[index].2.is_none() {
+                use std::io::Write;
+                fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&source_path)
+                    .and_then(|mut file| file.write_all(after).and_then(|_| file.sync_all()))
+                    .map_err(|err| AppError::Infrastructure {
+                        code: "VAULT_CREATE_ERROR",
+                        message: format!("failed to create staged resource: {err}"),
+                    })
+            } else {
+                write_target(&source_path, after)
+            };
+            if let Err(err) = write_result {
                 failed_path = Some(relative.clone());
                 failure = Some(err.to_string());
                 break;
@@ -1405,21 +1930,15 @@ impl VaultService {
         write_staged_operation_record(&operation_path, &record)?;
 
         if status == "complete" {
-            for (relative, indexed, before, after) in &staged_files {
-                vault.undo_history.push(VaultEditHistory {
-                    identity: indexed.identity.clone(),
-                    relative_path: relative.clone(),
-                    created: false,
-                    before: before.clone(),
-                    after: after.clone(),
-                });
-            }
+            vault
+                .undo_history
+                .push(VaultHistory::Staged(operation_id.clone()));
             if vault.undo_history.len() > 50 {
                 let overflow = vault.undo_history.len() - 50;
                 vault.undo_history.drain(0..overflow);
             }
             vault.redo_history.clear();
-        } else {
+        } else if status != "complete" {
             vault.diagnostics.push(VaultDiagnostic {
                 code: "STAGED_OPERATION_PARTIAL".into(),
                 message: format!(
@@ -1439,6 +1958,9 @@ impl VaultService {
             vault.resources = resources;
             vault.reverse_references = build_reverse_index(&vault.resources);
             vault.diagnostics = diagnostics;
+            if changed.contains(MANIFEST_FILE) {
+                refresh_manifest_state(vault);
+            }
             vault
                 .diagnostics
                 .extend(vault.conflicts.iter().map(conflict_diagnostic));
@@ -1468,6 +1990,12 @@ impl VaultService {
             message: "Open a blueprint vault first.".into(),
         })?;
         validate_handle(vault, handle)?;
+        if vault.pending_history.is_some() {
+            return Err(AppError::Application {
+                code: "HISTORY_RECOVERY_PENDING",
+                message: "Resolve the pending history operation first.".into(),
+            });
+        }
         let entry = vault
             .undo_history
             .last()
@@ -1476,7 +2004,19 @@ impl VaultService {
                 code: "UNDO_EMPTY",
                 message: "There are no blueprint edits to undo.".into(),
             })?;
-        let mut result = apply_history_entry(vault, &self.sequence, &entry, true)?;
+        if let VaultHistory::Staged(id) = &entry {
+            let operation_id = prepare_history_operation(&vault.root, &self.sequence, id, true)?;
+            vault.pending_history = Some((operation_id.clone(), true));
+            let result = self.resolve_staged_operation_locked(vault, &operation_id, "restore")?;
+            return Ok(VaultMutationResult {
+                snapshot: result.snapshot,
+                conflict: result.conflict,
+            });
+        }
+        let VaultHistory::Single(single) = &entry else {
+            return Err(AppError::internal("unexpected undo history entry"));
+        };
+        let mut result = apply_history_entry(vault, &self.sequence, single, true)?;
         if result.conflict.is_none() {
             vault.undo_history.pop();
             vault.redo_history.push(entry);
@@ -1495,6 +2035,12 @@ impl VaultService {
             message: "Open a blueprint vault first.".into(),
         })?;
         validate_handle(vault, handle)?;
+        if vault.pending_history.is_some() {
+            return Err(AppError::Application {
+                code: "HISTORY_RECOVERY_PENDING",
+                message: "Resolve the pending history operation first.".into(),
+            });
+        }
         let entry = vault
             .redo_history
             .last()
@@ -1503,7 +2049,19 @@ impl VaultService {
                 code: "REDO_EMPTY",
                 message: "There are no blueprint edits to redo.".into(),
             })?;
-        let mut result = apply_history_entry(vault, &self.sequence, &entry, false)?;
+        if let VaultHistory::Staged(id) = &entry {
+            let operation_id = prepare_history_operation(&vault.root, &self.sequence, id, false)?;
+            vault.pending_history = Some((operation_id.clone(), false));
+            let result = self.resolve_staged_operation_locked(vault, &operation_id, "finish")?;
+            return Ok(VaultMutationResult {
+                snapshot: result.snapshot,
+                conflict: result.conflict,
+            });
+        }
+        let VaultHistory::Single(single) = &entry else {
+            return Err(AppError::internal("unexpected redo history entry"));
+        };
+        let mut result = apply_history_entry(vault, &self.sequence, single, false)?;
         if result.conflict.is_none() {
             vault.redo_history.pop();
             vault.undo_history.push(entry);
@@ -1517,94 +2075,24 @@ impl VaultService {
         handle: &str,
         value: Value,
     ) -> Result<VaultCreateResourceResult, AppError> {
-        let mut active = self
-            .active
-            .lock()
-            .map_err(|_| AppError::internal("vault state is unavailable"))?;
-        let vault = active.as_mut().ok_or_else(|| AppError::Application {
-            code: "NO_OPEN_VAULT",
-            message: "Open a blueprint vault first.".into(),
-        })?;
-        validate_handle(vault, handle)?;
         let kind = value
             .get("kind")
             .and_then(Value::as_str)
             .unwrap_or_default();
         let id = value.get("id").and_then(Value::as_str).unwrap_or_default();
         let identity = format!("{kind}:{id}");
-        if !is_resource_identity(&identity) || !is_editable_kind(kind) {
-            return Err(AppError::validation("new resource kind and ID are invalid"));
-        }
-        validate_mutated_resource(&value, &identity)?;
-        if vault.resources.contains_key(&identity) {
-            return Err(AppError::Application {
-                code: "RESOURCE_ALREADY_EXISTS",
-                message: format!("resource '{identity}' already exists"),
-            });
-        }
-        let relative = format!("resources/{kind}/{id}.json");
-        if !is_safe_relative_path(&relative) {
-            return Err(AppError::Application {
-                code: "INVALID_RESOURCE_PATH",
-                message: "resource ID cannot escape its generated resource folder".into(),
-            });
-        }
-        let parent = Path::new(&relative)
-            .parent()
-            .unwrap_or_else(|| Path::new("resources"));
-        ensure_vault_directory(&vault.root, &parent.to_string_lossy().replace('\\', "/"))?;
-        let path = vault.root.join(&relative);
-        validate_no_symlink_components(&vault.root, &path)?;
-        let bytes = serde_json::to_vec_pretty(&value).map_err(|err| AppError::Infrastructure {
-            code: "VAULT_SERIALIZE_ERROR",
-            message: format!("failed to serialize new resource: {err}"),
-        })?;
-        fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)
-            .and_then(|mut file| {
-                use std::io::Write;
-                file.write_all(&bytes)?;
-                file.sync_all()
-            })
-            .map_err(|err| {
-                if err.kind() == std::io::ErrorKind::AlreadyExists {
-                    AppError::Application {
-                        code: "VAULT_FILE_EXISTS",
-                        message: format!("Graphite will not overwrite {relative}."),
-                    }
-                } else {
-                    AppError::Infrastructure {
-                        code: "VAULT_CREATE_ERROR",
-                        message: format!("failed to create resource file: {err}"),
-                    }
-                }
-            })?;
-        vault.undo_history.push(VaultEditHistory {
-            identity: identity.clone(),
-            relative_path: relative.clone(),
-            created: true,
-            before: Vec::new(),
-            after: bytes.clone(),
-        });
-        if vault.undo_history.len() > 50 {
-            vault.undo_history.remove(0);
-        }
-        vault.redo_history.clear();
-        vault
-            .self_writes
-            .insert(relative.clone(), stable_fingerprint(&bytes));
-        let changed = BTreeSet::from([relative]);
-        let (resources, diagnostics) =
-            scan_changed_files(&vault.root, &changed, &vault.resources, &vault.diagnostics)?;
-        vault.resources = resources;
-        vault.reverse_references = build_reverse_index(&vault.resources);
-        vault.diagnostics = diagnostics;
-        vault.revision = vault.revision.saturating_add(1);
+        let result = self.apply_resource_changes_with_writer(
+            handle,
+            Vec::new(),
+            Some(value),
+            None,
+            crate::storage::atomic::write_atomic,
+        )?;
         Ok(VaultCreateResourceResult {
-            snapshot: snapshot_of(vault),
+            snapshot: result.snapshot,
             identity,
+            conflict: result.conflict,
+            staged_operation: result.staged_operation,
         })
     }
 
@@ -1646,7 +2134,11 @@ impl VaultService {
                 index,
                 path: file.relative_path.clone(),
                 applied: file.applied,
-                before_fingerprint: stable_fingerprint(&file.before),
+                before_fingerprint: if file.before_absent {
+                    "absent".into()
+                } else {
+                    stable_fingerprint(&file.before)
+                },
                 after_fingerprint: stable_fingerprint(&file.after),
             })
             .collect();
@@ -1654,7 +2146,11 @@ impl VaultService {
             index: file_index,
             path: selected.relative_path.clone(),
             applied: selected.applied,
-            before_content: String::from_utf8_lossy(&selected.before).into_owned(),
+            before_content: if selected.before_absent {
+                "<file absent>".into()
+            } else {
+                String::from_utf8_lossy(&selected.before).into_owned()
+            },
             after_content: String::from_utf8_lossy(&selected.after).into_owned(),
             current_content,
             current_fingerprint,
@@ -1686,6 +2182,25 @@ impl VaultService {
             message: "Open a blueprint vault first.".into(),
         })?;
         validate_handle(vault, handle)?;
+        if vault
+            .pending_history
+            .as_ref()
+            .is_some_and(|(id, _)| id != operation_id)
+        {
+            return Err(AppError::Application {
+                code: "HISTORY_RECOVERY_PENDING",
+                message: "Resolve the pending history operation first.".into(),
+            });
+        }
+        self.resolve_staged_operation_locked(vault, operation_id, resolution)
+    }
+
+    fn resolve_staged_operation_locked(
+        &self,
+        vault: &mut OpenVault,
+        operation_id: &str,
+        resolution: &str,
+    ) -> Result<VaultBatchMutationResult, AppError> {
         let (directory, mut operation_record, files) =
             read_staged_operation(&vault.root, operation_id)?;
         let status = operation_record
@@ -1714,6 +2229,106 @@ impl VaultService {
         for index in indices {
             let staged = &files[index];
             let source = vault.root.join(&staged.relative_path);
+            if staged.before_absent {
+                let current = match read_optional_spec_file(&vault.root, &source) {
+                    Ok(value) => value,
+                    Err(err) => {
+                        failed_path = Some(staged.relative_path.clone());
+                        failure = Some(err.to_string());
+                        break;
+                    }
+                };
+                let current_matches_after = current.as_ref().is_some_and(|bytes| {
+                    stable_fingerprint(bytes) == stable_fingerprint(&staged.after)
+                });
+                let already_target = if resolution == "finish" {
+                    current_matches_after
+                } else {
+                    current.is_none()
+                };
+                if !already_target {
+                    let matches_alternate = if resolution == "finish" {
+                        current.is_none()
+                    } else {
+                        current_matches_after
+                    };
+                    if !matches_alternate {
+                        conflict = Some(persist_staged_resolution_conflict(
+                            vault,
+                            &self.sequence,
+                            operation_id,
+                            staged,
+                            if resolution == "finish" {
+                                &[]
+                            } else {
+                                &staged.after
+                            },
+                            if resolution == "finish" {
+                                &staged.after
+                            } else {
+                                &[]
+                            },
+                            current.as_deref(),
+                        )?);
+                        failed_path = Some(staged.relative_path.clone());
+                        failure = Some("created file differs from the staged version; it was preserved for conflict review".into());
+                        break;
+                    }
+                    let rechecked = read_optional_spec_file(&vault.root, &source)?;
+                    if rechecked != current {
+                        conflict = Some(persist_staged_resolution_conflict(
+                            vault,
+                            &self.sequence,
+                            operation_id,
+                            staged,
+                            if resolution == "finish" {
+                                &[]
+                            } else {
+                                &staged.after
+                            },
+                            if resolution == "finish" {
+                                &staged.after
+                            } else {
+                                &[]
+                            },
+                            rechecked.as_deref(),
+                        )?);
+                        failed_path = Some(staged.relative_path.clone());
+                        failure = Some("created file changed during recovery preparation".into());
+                        break;
+                    }
+                    let write_result = if resolution == "finish" {
+                        use std::io::Write;
+                        fs::OpenOptions::new()
+                            .write(true)
+                            .create_new(true)
+                            .open(&source)
+                            .and_then(|mut file| {
+                                file.write_all(&staged.after).and_then(|_| file.sync_all())
+                            })
+                    } else {
+                        fs::remove_file(&source)
+                    };
+                    if let Err(err) = write_result {
+                        failed_path = Some(staged.relative_path.clone());
+                        failure = Some(format!("failed to recover created file: {err}"));
+                        break;
+                    }
+                    vault.self_writes.insert(
+                        staged.relative_path.clone(),
+                        if resolution == "finish" {
+                            stable_fingerprint(&staged.after)
+                        } else {
+                            "absent".into()
+                        },
+                    );
+                    changed.insert(staged.relative_path.clone());
+                }
+                set_staged_file_resolution(&mut operation_record, index, resolution, true)?;
+                update_staged_applied_paths(&mut operation_record, &files, index, resolution);
+                write_staged_operation_record(&directory, &operation_record)?;
+                continue;
+            }
             let (target, alternate) = if resolution == "finish" {
                 (&staged.after, &staged.before)
             } else {
@@ -1837,12 +2452,45 @@ impl VaultService {
             }
         }
         write_staged_operation_record(&directory, &operation_record)?;
+        if final_status != "partial"
+            && vault
+                .pending_history
+                .as_ref()
+                .is_some_and(|(id, _)| id == operation_id)
+            && let Some((_, undo)) = vault.pending_history.take()
+            && ((undo && resolution == "restore") || (!undo && resolution == "finish"))
+        {
+            if undo {
+                if let Some(entry) = vault.undo_history.pop() {
+                    vault.redo_history.push(entry);
+                }
+            } else if let Some(entry) = vault.redo_history.pop() {
+                vault.undo_history.push(entry);
+            }
+        }
+        if final_status == "complete"
+            && operation_record
+                .get("historyReplay")
+                .and_then(Value::as_bool)
+                != Some(true)
+        {
+            vault
+                .undo_history
+                .push(VaultHistory::Staged(operation_id.into()));
+            if vault.undo_history.len() > 50 {
+                vault.undo_history.remove(0);
+            }
+            vault.redo_history.clear();
+        }
         if !changed.is_empty() {
             let (resources, diagnostics) =
                 scan_changed_files(&vault.root, &changed, &vault.resources, &vault.diagnostics)?;
             vault.resources = resources;
             vault.reverse_references = build_reverse_index(&vault.resources);
             vault.diagnostics = diagnostics;
+            if changed.contains(MANIFEST_FILE) {
+                refresh_manifest_state(vault);
+            }
         }
         vault.diagnostics.retain(|diagnostic| {
             diagnostic.recovery_id.as_deref() != Some(operation_id)
@@ -1990,66 +2638,174 @@ impl VaultService {
         match resolution {
             "reload" => {}
             "merge" => {
-                let indexed = vault.resources.get(&identity).cloned().ok_or_else(|| {
-                    AppError::Application {
-                        code: "RESOURCE_NOT_FOUND",
-                        message: format!("conflicted resource '{identity}' is no longer indexed"),
-                    }
-                })?;
-                let merged = merged_resource.as_ref().ok_or_else(|| {
-                    AppError::validation("merge resolution requires a resource object")
-                })?;
-                let source = record
-                    .get("relativePath")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| AppError::Application {
-                        code: "CONFLICT_RECORD_INVALID",
-                        message: "conflict record has no source path".into(),
+                if identity == "manifest:project" {
+                    let value = merged_resource.as_ref().ok_or_else(|| {
+                        AppError::validation("merge resolution requires a manifest object")
                     })?;
-                let expected = record
-                    .get("observedFingerprint")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default();
-                let path = vault.root.join(source);
-                ensure_contained_file(&vault.root, &path)?;
-                let bytes = fs::read(&path).map_err(|err| AppError::Infrastructure {
-                    code: "VAULT_READ_ERROR",
-                    message: format!("failed to read conflict source: {err}"),
-                })?;
-                let actual = stable_fingerprint(&bytes);
-                if actual != expected {
-                    let external = String::from_utf8_lossy(&bytes).into_owned();
-                    let intended = patch_indexed_resource(&indexed, merged)?;
-                    let new_conflict = persist_conflict(
-                        &vault.root,
-                        &self.sequence,
-                        ConflictFiles {
-                            identity: &identity,
-                            relative_path: source,
-                            resource_location: &indexed.relative_path,
-                            expected_fingerprint: expected,
-                            observed_fingerprint: &actual,
-                            external: external.as_bytes(),
-                            intended: &intended,
-                            base_resource: None,
-                        },
+                    let manifest: VaultManifest = serde_json::from_value(value.clone())
+                        .map_err(|err| AppError::validation(format!("invalid manifest: {err}")))?;
+                    validate_manifest(&manifest)?;
+                    let intended = serde_json::to_vec_pretty(value).map_err(|err| {
+                        AppError::internal(format!("manifest serialization failed: {err}"))
+                    })?;
+                    let current =
+                        read_optional_spec_file(&vault.root, &vault.root.join(MANIFEST_FILE))?;
+                    let actual = current
+                        .as_ref()
+                        .map(|bytes| stable_fingerprint(bytes))
+                        .unwrap_or_else(|| "absent".into());
+                    let expected = record
+                        .get("observedFingerprint")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default();
+                    if actual != expected {
+                        let conflict = persist_conflict(
+                            &vault.root,
+                            &self.sequence,
+                            ConflictFiles {
+                                identity: "manifest:project",
+                                relative_path: MANIFEST_FILE,
+                                resource_location: MANIFEST_FILE,
+                                expected_fingerprint: expected,
+                                observed_fingerprint: &actual,
+                                external: current.as_deref().unwrap_or_default(),
+                                intended: std::str::from_utf8(&intended).map_err(|err| {
+                                    AppError::internal(format!("manifest encoding failed: {err}"))
+                                })?,
+                                base_resource: None,
+                            },
+                        )?;
+                        vault.conflicts.push(conflict.clone());
+                        vault.diagnostics.push(conflict_diagnostic(&conflict));
+                        return Ok(VaultMutationResult {
+                            snapshot: snapshot_of(vault),
+                            conflict: Some(conflict),
+                        });
+                    }
+                    write_board_checked(
+                        &vault.root.join(MANIFEST_FILE),
+                        &intended,
+                        current.is_none(),
                     )?;
-                    vault.conflicts.push(new_conflict.clone());
-                    vault.diagnostics.push(conflict_diagnostic(&new_conflict));
-                    return Ok(VaultMutationResult {
-                        snapshot: snapshot_of(vault),
-                        conflict: Some(new_conflict),
-                    });
+                    vault
+                        .self_writes
+                        .insert(MANIFEST_FILE.into(), stable_fingerprint(&intended));
+                } else if identity == "board:layout" {
+                    let value = merged_resource.as_ref().ok_or_else(|| {
+                        AppError::validation("merge resolution requires a board object")
+                    })?;
+                    let board: VaultBoard = serde_json::from_value(value.clone())
+                        .map_err(|err| AppError::validation(format!("invalid board: {err}")))?;
+                    validate_board(&board)?;
+                    let intended = serde_json::to_vec_pretty(&board).map_err(|err| {
+                        AppError::internal(format!("failed to serialize board: {err}"))
+                    })?;
+                    let expected = record
+                        .get("observedFingerprint")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default();
+                    let current = read_optional_board_bytes(&vault.root)?;
+                    let actual = current
+                        .as_ref()
+                        .map(|bytes| stable_fingerprint(bytes))
+                        .unwrap_or_else(|| "<absent>".into());
+                    if actual != expected {
+                        let conflict = persist_conflict(
+                            &vault.root,
+                            &self.sequence,
+                            ConflictFiles {
+                                identity: "board:layout",
+                                relative_path: BOARD_FILE,
+                                resource_location: BOARD_FILE,
+                                expected_fingerprint: expected,
+                                observed_fingerprint: &actual,
+                                external: current.as_deref().unwrap_or_default(),
+                                intended: std::str::from_utf8(&intended).map_err(|err| {
+                                    AppError::internal(format!("board encoding failed: {err}"))
+                                })?,
+                                base_resource: None,
+                            },
+                        )?;
+                        vault.diagnostics.push(conflict_diagnostic(&conflict));
+                        vault.conflicts.push(conflict.clone());
+                        return Ok(VaultMutationResult {
+                            snapshot: snapshot_of(vault),
+                            conflict: Some(conflict),
+                        });
+                    }
+                    write_board_checked(
+                        &vault.root.join(BOARD_FILE),
+                        &intended,
+                        current.is_none(),
+                    )?;
+                    vault
+                        .self_writes
+                        .insert(BOARD_FILE.into(), stable_fingerprint(&intended));
+                } else {
+                    let indexed = vault.resources.get(&identity).cloned().ok_or_else(|| {
+                        AppError::Application {
+                            code: "RESOURCE_NOT_FOUND",
+                            message: format!(
+                                "conflicted resource '{identity}' is no longer indexed"
+                            ),
+                        }
+                    })?;
+                    let merged = merged_resource.as_ref().ok_or_else(|| {
+                        AppError::validation("merge resolution requires a resource object")
+                    })?;
+                    let source = record
+                        .get("relativePath")
+                        .and_then(Value::as_str)
+                        .ok_or_else(|| AppError::Application {
+                            code: "CONFLICT_RECORD_INVALID",
+                            message: "conflict record has no source path".into(),
+                        })?;
+                    let expected = record
+                        .get("observedFingerprint")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default();
+                    let path = vault.root.join(source);
+                    ensure_contained_file(&vault.root, &path)?;
+                    let bytes = fs::read(&path).map_err(|err| AppError::Infrastructure {
+                        code: "VAULT_READ_ERROR",
+                        message: format!("failed to read conflict source: {err}"),
+                    })?;
+                    let actual = stable_fingerprint(&bytes);
+                    if actual != expected {
+                        let external = String::from_utf8_lossy(&bytes).into_owned();
+                        let intended = patch_indexed_resource(&indexed, merged)?;
+                        let new_conflict = persist_conflict(
+                            &vault.root,
+                            &self.sequence,
+                            ConflictFiles {
+                                identity: &identity,
+                                relative_path: source,
+                                resource_location: &indexed.relative_path,
+                                expected_fingerprint: expected,
+                                observed_fingerprint: &actual,
+                                external: external.as_bytes(),
+                                intended: &intended,
+                                base_resource: None,
+                            },
+                        )?;
+                        vault.conflicts.push(new_conflict.clone());
+                        vault.diagnostics.push(conflict_diagnostic(&new_conflict));
+                        return Ok(VaultMutationResult {
+                            snapshot: snapshot_of(vault),
+                            conflict: Some(new_conflict),
+                        });
+                    }
+                    let current =
+                        String::from_utf8(bytes).map_err(|err| AppError::Application {
+                            code: "RESOURCE_ENCODING_INVALID",
+                            message: format!("resource source is not UTF-8: {err}"),
+                        })?;
+                    let content = patch_source_value(&indexed, &current, merged)?;
+                    crate::storage::atomic::write_atomic(&path, content.as_bytes())?;
+                    vault
+                        .self_writes
+                        .insert(source.into(), stable_fingerprint(content.as_bytes()));
                 }
-                let current = String::from_utf8(bytes).map_err(|err| AppError::Application {
-                    code: "RESOURCE_ENCODING_INVALID",
-                    message: format!("resource source is not UTF-8: {err}"),
-                })?;
-                let content = patch_source_value(&indexed, &current, merged)?;
-                crate::storage::atomic::write_atomic(&path, content.as_bytes())?;
-                vault
-                    .self_writes
-                    .insert(source.into(), stable_fingerprint(content.as_bytes()));
             }
             _ => return Err(AppError::validation("resolution must be reload or merge")),
         }
@@ -2061,6 +2817,7 @@ impl VaultService {
         vault.resources = resources;
         vault.reverse_references = build_reverse_index(&vault.resources);
         vault.diagnostics = diagnostics;
+        refresh_manifest_state(vault);
         vault
             .diagnostics
             .extend(vault.conflicts.iter().map(conflict_diagnostic));
@@ -2092,6 +2849,78 @@ fn collect_changed_paths(
             }
         }
     }
+}
+
+fn ensure_history_ready(vault: &OpenVault) -> Result<(), AppError> {
+    if vault.pending_history.is_some() {
+        return Err(AppError::Application {
+            code: "HISTORY_RECOVERY_PENDING",
+            message: "Resolve the pending history operation first.".into(),
+        });
+    }
+    Ok(())
+}
+
+fn prepare_history_operation(
+    root: &Path,
+    sequence: &AtomicU64,
+    source_id: &str,
+    undo: bool,
+) -> Result<String, AppError> {
+    let (_, mut record, files) = read_staged_operation(root, source_id)?;
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let id = format!(
+        "history-{}-{nonce}-{}",
+        std::process::id(),
+        sequence.fetch_add(1, Ordering::Relaxed)
+    );
+    let relative = format!(".graphite/recovery/staged/{id}");
+    let directory = ensure_vault_directory(root, &relative)?;
+    let backups = ensure_vault_directory(root, &format!("{relative}/files"))?;
+    for (index, file) in files.iter().enumerate() {
+        if !file.before_absent {
+            crate::storage::atomic::write_atomic(
+                &backups.join(format!("{index:03}.before")),
+                &file.before,
+            )?;
+        }
+        crate::storage::atomic::write_atomic(
+            &backups.join(format!("{index:03}.after")),
+            &file.after,
+        )?;
+    }
+    let raw_files = record
+        .get_mut("files")
+        .and_then(Value::as_array_mut)
+        .ok_or_else(|| AppError::internal("staged history has no files"))?;
+    for file in raw_files {
+        file["applied"] = Value::Bool(undo);
+        file["restored"] = Value::Bool(false);
+    }
+    record["id"] = Value::String(id.clone());
+    record["historyReplay"] = Value::Bool(true);
+    record["status"] = Value::String("prepared".into());
+    record["appliedPaths"] = if undo {
+        serde_json::json!(
+            files
+                .iter()
+                .map(|file| &file.relative_path)
+                .collect::<Vec<_>>()
+        )
+    } else {
+        serde_json::json!([])
+    };
+    record["restoredPaths"] = serde_json::json!([]);
+    if let Some(object) = record.as_object_mut() {
+        object.remove("resolution");
+        object.remove("failedPath");
+        object.remove("failure");
+    }
+    write_staged_operation_record(&directory, &record)?;
+    Ok(id)
 }
 
 fn apply_history_entry(
@@ -2390,8 +3219,8 @@ fn snapshot_of(vault: &OpenVault) -> VaultSnapshot {
         reverse_references: vault.reverse_references.clone(),
         conflicts: vault.conflicts.clone(),
         diagnostics: vault.diagnostics.clone(),
-        can_undo: !vault.undo_history.is_empty(),
-        can_redo: !vault.redo_history.is_empty(),
+        can_undo: vault.pending_history.is_none() && !vault.undo_history.is_empty(),
+        can_redo: vault.pending_history.is_none() && !vault.redo_history.is_empty(),
     }
 }
 
@@ -2722,6 +3551,271 @@ fn validate_mutated_resource(value: &Value, identity: &str) -> Result<(), AppErr
     Ok(())
 }
 
+fn read_optional_board_bytes(root: &Path) -> Result<Option<Vec<u8>>, AppError> {
+    let path = root.join(BOARD_FILE);
+    match fs::symlink_metadata(&path) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(AppError::Infrastructure {
+            code: "VAULT_READ_ERROR",
+            message: format!("failed to inspect board: {err}"),
+        }),
+        Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_file() => {
+            Err(AppError::validation("board.json must be a regular file"))
+        }
+        Ok(metadata) if metadata.len() > MAX_RESOURCE_FILE_BYTES => {
+            Err(AppError::validation("board.json exceeds 8 MiB"))
+        }
+        Ok(_) => fs::read(&path)
+            .map(Some)
+            .map_err(|err| AppError::Infrastructure {
+                code: "VAULT_READ_ERROR",
+                message: format!("failed to read board: {err}"),
+            }),
+    }
+}
+
+fn read_board_file(root: &Path) -> Result<VaultBoardRead, AppError> {
+    if let Some(bytes) = read_optional_board_bytes(root)? {
+        let board: VaultBoard =
+            serde_json::from_slice(&bytes).map_err(|err| AppError::Application {
+                code: "BOARD_INVALID",
+                message: format!("board.json is invalid: {err}"),
+            })?;
+        validate_board(&board).map_err(|err| AppError::Application {
+            code: "BOARD_INVALID",
+            message: format!("board.json is invalid: {err}"),
+        })?;
+        return Ok(VaultBoardRead {
+            board,
+            fingerprint: Some(stable_fingerprint(&bytes)),
+            from_legacy: false,
+        });
+    }
+    let legacy: VaultCanvasLayout = read_state_file(
+        root,
+        ".graphite/layouts/default.json",
+        VaultCanvasLayout::default(),
+    )?;
+    let mut positions: BTreeMap<String, VaultBoardPosition> = legacy
+        .positions
+        .into_iter()
+        .map(|(identity, position)| {
+            (
+                identity,
+                VaultBoardPosition {
+                    x: position.x,
+                    y: position.y,
+                    parent_frame_id: None,
+                    extra: BTreeMap::new(),
+                },
+            )
+        })
+        .collect();
+    let mut frames = Vec::new();
+    for group in legacy.visual_groups {
+        let members: Vec<_> = group
+            .members
+            .iter()
+            .filter_map(|identity| {
+                positions
+                    .get(identity)
+                    .map(|position| (identity, position.x, position.y))
+            })
+            .collect();
+        if members.is_empty() {
+            continue;
+        }
+        let left = members
+            .iter()
+            .map(|(_, x, _)| *x)
+            .fold(f64::INFINITY, f64::min)
+            - 24.0;
+        let top = members
+            .iter()
+            .map(|(_, _, y)| *y)
+            .fold(f64::INFINITY, f64::min)
+            - 36.0;
+        let right = members
+            .iter()
+            .map(|(_, x, _)| *x + 288.0)
+            .fold(f64::NEG_INFINITY, f64::max)
+            + 24.0;
+        let bottom = members
+            .iter()
+            .map(|(_, _, y)| *y + 80.0)
+            .fold(f64::NEG_INFINITY, f64::max)
+            + 24.0;
+        for (identity, _, _) in members {
+            if let Some(position) = positions.get_mut(identity)
+                && position.parent_frame_id.is_none()
+            {
+                position.parent_frame_id = Some(group.id.clone());
+            }
+        }
+        frames.push(VaultBoardFrame {
+            id: group.id,
+            name: group.name,
+            x: left,
+            y: top,
+            width: right - left,
+            height: bottom - top,
+            parent_frame_id: None,
+            extra: BTreeMap::new(),
+        });
+    }
+    let board = VaultBoard {
+        version: 1,
+        positions,
+        frames,
+        extra: BTreeMap::new(),
+    };
+    validate_board(&board)?;
+    Ok(VaultBoardRead {
+        board,
+        fingerprint: None,
+        from_legacy: true,
+    })
+}
+
+fn validate_board(board: &VaultBoard) -> Result<(), AppError> {
+    if board.version != 1 || board.positions.len() > 10_000 || board.frames.len() > 1_000 {
+        return Err(AppError::validation(
+            "board version or item count is invalid",
+        ));
+    }
+    let valid_coordinate = |value: f64| value.is_finite() && value.abs() <= 100_000.0;
+    let mut frames = BTreeMap::new();
+    for frame in &board.frames {
+        if frame.id.trim().is_empty()
+            || frame.id.len() > 100
+            || frame.id.chars().any(char::is_control)
+            || frame.name.trim().is_empty()
+            || frame.name.len() > 120
+            || frame.name.chars().any(char::is_control)
+            || !valid_coordinate(frame.x)
+            || !valid_coordinate(frame.y)
+            || !valid_coordinate(frame.width)
+            || !valid_coordinate(frame.height)
+            || frame.width <= 0.0
+            || frame.height <= 0.0
+            || frames.insert(frame.id.as_str(), frame).is_some()
+        {
+            return Err(AppError::validation("board frame is invalid"));
+        }
+    }
+    for (identity, position) in &board.positions {
+        if !is_resource_identity(identity)
+            || !valid_coordinate(position.x)
+            || !valid_coordinate(position.y)
+            || position
+                .parent_frame_id
+                .as_deref()
+                .is_some_and(|id| !frames.contains_key(id))
+        {
+            return Err(AppError::validation(
+                "board position or parent frame is invalid",
+            ));
+        }
+    }
+    for frame in &board.frames {
+        let mut seen = BTreeSet::new();
+        let mut current = Some(frame.id.as_str());
+        while let Some(id) = current {
+            if !seen.insert(id) {
+                return Err(AppError::validation("board frame nesting contains a cycle"));
+            }
+            let item = frames
+                .get(id)
+                .ok_or_else(|| AppError::validation("board frame parent does not exist"))?;
+            current = item.parent_frame_id.as_deref();
+        }
+    }
+    Ok(())
+}
+
+fn write_board_checked(path: &Path, bytes: &[u8], create: bool) -> Result<(), AppError> {
+    if create {
+        use std::io::Write;
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)
+            .map_err(|err| AppError::Infrastructure {
+                code: "VAULT_CREATE_ERROR",
+                message: format!("failed to create board: {err}"),
+            })?;
+        file.write_all(bytes)
+            .and_then(|_| file.sync_all())
+            .map_err(|err| AppError::Infrastructure {
+                code: "VAULT_CREATE_ERROR",
+                message: format!("failed to write board: {err}"),
+            })
+    } else {
+        crate::storage::atomic::write_atomic(path, bytes)
+    }
+}
+
+fn normalize_page_fields(value: &mut Value) {
+    if let Some(object) = value.as_object_mut() {
+        for key in ["name", "route"] {
+            if let Some(Value::String(field)) = object.get_mut(key) {
+                *field = field.trim().to_owned();
+            }
+        }
+    }
+}
+
+fn validate_page_route(
+    value: &Value,
+    previous: Option<&Value>,
+    resources: &BTreeMap<String, VaultResource>,
+    identity: &str,
+) -> Result<(), AppError> {
+    let route = match value.get("route") {
+        None | Some(Value::Null) => "",
+        Some(Value::String(route)) => route.trim(),
+        Some(_) => return Err(AppError::validation("page route must be a string")),
+    };
+    if value.get("presentation").and_then(Value::as_str) == Some("overlay") && !route.is_empty() {
+        return Err(AppError::validation("an overlay cannot have a route"));
+    }
+    if route.is_empty() {
+        return Ok(());
+    }
+    let old_route = previous
+        .and_then(|item| item.get("route"))
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .trim();
+    if route == old_route {
+        return Ok(());
+    }
+    if !route.starts_with('/')
+        || route.len() > 180
+        || route.chars().any(char::is_whitespace)
+        || route.chars().any(char::is_control)
+    {
+        return Err(AppError::validation(
+            "page route must start with / and contain no whitespace or control characters",
+        ));
+    }
+    if resources.values().any(|resource| {
+        resource.kind == "page"
+            && resource.identity != identity
+            && resource
+                .value
+                .get("route")
+                .and_then(Value::as_str)
+                .is_some_and(|other| other.trim() == route)
+    }) {
+        return Err(AppError::Application {
+            code: "DUPLICATE_ROUTE",
+            message: format!("Route '{route}' is already assigned to another page."),
+        });
+    }
+    Ok(())
+}
+
 fn persist_conflict(
     root: &Path,
     sequence: &AtomicU64,
@@ -2921,8 +4015,8 @@ fn read_conflict_record(root: &Path, id: &str) -> Result<(PathBuf, Value), AppEr
         .unwrap_or_default();
     if !is_resource_identity(identity)
         || !is_safe_relative_path(source)
-        || expected.len() != 32
-        || observed.len() != 32
+        || !(expected.len() == 32 || (identity == "board:layout" && expected == "<absent>"))
+        || !(observed.len() == 32 || (identity == "board:layout" && observed == "<absent>"))
     {
         return Err(AppError::Application {
             code: "CONFLICT_RECORD_INVALID",
@@ -3137,7 +4231,6 @@ fn read_staged_operation(
         }
         let before_path = directory.join(format!("files/{index:03}.before"));
         let after_path = directory.join(format!("files/{index:03}.after"));
-        let before = read_staged_backup(root, &before_path)?;
         let after = read_staged_backup(root, &after_path)?;
         let before_fingerprint = file
             .get("beforeFingerprint")
@@ -3147,7 +4240,13 @@ fn read_staged_operation(
             .get("afterFingerprint")
             .and_then(Value::as_str)
             .unwrap_or_default();
-        if stable_fingerprint(&before) != before_fingerprint
+        let before_absent = before_fingerprint == "absent";
+        let before = if before_absent {
+            Vec::new()
+        } else {
+            read_staged_backup(root, &before_path)?
+        };
+        if (!before_absent && stable_fingerprint(&before) != before_fingerprint)
             || stable_fingerprint(&after) != after_fingerprint
         {
             return Err(AppError::Application {
@@ -3159,6 +4258,7 @@ fn read_staged_operation(
             relative_path,
             primary_identity,
             before,
+            before_absent,
             after,
             applied: file.get("applied").and_then(Value::as_bool) == Some(true),
         });
@@ -3356,11 +4456,19 @@ fn persist_staged_resolution_conflict(
     intended: &[u8],
     external: Option<&[u8]>,
 ) -> Result<VaultConflict, AppError> {
-    let expected_fingerprint = stable_fingerprint(expected);
+    let expected_fingerprint = if staged.before_absent && expected.is_empty() {
+        "absent".into()
+    } else {
+        stable_fingerprint(expected)
+    };
     let observed_fingerprint = external
         .map(stable_fingerprint)
         .unwrap_or_else(|| "absent".into());
-    let intended_text = String::from_utf8_lossy(intended).into_owned();
+    let intended_text = if staged.before_absent && intended.is_empty() {
+        "<delete created file>".into()
+    } else {
+        String::from_utf8_lossy(intended).into_owned()
+    };
     let conflict = persist_conflict(
         &vault.root,
         sequence,
@@ -3616,6 +4724,10 @@ fn validate_session_state(vault: &OpenVault, session: &VaultSessionState) -> Res
             .iter()
             .any(|identity| !vault.resources.contains_key(identity))
         || session.resource_viewports.len() > 16
+        || session.expanded_rows.len() > 20_000
+        || session.expanded_rows.keys().any(|key| key.len() > 512)
+        || session.collapsed_frames.len() > 20_000
+        || session.collapsed_frames.keys().any(|key| key.len() > 512)
         || session
             .resource_viewports
             .iter()
@@ -3658,6 +4770,29 @@ fn validate_manifest(manifest: &VaultManifest) -> Result<(), AppError> {
         return Err(AppError::validation("vault id or name is invalid"));
     }
     Ok(())
+}
+
+fn refresh_manifest_state(vault: &mut OpenVault) {
+    let read = (|| -> Result<VaultManifest, AppError> {
+        let bytes = read_optional_spec_file(&vault.root, &vault.root.join(MANIFEST_FILE))?
+            .ok_or_else(|| AppError::validation("vault manifest is missing"))?;
+        let manifest: VaultManifest = serde_json::from_slice(&bytes)
+            .map_err(|err| AppError::validation(format!("vault manifest is invalid: {err}")))?;
+        validate_manifest(&manifest)?;
+        Ok(manifest)
+    })();
+    vault
+        .diagnostics
+        .retain(|item| item.code != "VAULT_MANIFEST_REFRESH_INVALID");
+    match read {
+        Ok(manifest) => vault.manifest = manifest,
+        Err(err) => vault.diagnostics.push(diagnostic(
+            "VAULT_MANIFEST_REFRESH_INVALID",
+            err.to_string(),
+            MANIFEST_FILE.into(),
+            None,
+        )),
+    }
 }
 
 fn canonical_directory(path: &Path) -> Result<PathBuf, AppError> {
@@ -3814,9 +4949,11 @@ fn scan_changed_files(
     let changed_json = changed_paths
         .iter()
         .filter(|path| {
-            Path::new(path)
-                .extension()
-                .is_some_and(|extension| extension == "json")
+            path.as_str() != BOARD_FILE
+                && path.as_str() != MANIFEST_FILE
+                && Path::new(path)
+                    .extension()
+                    .is_some_and(|extension| extension == "json")
         })
         .cloned()
         .collect::<BTreeSet<_>>();
@@ -4019,6 +5156,15 @@ fn is_recomputed_diagnostic(code: &str) -> bool {
             | "MISSING_REQUIRED_PROP"
             | "INCOMPATIBLE_COMPONENT_PROP"
             | "INVALID_COMPONENT_PROP_CONTRACT"
+            | "INVALID_COLLECTION_SOURCE"
+            | "INVALID_COLLECTION_TEMPLATE"
+            | "INVALID_VARIANT_EDIT"
+            | "MISSING_COMPONENT_VARIANT"
+            | "INVALID_SOURCE_PATH"
+            | "UNRESOLVED_SOURCE_PATH"
+            | "COMPONENT_CYCLE"
+            | "UNDEFINED_INTERACTION"
+            | "MISSING_ERROR_STATE"
     )
 }
 
@@ -4035,6 +5181,7 @@ fn add_semantic_diagnostics(
         }
         if resource.kind == "page"
             && let Some(route) = resource.value.get("route").and_then(Value::as_str)
+            && !route.trim().is_empty()
             && let Some(previous) = routes.insert(route.into(), resource.identity.clone())
         {
             diagnostics.push(diagnostic(
@@ -4183,14 +5330,112 @@ fn add_semantic_diagnostics(
     }
 }
 
+fn component_graph(
+    resources: &BTreeMap<String, VaultResource>,
+) -> BTreeMap<String, BTreeSet<String>> {
+    fn collect(value: &Value, edges: &mut BTreeSet<String>) {
+        if let Some(items) = value.as_array() {
+            for item in items {
+                collect(item, edges);
+            }
+            return;
+        }
+        if let Some(reference) = value.get("component")
+            && reference.get("kind").and_then(Value::as_str) == Some("component")
+            && let Some(id) = reference.get("id").and_then(Value::as_str)
+            && !id.is_empty()
+        {
+            edges.insert(format!("component:{id}"));
+        }
+        for key in [
+            "children",
+            "composition",
+            "itemTemplate",
+            "variants",
+            "edits",
+            "row",
+        ] {
+            if let Some(child) = value.get(key) {
+                collect(child, edges);
+            }
+        }
+    }
+    resources
+        .values()
+        .filter(|resource| resource.kind == "component")
+        .map(|resource| {
+            let mut edges = BTreeSet::new();
+            collect(&resource.value, &mut edges);
+            (resource.identity.clone(), edges)
+        })
+        .collect()
+}
+
+fn component_reaches(
+    graph: &BTreeMap<String, BTreeSet<String>>,
+    start: &str,
+    target: &str,
+) -> bool {
+    let mut pending = vec![start];
+    let mut seen = BTreeSet::new();
+    while let Some(current) = pending.pop() {
+        if current == target {
+            return true;
+        }
+        if !seen.insert(current) {
+            continue;
+        }
+        if let Some(edges) = graph.get(current) {
+            pending.extend(edges.iter().map(String::as_str));
+        }
+    }
+    false
+}
+
+fn validate_new_component_cycles(
+    before: &BTreeMap<String, VaultResource>,
+    after: &BTreeMap<String, VaultResource>,
+) -> Result<(), AppError> {
+    let previous = component_graph(before);
+    let proposed = component_graph(after);
+    for (source, edges) in &proposed {
+        for target in edges {
+            if !previous.get(source).is_some_and(|old| old.contains(target))
+                && component_reaches(&proposed, target, source)
+            {
+                return Err(AppError::validation(
+                    "component references cannot introduce a cycle",
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn add_composition_diagnostics(
     resources: &BTreeMap<String, VaultResource>,
     diagnostics: &mut Vec<VaultDiagnostic>,
 ) {
+    let graph = component_graph(resources);
+    for (identity, edges) in &graph {
+        if edges
+            .iter()
+            .any(|target| component_reaches(&graph, target, identity))
+            && let Some(resource) = resources.get(identity)
+        {
+            diagnostics.push(diagnostic(
+                "COMPONENT_CYCLE",
+                "component references form a cycle".into(),
+                resource.relative_path.clone(),
+                Some(identity.clone()),
+            ));
+        }
+    }
     for component in resources
         .values()
         .filter(|resource| resource.kind == "component")
     {
+        inspect_component_variants(component, diagnostics);
         if let Some(props) = component.value.get("props").and_then(Value::as_object) {
             for (name, contract) in props {
                 if !component_prop_contract_valid(contract) {
@@ -4238,14 +5483,276 @@ fn add_composition_diagnostics(
             ));
         }
         let mut local_ids = BTreeSet::new();
-        if let Some(children) = resource.value.get("children").and_then(Value::as_array) {
+        if let Some(children) = resource
+            .value
+            .get("children")
+            .or_else(|| {
+                (resource.kind == "component")
+                    .then(|| resource.value.get("composition"))
+                    .flatten()
+            })
+            .and_then(Value::as_array)
+        {
             inspect_composition_nodes(resource, children, resources, &mut local_ids, diagnostics);
         }
+        let mut has_unhandled_async = false;
         if let Some(interactions) = resource.value.get("interactions").and_then(Value::as_array) {
             for interaction in interactions {
-                if let Some(action) = interaction.get("action") {
-                    inspect_declarative_action(resource, action, diagnostics);
+                if let Some(path) = interaction.get("sourcePath") {
+                    inspect_source_path(resource, resource, None, path, resources, diagnostics);
                 }
+                match interaction.get("action") {
+                    Some(action)
+                        if action.is_array()
+                            || action
+                                .get("type")
+                                .and_then(Value::as_str)
+                                .is_some_and(|t| !t.trim().is_empty()) =>
+                    {
+                        inspect_declarative_action(resource, action, diagnostics);
+                        if action_lacks_error_handling(action) {
+                            has_unhandled_async = true;
+                        }
+                    }
+                    _ => {
+                        diagnostics.push(diagnostic(
+                            "UNDEFINED_INTERACTION",
+                            format!(
+                                "interaction on '{}' has no configured action",
+                                resource.name
+                            ),
+                            resource.relative_path.clone(),
+                            Some(resource.identity.clone()),
+                        ));
+                    }
+                }
+            }
+        }
+        if resource.kind == "page" && has_unhandled_async && !page_has_error_state(resource) {
+            diagnostics.push(diagnostic(
+                "MISSING_ERROR_STATE",
+                format!(
+                    "page '{}' specifies request/submit behavior without an error state or onError handler",
+                    resource.name
+                ),
+                resource.relative_path.clone(),
+                Some(resource.identity.clone()),
+            ));
+        }
+    }
+}
+
+fn valid_source_path(value: &Value) -> bool {
+    value.as_array().is_some_and(|path| {
+        !path.is_empty()
+            && path.len() <= 32
+            && path
+                .iter()
+                .all(|part| part.as_str().is_some_and(|part| !part.is_empty()))
+    })
+}
+
+fn find_composition_row<'a>(value: &'a Value, id: &str) -> Option<&'a Value> {
+    if let Some(items) = value.as_array() {
+        return items.iter().find_map(|item| find_composition_row(item, id));
+    }
+    if value.get("id").and_then(Value::as_str) == Some(id) {
+        return Some(value);
+    }
+    for field in ["children", "itemTemplate"] {
+        if let Some(found) = value
+            .get(field)
+            .and_then(|child| find_composition_row(child, id))
+        {
+            return Some(found);
+        }
+    }
+    None
+}
+
+fn source_path_resolves<'a>(
+    start: &'a VaultResource,
+    initial_variant: Option<&'a str>,
+    path: &[Value],
+    resources: &'a BTreeMap<String, VaultResource>,
+) -> bool {
+    let mut current = start;
+    let mut variant: Option<&str> = initial_variant;
+    for (index, part) in path.iter().enumerate() {
+        let Some(id) = part.as_str() else {
+            return false;
+        };
+        let base = current.value.get("children").or_else(|| {
+            (current.kind == "component")
+                .then(|| current.value.get("composition"))
+                .flatten()
+        });
+        let mut row = base.and_then(|value| find_composition_row(value, id));
+        if row.is_none()
+            && let Some(variant_id) = variant
+            && let Some(variants) = current.value.get("variants").and_then(Value::as_array)
+            && let Some(entry) = variants
+                .iter()
+                .find(|entry| entry.get("id").and_then(Value::as_str) == Some(variant_id))
+            && let Some(edits) = entry.get("edits").and_then(Value::as_array)
+        {
+            row = edits
+                .iter()
+                .filter_map(|edit| edit.get("row"))
+                .find_map(|inserted| find_composition_row(inserted, id));
+        }
+        let Some(found) = row else {
+            return false;
+        };
+        if index + 1 == path.len() {
+            return true;
+        }
+        let Some(reference) = found.get("component") else {
+            return false;
+        };
+        if !typed_reference_is(reference, "component") {
+            return false;
+        }
+        let Some(next) = reference
+            .get("id")
+            .and_then(Value::as_str)
+            .and_then(|id| resources.get(&format!("component:{id}")))
+        else {
+            return false;
+        };
+        variant = found.get("variantId").and_then(Value::as_str);
+        current = next;
+    }
+    false
+}
+
+fn inspect_source_path<'a>(
+    owner: &VaultResource,
+    start: &'a VaultResource,
+    initial_variant: Option<&'a str>,
+    path: &Value,
+    resources: &'a BTreeMap<String, VaultResource>,
+    diagnostics: &mut Vec<VaultDiagnostic>,
+) {
+    let (code, message) = if !valid_source_path(path) {
+        (
+            "INVALID_SOURCE_PATH",
+            "sourcePath must contain nonempty row IDs",
+        )
+    } else if !source_path_resolves(
+        start,
+        initial_variant,
+        path.as_array().map(Vec::as_slice).unwrap_or_default(),
+        resources,
+    ) {
+        (
+            "UNRESOLVED_SOURCE_PATH",
+            "sourcePath does not resolve to a component occurrence and row",
+        )
+    } else {
+        return;
+    };
+    diagnostics.push(diagnostic(
+        code,
+        message.into(),
+        owner.relative_path.clone(),
+        Some(owner.identity.clone()),
+    ));
+}
+
+fn inspect_component_variants(component: &VaultResource, diagnostics: &mut Vec<VaultDiagnostic>) {
+    fn collect_ids(value: &Value, ids: &mut BTreeSet<String>) {
+        if let Some(items) = value.as_array() {
+            for item in items {
+                collect_ids(item, ids);
+            }
+            return;
+        }
+        if let Some(id) = value.get("id").and_then(Value::as_str) {
+            ids.insert(id.to_owned());
+        }
+        for key in ["children", "itemTemplate"] {
+            if let Some(child) = value.get(key) {
+                collect_ids(child, ids);
+            }
+        }
+    }
+    let Some(variants) = component.value.get("variants").and_then(Value::as_array) else {
+        return;
+    };
+    let mut all_ids = BTreeSet::new();
+    if let Some(base) = component
+        .value
+        .get("children")
+        .or_else(|| component.value.get("composition"))
+    {
+        collect_ids(base, &mut all_ids);
+    }
+    let base_ids = all_ids.clone();
+    let mut variant_ids = BTreeSet::new();
+    for variant in variants {
+        if let Some(id) = variant.as_str() {
+            variant_ids.insert(id.to_owned());
+            continue;
+        }
+        let id = variant
+            .get("id")
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty());
+        let valid_name = variant
+            .get("name")
+            .and_then(Value::as_str)
+            .is_some_and(|name| !name.trim().is_empty());
+        let edits = variant.get("edits").and_then(Value::as_array);
+        if id.is_none()
+            || !variant_ids.insert(id.unwrap_or_default().to_owned())
+            || !valid_name
+            || edits.is_none()
+        {
+            diagnostics.push(diagnostic(
+                "INVALID_VARIANT_EDIT",
+                "structured variant requires a unique ID, name, and edit list".into(),
+                component.relative_path.clone(),
+                Some(component.identity.clone()),
+            ));
+            continue;
+        }
+        let mut available = base_ids.clone();
+        for edit in edits.into_iter().flatten() {
+            let target = edit.get("target").and_then(Value::as_str);
+            let kind = edit.get("type").and_then(Value::as_str);
+            let mut valid = target.is_some_and(|target| available.contains(target));
+            match kind {
+                Some("hide") => {}
+                Some("update") => {
+                    valid &= edit.get("label").is_some_and(Value::is_string)
+                        || edit.get("props").is_some_and(Value::is_object)
+                }
+                Some("insertAfter") => {
+                    let mut inserted = BTreeSet::new();
+                    if let Some(row) = edit.get("row") {
+                        collect_ids(row, &mut inserted);
+                    }
+                    valid &= edit
+                        .get("row")
+                        .and_then(|row| row.get("id"))
+                        .and_then(Value::as_str)
+                        .is_some_and(|id| !id.is_empty())
+                        && inserted.is_disjoint(&all_ids);
+                    if valid {
+                        available.extend(inserted.iter().cloned());
+                        all_ids.extend(inserted);
+                    }
+                }
+                _ => valid = false,
+            }
+            if !valid {
+                diagnostics.push(diagnostic(
+                    "INVALID_VARIANT_EDIT",
+                    "variant edit has an invalid type, target, or inserted row ID".into(),
+                    component.relative_path.clone(),
+                    Some(component.identity.clone()),
+                ));
             }
         }
     }
@@ -4326,6 +5833,26 @@ fn inspect_composition_nodes(
             && let Some(component) = resources.get(&format!("{kind}:{id}"))
             && component.kind == "component"
         {
+            if let Some(variant_id) = node.get("variantId").and_then(Value::as_str)
+                && !variant_id.is_empty()
+                && !component
+                    .value
+                    .get("variants")
+                    .and_then(Value::as_array)
+                    .is_some_and(|variants| {
+                        variants.iter().any(|variant| {
+                            variant.as_str() == Some(variant_id)
+                                || variant.get("id").and_then(Value::as_str) == Some(variant_id)
+                        })
+                    })
+            {
+                diagnostics.push(diagnostic(
+                    "MISSING_COMPONENT_VARIANT",
+                    format!("component instance refers to missing variant '{variant_id}'"),
+                    owner.relative_path.clone(),
+                    Some(owner.identity.clone()),
+                ));
+            }
             let declared = component.value.get("props").and_then(Value::as_object);
             let actual = node.get("props").and_then(Value::as_object);
             if let Some(actual) = actual {
@@ -4367,10 +5894,126 @@ fn inspect_composition_nodes(
                 }
             }
         }
+        if let Some(bindings) = node.get("actionBindings") {
+            if let Some(bindings) = bindings.as_array() {
+                for binding in bindings {
+                    if !binding.get("sourcePath").is_some_and(valid_source_path) {
+                        diagnostics.push(diagnostic(
+                            "INVALID_SOURCE_PATH",
+                            "action binding sourcePath must contain nonempty row IDs".into(),
+                            owner.relative_path.clone(),
+                            Some(owner.identity.clone()),
+                        ));
+                    } else if let Some(start) = node
+                        .get("component")
+                        .filter(|reference| typed_reference_is(reference, "component"))
+                        .and_then(|reference| reference.get("id"))
+                        .and_then(Value::as_str)
+                        .and_then(|id| resources.get(&format!("component:{id}")))
+                        && let Some(path) = binding.get("sourcePath")
+                    {
+                        inspect_source_path(
+                            owner,
+                            start,
+                            node.get("variantId").and_then(Value::as_str),
+                            path,
+                            resources,
+                            diagnostics,
+                        );
+                    }
+                    if let Some(action) = binding.get("action") {
+                        inspect_declarative_action(owner, action, diagnostics);
+                    }
+                }
+            } else {
+                diagnostics.push(diagnostic(
+                    "INVALID_SOURCE_PATH",
+                    "actionBindings must be a list".into(),
+                    owner.relative_path.clone(),
+                    Some(owner.identity.clone()),
+                ));
+            }
+        }
         if let Some(children) = node.get("children").and_then(Value::as_array) {
             inspect_composition_nodes(owner, children, resources, local_ids, diagnostics);
         }
+        if node.get("type").and_then(Value::as_str) == Some("collection") {
+            if node
+                .get("source")
+                .is_some_and(|source| !source.is_null() && !typed_reference_is(source, "model"))
+            {
+                diagnostics.push(diagnostic(
+                    "INVALID_COLLECTION_SOURCE",
+                    "collection source must reference a model".into(),
+                    owner.relative_path.clone(),
+                    Some(owner.identity.clone()),
+                ));
+            }
+            if let Some(template) = node.get("itemTemplate") {
+                if template
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .is_none_or(str::is_empty)
+                    || template
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .is_none_or(|name| name.trim().is_empty())
+                    || !template.get("children").is_some_and(Value::is_array)
+                {
+                    diagnostics.push(diagnostic(
+                        "INVALID_COLLECTION_TEMPLATE",
+                        "collection item template requires an ID, name, and children".into(),
+                        owner.relative_path.clone(),
+                        Some(owner.identity.clone()),
+                    ));
+                } else {
+                    inspect_composition_nodes(
+                        owner,
+                        std::slice::from_ref(template),
+                        resources,
+                        local_ids,
+                        diagnostics,
+                    );
+                }
+            }
+        }
     }
+}
+
+fn action_lacks_error_handling(action: &Value) -> bool {
+    match action {
+        Value::Array(items) => items.iter().any(action_lacks_error_handling),
+        Value::Object(object) => {
+            let kind = object
+                .get("type")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let is_async_without_error =
+                matches!(kind, "request" | "submit") && object.get("onError").is_none();
+            is_async_without_error
+                || ["action", "then", "else", "steps", "branches"]
+                    .into_iter()
+                    .any(|key| object.get(key).is_some_and(action_lacks_error_handling))
+        }
+        _ => false,
+    }
+}
+
+fn page_has_error_state(resource: &VaultResource) -> bool {
+    resource
+        .value
+        .get("states")
+        .and_then(Value::as_array)
+        .is_some_and(|states| {
+            states.iter().any(|state| {
+                let name = state
+                    .as_str()
+                    .or_else(|| state.get("name").and_then(Value::as_str))
+                    .unwrap_or_default()
+                    .to_ascii_lowercase();
+                matches!(name.as_str(), "error" | "failed" | "failure")
+            })
+        })
 }
 
 fn inspect_declarative_action(
@@ -4465,6 +6108,8 @@ fn collect_json_files(
         if file_type.is_dir() {
             collect_json_files(root, &path, output, diagnostics)?;
         } else if file_type.is_file()
+            && path != root.join(BOARD_FILE)
+            && path != root.join(MANIFEST_FILE)
             && path
                 .extension()
                 .is_some_and(|extension| extension == "json")
@@ -5007,6 +6652,337 @@ mod tests {
     }
 
     #[test]
+    fn board_is_shared_versioned_and_preserves_unknown_fields_and_missing_resources() {
+        let root = temp_dir("shared_board");
+        let service = VaultService::default();
+        let opened = service.initialize_vault(&root, manifest()).unwrap();
+        let initial = service.read_board(&opened.handle).unwrap();
+        assert!(initial.from_legacy);
+        assert!(!root.join(BOARD_FILE).exists());
+        let board: VaultBoard = serde_json::from_value(serde_json::json!({
+            "version":1, "future":{"kept":true},
+            "positions":{"page:missing":{"x":120,"y":80,"futurePosition":4}},
+            "frames":[{"id":"main","name":"Main","x":0,"y":0,"width":500,"height":400,"futureFrame":true}]
+        })).unwrap();
+        let saved = service
+            .save_board(&opened.handle, board, initial.fingerprint)
+            .unwrap();
+        assert!(saved.conflict.is_none());
+        let reread = service.read_board(&opened.handle).unwrap();
+        assert_eq!(reread.board.extra["future"]["kept"], true);
+        assert_eq!(
+            reread.board.positions["page:missing"].extra["futurePosition"],
+            4
+        );
+        assert_eq!(reread.board.frames[0].extra["futureFrame"], true);
+        assert!(
+            !service
+                .snapshot()
+                .unwrap()
+                .resources
+                .iter()
+                .any(|item| item.identity == "board:layout")
+        );
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn board_imports_legacy_groups_without_writing_and_uses_first_membership() {
+        let root = temp_dir("legacy_board");
+        let service = VaultService::default();
+        let opened = service.initialize_vault(&root, manifest()).unwrap();
+        for id in ["one", "two"] {
+            service
+                .create_resource(
+                    &opened.handle,
+                    serde_json::json!({"kind":"page","id":id,"name":id}),
+                )
+                .unwrap();
+        }
+        service
+            .save_layout(
+                &opened.handle,
+                VaultCanvasLayout {
+                    version: 1,
+                    positions: BTreeMap::from([
+                        ("page:one".into(), VaultNodePosition { x: 100.0, y: 50.0 }),
+                        ("page:two".into(), VaultNodePosition { x: 500.0, y: 100.0 }),
+                    ]),
+                    saved_views: Vec::new(),
+                    visual_groups: vec![
+                        VaultVisualGroup {
+                            id: "first".into(),
+                            name: "First".into(),
+                            members: vec!["page:one".into(), "page:two".into()],
+                        },
+                        VaultVisualGroup {
+                            id: "second".into(),
+                            name: "Second".into(),
+                            members: vec!["page:two".into(), "page:one".into()],
+                        },
+                    ],
+                },
+            )
+            .unwrap();
+        let legacy_path = root.join(".graphite/layouts/default.json");
+        let before = fs::read(&legacy_path).unwrap();
+        let loaded = service.read_board(&opened.handle).unwrap();
+        assert!(loaded.from_legacy);
+        assert_eq!(loaded.board.frames.len(), 2);
+        assert_eq!(
+            loaded.board.positions["page:two"]
+                .parent_frame_id
+                .as_deref(),
+            Some("first")
+        );
+        assert!(!root.join(BOARD_FILE).exists());
+        service
+            .save_board(&opened.handle, loaded.board, loaded.fingerprint)
+            .unwrap();
+        assert_eq!(fs::read(legacy_path).unwrap(), before);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn board_conflicts_preserve_external_content_and_allow_checked_merge() {
+        let root = temp_dir("board_conflict");
+        let service = VaultService::default();
+        let opened = service.initialize_vault(&root, manifest()).unwrap();
+        let baseline = service.read_board(&opened.handle).unwrap();
+        let external = br#"{"version":1,"positions":{},"frames":[],"external":true}"#;
+        fs::write(root.join(BOARD_FILE), external).unwrap();
+        let result = service
+            .save_board(&opened.handle, baseline.board, baseline.fingerprint)
+            .unwrap();
+        let conflict = result.conflict.unwrap();
+        assert_eq!(fs::read(root.join(BOARD_FILE)).unwrap(), external);
+        let review = service
+            .inspect_conflict(&opened.handle, &conflict.id)
+            .unwrap();
+        assert!(review.external_content.contains("external"));
+        let resolved = service
+            .resolve_conflict(
+                &opened.handle,
+                &conflict.id,
+                "merge",
+                Some(serde_json::json!({
+                    "version":1,"positions":{"page:later":{"x":1,"y":2}},"frames":[],"external":true
+                })),
+            )
+            .unwrap();
+        assert!(resolved.conflict.is_none());
+        let board = service.read_board(&opened.handle).unwrap().board;
+        assert_eq!(board.extra["external"], true);
+        assert!(board.positions.contains_key("page:later"));
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn board_rejects_frame_cycles_and_invalid_json_is_not_a_resource() {
+        let root = temp_dir("invalid_board");
+        let service = VaultService::default();
+        let opened = service.initialize_vault(&root, manifest()).unwrap();
+        let invalid: VaultBoard = serde_json::from_value(serde_json::json!({"version":1,"positions":{},"frames":[
+            {"id":"one","name":"One","x":0,"y":0,"width":100,"height":100,"parentFrameId":"two"},
+            {"id":"two","name":"Two","x":0,"y":0,"width":100,"height":100,"parentFrameId":"one"}
+        ]})).unwrap();
+        assert!(service.save_board(&opened.handle, invalid, None).is_err());
+        fs::write(root.join(BOARD_FILE), "{invalid").unwrap();
+        assert!(service.read_board(&opened.handle).is_err());
+        let (_, diagnostics) = scan_vault(&root).unwrap();
+        assert!(
+            !diagnostics
+                .iter()
+                .any(|item| item.relative_path == BOARD_FILE)
+        );
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn page_route_edits_are_trimmed_optional_and_conflict_checked() {
+        let root = temp_dir("page_route_edits");
+        let service = VaultService::default();
+        let opened = service.initialize_vault(&root, manifest()).unwrap();
+        let first = service
+            .create_resource(
+                &opened.handle,
+                serde_json::json!({
+                    "kind":"page", "id":"first", "name":" First ", "route":" / "
+                }),
+            )
+            .unwrap();
+        let page = first
+            .snapshot
+            .resources
+            .iter()
+            .find(|item| item.identity == "page:first")
+            .unwrap();
+        assert_eq!(page.name, "First");
+        assert_eq!(page.value["route"], "/");
+        assert!(
+            service
+                .create_resource(
+                    &opened.handle,
+                    serde_json::json!({
+                        "kind":"page", "id":"duplicate", "name":"Duplicate", "route":"/"
+                    })
+                )
+                .is_err()
+        );
+        assert!(
+            service
+                .create_resource(
+                    &opened.handle,
+                    serde_json::json!({
+                        "kind":"page", "id":"bad", "name":"Bad", "route":"not-absolute"
+                    })
+                )
+                .is_err()
+        );
+        assert!(service.create_resource(&opened.handle, serde_json::json!({
+            "kind":"page", "id":"bad-overlay", "name":"Bad overlay", "presentation":"overlay", "route":"/modal"
+        })).is_err());
+        let overlay = service
+            .create_resource(
+                &opened.handle,
+                serde_json::json!({
+                    "kind":"page", "id":"overlay", "name":"Overlay", "presentation":"overlay"
+                }),
+            )
+            .unwrap();
+        let overlay_page = overlay
+            .snapshot
+            .resources
+            .iter()
+            .find(|item| item.identity == "page:overlay")
+            .unwrap();
+        assert!(
+            service
+                .apply_resource_patch(
+                    &opened.handle,
+                    "page:overlay",
+                    &overlay_page.fingerprint,
+                    serde_json::json!({"route":"/"})
+                )
+                .is_err()
+        );
+        let second = service
+            .create_resource(
+                &opened.handle,
+                serde_json::json!({
+                    "kind":"page", "id":"second", "name":"Second", "route":"/second"
+                }),
+            )
+            .unwrap();
+        let page = second
+            .snapshot
+            .resources
+            .iter()
+            .find(|item| item.identity == "page:second")
+            .unwrap();
+        assert!(
+            service
+                .apply_resource_patch(
+                    &opened.handle,
+                    "page:second",
+                    &page.fingerprint,
+                    serde_json::json!({"route":" / "})
+                )
+                .is_err()
+        );
+        let result = service
+            .apply_resource_patch(
+                &opened.handle,
+                "page:second",
+                &page.fingerprint,
+                serde_json::json!({"route":" "}),
+            )
+            .unwrap();
+        assert_eq!(
+            result
+                .snapshot
+                .resources
+                .iter()
+                .find(|item| item.identity == "page:second")
+                .unwrap()
+                .value["route"],
+            ""
+        );
+        assert!(
+            !result
+                .snapshot
+                .diagnostics
+                .iter()
+                .any(|item| item.code == "DUPLICATE_ROUTE")
+        );
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn externally_duplicated_routes_remain_editable_and_repairable() {
+        let root = temp_dir("external_duplicate_routes");
+        fs::write(
+            root.join(MANIFEST_FILE),
+            serde_json::to_vec(&manifest()).unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            root.join("pages.json"),
+            serde_json::json!({
+                "kind":"collection", "id":"pages", "name":"Pages", "resources":[
+                    {"kind":"page", "id":"one", "name":"One", "route":"/same"},
+                    {"kind":"page", "id":"two", "name":"Two", "route":"/same"}
+                ]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let service = VaultService::default();
+        let opened = service.open_vault(&root).unwrap();
+        assert!(
+            opened
+                .diagnostics
+                .iter()
+                .any(|item| item.code == "DUPLICATE_ROUTE")
+        );
+        let one = opened
+            .resources
+            .iter()
+            .find(|item| item.identity == "page:one")
+            .unwrap();
+        let edited = service
+            .apply_resource_patch(
+                &opened.handle,
+                "page:one",
+                &one.fingerprint,
+                serde_json::json!({"route":"/same", "purpose":"Existing duplicate"}),
+            )
+            .unwrap();
+        let one = edited
+            .snapshot
+            .resources
+            .iter()
+            .find(|item| item.identity == "page:one")
+            .unwrap();
+        let repaired = service
+            .apply_resource_patch(
+                &opened.handle,
+                "page:one",
+                &one.fingerprint,
+                serde_json::json!({"route":"/one"}),
+            )
+            .unwrap();
+        assert!(
+            !repaired
+                .snapshot
+                .diagnostics
+                .iter()
+                .any(|item| item.code == "DUPLICATE_ROUTE")
+        );
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn resource_creation_supports_safe_undo_redo_and_preserves_collisions() {
         let root = temp_dir("created_resource_history");
         let service = VaultService::default();
@@ -5068,6 +7044,579 @@ mod tests {
             )
             .join("intended.json");
         assert!(recovery.exists());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn session_read_ignores_missing_resources_without_rewriting_saved_state() {
+        let root = temp_dir("session_stale_resources");
+        let service = VaultService::default();
+        let opened = service.initialize_vault(&root, manifest()).unwrap();
+        service.create_resource(&opened.handle, serde_json::json!({"kind":"page","id":"temporary","name":"Temporary","children":[]})).unwrap();
+        let session = VaultSessionState {
+            selected_identity: Some("page:temporary".into()),
+            open_tabs: vec!["page:temporary".into()],
+            resource_viewports: BTreeMap::from([(
+                "page:temporary".into(),
+                VaultResourceViewport {
+                    zoom: 1.0,
+                    pan_x: 10.0,
+                    pan_y: 20.0,
+                },
+            )]),
+            ..VaultSessionState::default()
+        };
+        service.save_session(&opened.handle, session).unwrap();
+        let path = root.join(".graphite/sessions/local.json");
+        let before = fs::read(&path).unwrap();
+        service.undo_resource_edit(&opened.handle).unwrap();
+        let restored = service.read_session(&opened.handle).unwrap();
+        assert!(restored.persisted);
+        assert!(restored.selected_identity.is_none());
+        assert!(restored.open_tabs.is_empty());
+        assert!(restored.resource_viewports.is_empty());
+        assert_eq!(fs::read(path).unwrap(), before);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn collection_template_diagnostics_cover_nested_ids_and_source_kind() {
+        let root = temp_dir("collection_template_diagnostics");
+        let service = VaultService::default();
+        let opened = service.initialize_vault(&root, manifest()).unwrap();
+        let created = service.create_resource(&opened.handle, serde_json::json!({"kind":"page","id":"home","name":"Home","children":[{"id":"feed","type":"collection","source":{"kind":"endpoint","id":"posts"},"itemTemplate":{"id":"item","name":"Item","children":[{"id":"feed","type":"heading"}]}}]})).unwrap();
+        assert!(
+            created
+                .snapshot
+                .diagnostics
+                .iter()
+                .any(|item| item.code == "INVALID_COLLECTION_SOURCE")
+        );
+        assert!(
+            created
+                .snapshot
+                .diagnostics
+                .iter()
+                .any(|item| item.code == "DUPLICATE_NESTED_ID")
+        );
+        let source = service.read_resource(&opened.handle, "page:home").unwrap();
+        let fixed = service.apply_resource_patch(&opened.handle, "page:home", &source.fingerprint, serde_json::json!({"children":[{"id":"feed","type":"collection","itemTemplate":{"id":"item","name":"Item","children":[{"id":"title","type":"heading"}]}}]})).unwrap();
+        assert!(
+            !fixed
+                .snapshot
+                .diagnostics
+                .iter()
+                .any(|item| item.code == "INVALID_COLLECTION_SOURCE"
+                    || item.code == "DUPLICATE_NESTED_ID")
+        );
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn first_page_sets_entry_as_recoverable_history_and_preserves_manifest_extensions() {
+        let root = temp_dir("first_page_entry");
+        let service = VaultService::default();
+        let opened = service.initialize_vault(&root, manifest()).unwrap();
+        let manifest_path = root.join(MANIFEST_FILE);
+        let mut value: Value = serde_json::from_slice(&fs::read(&manifest_path).unwrap()).unwrap();
+        value["extension"] = serde_json::json!({"keep": true});
+        fs::write(&manifest_path, serde_json::to_vec_pretty(&value).unwrap()).unwrap();
+        let overlay = service.create_resource(&opened.handle, serde_json::json!({"kind":"page","id":"modal","name":"Modal","presentation":"overlay","children":[]})).unwrap();
+        assert!(overlay.snapshot.entry.is_none());
+        let page = service
+            .create_resource(
+                &opened.handle,
+                serde_json::json!({"kind":"page","id":"first","name":"First","children":[]}),
+            )
+            .unwrap();
+        assert_eq!(page.staged_operation.unwrap().status, "complete");
+        assert_eq!(page.snapshot.entry.as_deref(), Some("page:first"));
+        let saved: Value = serde_json::from_slice(&fs::read(&manifest_path).unwrap()).unwrap();
+        assert_eq!(saved["extension"]["keep"], true);
+        let undone = service.undo_resource_edit(&opened.handle).unwrap();
+        assert!(undone.snapshot.entry.is_none());
+        assert!(!root.join("resources/page/first.json").exists());
+        let redone = service.redo_resource_edit(&opened.handle).unwrap();
+        assert_eq!(redone.snapshot.entry.as_deref(), Some("page:first"));
+        assert!(root.join("resources/page/first.json").exists());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn interrupted_first_page_recovers_manifest_after_reopen() {
+        for resolution in ["finish", "restore"] {
+            let root = temp_dir(&format!("first_page_recovery_{resolution}"));
+            let service = VaultService::default();
+            let opened = service.initialize_vault(&root, manifest()).unwrap();
+            let result = service.apply_resource_changes_with_writer(&opened.handle, vec![], Some(serde_json::json!({"kind":"page","id":"first","name":"First","children":[]})), None, |_, _| Err(AppError::internal("injected manifest failure"))).unwrap();
+            let operation = result.staged_operation.unwrap();
+            assert_eq!(operation.status, "partial");
+            assert_eq!(operation.failed_path.as_deref(), Some(MANIFEST_FILE));
+            assert!(result.snapshot.entry.is_none());
+            service.close_vault(&opened.handle).unwrap();
+            let reopened = service.open_vault(&root).unwrap();
+            let recovered = service
+                .resolve_staged_operation(&reopened.handle, &operation.id, resolution)
+                .unwrap();
+            assert_eq!(
+                recovered.snapshot.entry.as_deref(),
+                if resolution == "finish" {
+                    Some("page:first")
+                } else {
+                    None
+                }
+            );
+            assert_eq!(
+                root.join("resources/page/first.json").exists(),
+                resolution == "finish"
+            );
+            let _ = fs::remove_dir_all(root);
+        }
+    }
+
+    #[test]
+    fn component_extraction_stages_source_definition_and_board_as_one_edit() {
+        let root = temp_dir("component_extract");
+        let service = VaultService::default();
+        let opened = service.initialize_vault(&root, manifest()).unwrap();
+        service.create_resource(&opened.handle, serde_json::json!({"kind":"page","id":"source","name":"Source","children":[{"id":"group","type":"group","children":[{"id":"label","type":"text"}]}]})).unwrap();
+        let source = service
+            .read_resource(&opened.handle, "page:source")
+            .unwrap();
+        let component = serde_json::json!({"kind":"component","id":"group","name":"Group","children":[{"id":"group","type":"group","children":[{"id":"label","type":"text"}]}]});
+        let patch = VaultResourcePatch {
+            identity: source.identity,
+            expected_fingerprint: source.fingerprint,
+            patch: serde_json::json!({"children":[{"id":"instance","component":{"kind":"component","id":"group"},"props":{}}]}),
+        };
+        let mut board = service.read_board(&opened.handle).unwrap().board;
+        board.positions.insert(
+            "component:group".into(),
+            VaultBoardPosition {
+                x: 350.0,
+                y: 40.0,
+                parent_frame_id: None,
+                extra: BTreeMap::new(),
+            },
+        );
+        let result = service
+            .create_component_and_extract(&opened.handle, component, patch, board, None)
+            .unwrap();
+        assert_eq!(result.staged_operation.unwrap().status, "complete");
+        assert_eq!(
+            service
+                .read_resource(&opened.handle, "page:source")
+                .unwrap()
+                .value["children"][0]["component"]["id"],
+            "group"
+        );
+        assert_eq!(
+            service
+                .read_resource(&opened.handle, "component:group")
+                .unwrap()
+                .value["children"][0]["id"],
+            "group"
+        );
+        service.undo_resource_edit(&opened.handle).unwrap();
+        assert!(!root.join("resources/component/group.json").exists());
+        assert_eq!(
+            service
+                .read_resource(&opened.handle, "page:source")
+                .unwrap()
+                .value["children"][0]["id"],
+            "group"
+        );
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn create_page_and_connect_validates_and_records_one_edit() {
+        let root = temp_dir("create_page_and_connect");
+        let service = VaultService::default();
+        let opened = service.initialize_vault(&root, manifest()).unwrap();
+        service.create_resource(&opened.handle, serde_json::json!({"kind":"page","id":"source","name":"Source","children":[{"id":"go","type":"button","name":"Go"}]})).unwrap();
+        let source = service
+            .read_resource(&opened.handle, "page:source")
+            .unwrap();
+        let target = serde_json::json!({"kind":"page","id":"target","name":"Target","children":[]});
+        let patch = VaultResourcePatch {
+            identity: source.identity,
+            expected_fingerprint: source.fingerprint,
+            patch: serde_json::json!({"children":[{"id":"go","type":"button","name":"Go","action":{"type":"navigate","target":{"kind":"page","id":"target"}}}]}),
+        };
+        let mut board = service.read_board(&opened.handle).unwrap().board;
+        board.positions.insert(
+            "page:target".into(),
+            VaultBoardPosition {
+                x: 20.0,
+                y: 40.0,
+                parent_frame_id: None,
+                extra: BTreeMap::new(),
+            },
+        );
+        let result = service
+            .create_page_and_connect(&opened.handle, target, patch, board, None)
+            .unwrap();
+        assert_eq!(result.staged_operation.unwrap().status, "complete");
+        let source = service
+            .read_resource(&opened.handle, "page:source")
+            .unwrap();
+        assert_eq!(
+            source.value["children"][0]["action"]["target"]["id"],
+            "target"
+        );
+        assert_eq!(
+            service.read_board(&opened.handle).unwrap().board.positions["page:target"].x,
+            20.0
+        );
+        service.undo_resource_edit(&opened.handle).unwrap();
+        assert!(!root.join("resources/page/target.json").exists());
+        assert!(!root.join(BOARD_FILE).exists());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn staged_board_race_preserves_external_board_and_recovers_sources() {
+        let root = temp_dir("staged_board_race");
+        let service = VaultService::default();
+        let opened = service.initialize_vault(&root, manifest()).unwrap();
+        service
+            .create_resource(
+                &opened.handle,
+                serde_json::json!({"kind":"page","id":"source","name":"Source","children":[]}),
+            )
+            .unwrap();
+        let board: VaultBoard =
+            serde_json::from_value(serde_json::json!({"version":1,"positions":{},"frames":[]}))
+                .unwrap();
+        let initial = service
+            .save_board(&opened.handle, board.clone(), None)
+            .unwrap()
+            .board
+            .unwrap();
+        let source = service
+            .read_resource(&opened.handle, "page:source")
+            .unwrap();
+        let patch = VaultResourcePatch {
+            identity: source.identity,
+            expected_fingerprint: source.fingerprint,
+            patch: serde_json::json!({"name":"Changed"}),
+        };
+        let external = br#"{"version":1,"positions":{},"frames":[],"external":true}"#;
+        let result = service
+            .apply_resource_changes_with_writer(
+                &opened.handle,
+                vec![patch],
+                Some(
+                    serde_json::json!({"kind":"page","id":"target","name":"Target","children":[]}),
+                ),
+                Some((board, initial.fingerprint)),
+                |path, bytes| {
+                    if path.file_name().is_some_and(|name| name == "source.json") {
+                        fs::write(root.join(BOARD_FILE), external).unwrap();
+                    }
+                    crate::storage::atomic::write_atomic(path, bytes)
+                },
+            )
+            .unwrap();
+        assert!(result.conflict.is_some());
+        let operation = result.staged_operation.unwrap();
+        assert_eq!(operation.status, "partial");
+        assert_eq!(operation.failed_path.as_deref(), Some(BOARD_FILE));
+        assert_eq!(fs::read(root.join(BOARD_FILE)).unwrap(), external);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn staged_board_is_last_and_undoes_with_resources() {
+        for existing in [false, true] {
+            let root = temp_dir(if existing {
+                "staged_existing_board"
+            } else {
+                "staged_new_board"
+            });
+            let service = VaultService::default();
+            let opened = service.initialize_vault(&root, manifest()).unwrap();
+            service.create_resource(&opened.handle, serde_json::json!({"kind":"page", "id":"source", "name":"Source", "children":[]})).unwrap();
+            let initial = if existing {
+                let board: VaultBoard = serde_json::from_value(serde_json::json!({"version":1, "positions":{}, "frames":[], "extension":{"keep":true}})).unwrap();
+                service
+                    .save_board(&opened.handle, board, None)
+                    .unwrap()
+                    .board
+                    .unwrap()
+            } else {
+                service.read_board(&opened.handle).unwrap()
+            };
+            let mut board = initial.board.clone();
+            board.positions.insert(
+                "page:target".into(),
+                VaultBoardPosition {
+                    x: 120.0,
+                    y: 80.0,
+                    parent_frame_id: None,
+                    extra: BTreeMap::new(),
+                },
+            );
+            let source = service
+                .read_resource(&opened.handle, "page:source")
+                .unwrap();
+            let patch = VaultResourcePatch {
+                identity: source.identity,
+                expected_fingerprint: source.fingerprint,
+                patch: serde_json::json!({"name":"Changed"}),
+            };
+            let result = service.apply_resource_changes_with_writer(&opened.handle, vec![patch], Some(serde_json::json!({"kind":"page", "id":"target", "name":"Target", "children":[]})), Some((board, initial.fingerprint.clone())), |path, bytes| {
+                if existing && path.file_name().is_some_and(|name| name == BOARD_FILE) { return Err(AppError::internal("injected board failure")); }
+                crate::storage::atomic::write_atomic(path, bytes)
+            }).unwrap();
+            let operation = result.staged_operation.unwrap();
+            if existing {
+                assert_eq!(operation.status, "partial");
+                assert_eq!(
+                    operation.applied_paths,
+                    ["resources/page/target.json", "resources/page/source.json"]
+                );
+                assert!(
+                    !service
+                        .read_board(&opened.handle)
+                        .unwrap()
+                        .board
+                        .positions
+                        .contains_key("page:target")
+                );
+                let result = service
+                    .resolve_staged_operation(&opened.handle, &operation.id, "finish")
+                    .unwrap();
+                assert_eq!(result.staged_operation.unwrap().status, "complete");
+            } else {
+                assert_eq!(operation.status, "complete");
+            }
+            let saved = service.read_board(&opened.handle).unwrap();
+            assert_eq!(saved.board.positions["page:target"].x, 120.0);
+            if existing {
+                assert_eq!(saved.board.extra["extension"]["keep"], true);
+            }
+            let undone = service.undo_resource_edit(&opened.handle).unwrap();
+            assert!(undone.conflict.is_none());
+            assert!(!root.join("resources/page/target.json").exists());
+            assert_eq!(root.join(BOARD_FILE).exists(), existing);
+            assert!(
+                !service
+                    .read_board(&opened.handle)
+                    .unwrap()
+                    .board
+                    .positions
+                    .contains_key("page:target")
+            );
+            let redone = service.redo_resource_edit(&opened.handle).unwrap();
+            assert!(redone.conflict.is_none());
+            assert_eq!(
+                service.read_board(&opened.handle).unwrap().board.positions["page:target"].y,
+                80.0
+            );
+            let _ = fs::remove_dir_all(root);
+        }
+    }
+
+    #[test]
+    fn staged_create_and_patch_undo_and_redo_as_one_history_entry() {
+        let root = temp_dir("staged_group_history");
+        let service = VaultService::default();
+        let opened = service.initialize_vault(&root, manifest()).unwrap();
+        service
+            .create_resource(
+                &opened.handle,
+                serde_json::json!({"kind":"page", "id":"source", "name":"Source", "children":[]}),
+            )
+            .unwrap();
+        let source = service
+            .read_resource(&opened.handle, "page:source")
+            .unwrap();
+        let patch = VaultResourcePatch {
+            identity: source.identity,
+            expected_fingerprint: source.fingerprint,
+            patch: serde_json::json!({"name":"Changed"}),
+        };
+        let result = service.apply_resource_changes_with_writer(&opened.handle, vec![patch], Some(serde_json::json!({"kind":"page", "id":"target", "name":"Target", "children":[]})), None, crate::storage::atomic::write_atomic).unwrap();
+        assert_eq!(result.staged_operation.unwrap().status, "complete");
+        let undone = service.undo_resource_edit(&opened.handle).unwrap();
+        assert!(undone.conflict.is_none());
+        assert!(!root.join("resources/page/target.json").exists());
+        assert_eq!(
+            service
+                .read_resource(&opened.handle, "page:source")
+                .unwrap()
+                .name,
+            "Source"
+        );
+        let redone = service.redo_resource_edit(&opened.handle).unwrap();
+        assert!(redone.conflict.is_none());
+        assert!(root.join("resources/page/target.json").exists());
+        assert_eq!(
+            service
+                .read_resource(&opened.handle, "page:source")
+                .unwrap()
+                .name,
+            "Changed"
+        );
+
+        let source_path = root.join("resources/page/source.json");
+        let saved = fs::read(&source_path).unwrap();
+        fs::write(
+            &source_path,
+            br#"{"kind":"page","id":"source","name":"External","children":[]}"#,
+        )
+        .unwrap();
+        let conflict = service.undo_resource_edit(&opened.handle).unwrap();
+        assert!(conflict.conflict.is_some());
+        assert!(!conflict.snapshot.can_undo);
+        assert!(root.join("resources/page/target.json").exists());
+        let recovery = conflict
+            .snapshot
+            .diagnostics
+            .iter()
+            .find_map(|item| {
+                (item.code == "STAGED_OPERATION_RECOVERY")
+                    .then(|| item.recovery_id.clone())
+                    .flatten()
+            })
+            .unwrap();
+        fs::write(&source_path, saved).unwrap();
+        let recovered = service
+            .resolve_staged_operation(&opened.handle, &recovery, "restore")
+            .unwrap();
+        assert_eq!(recovered.staged_operation.unwrap().status, "restored");
+        assert!(recovered.snapshot.can_redo);
+        assert!(!root.join("resources/page/target.json").exists());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn staged_writer_journals_create_before_patch_and_recovers_both_paths() {
+        for resolution in ["finish", "restore"] {
+            let root = temp_dir(&format!("staged_create_patch_{resolution}"));
+            let service = VaultService::default();
+            let opened = service.initialize_vault(&root, manifest()).unwrap();
+            service.create_resource(&opened.handle, serde_json::json!({"kind":"page", "id":"source", "name":"Source", "children":[]})).unwrap();
+            let source = service
+                .read_resource(&opened.handle, "page:source")
+                .unwrap();
+            let patch = VaultResourcePatch {
+                identity: source.identity,
+                expected_fingerprint: source.fingerprint,
+                patch: serde_json::json!({"name":"Changed"}),
+            };
+            let result = service.apply_resource_changes_with_writer(&opened.handle, vec![patch], Some(serde_json::json!({"kind":"page", "id":"target", "name":"Target", "children":[]})), None, |_, _| Err(AppError::internal("injected patch failure"))).unwrap();
+            let operation = result.staged_operation.unwrap();
+            assert_eq!(operation.status, "partial");
+            assert_eq!(operation.applied_paths, ["resources/page/target.json"]);
+            let review = service
+                .inspect_staged_operation(&opened.handle, &operation.id, 0)
+                .unwrap();
+            assert_eq!(review.files[0].before_fingerprint, "absent");
+            assert_eq!(review.files[1].path, "resources/page/source.json");
+            service.close_vault(&opened.handle).unwrap();
+            let reopened = service.open_vault(&root).unwrap();
+            let recovered = service
+                .resolve_staged_operation(&reopened.handle, &operation.id, resolution)
+                .unwrap();
+            assert_eq!(
+                recovered.staged_operation.unwrap().status,
+                if resolution == "finish" {
+                    "complete"
+                } else {
+                    "restored"
+                }
+            );
+            assert_eq!(
+                root.join("resources/page/target.json").exists(),
+                resolution == "finish"
+            );
+            assert_eq!(
+                service
+                    .read_resource(&reopened.handle, "page:source")
+                    .unwrap()
+                    .name,
+                if resolution == "finish" {
+                    "Changed"
+                } else {
+                    "Source"
+                }
+            );
+            if resolution == "finish" {
+                let undone = service.undo_resource_edit(&reopened.handle).unwrap();
+                assert!(undone.conflict.is_none());
+                assert!(!root.join("resources/page/target.json").exists());
+                assert_eq!(
+                    service
+                        .read_resource(&reopened.handle, "page:source")
+                        .unwrap()
+                        .name,
+                    "Source"
+                );
+            }
+            let _ = fs::remove_dir_all(root);
+        }
+    }
+
+    #[test]
+    fn staged_new_file_recovery_finishes_restores_and_preserves_external_edits() {
+        let root = temp_dir("staged_create_recovery");
+        let service = VaultService::default();
+        let opened = service.initialize_vault(&root, manifest()).unwrap();
+        fs::create_dir_all(root.join("resources/page")).unwrap();
+        let after = br#"{"kind":"page","id":"new","name":"New","children":[]}"#;
+        let make_record = |id: &str| {
+            let directory = root.join(".graphite/recovery/staged").join(id);
+            fs::create_dir_all(directory.join("files")).unwrap();
+            fs::write(directory.join("files/000.after"), after).unwrap();
+            let record = serde_json::json!({
+                "version": 1, "id": id, "status": "partial", "appliedPaths": [],
+                "files": [{"path":"resources/page/new.json", "primaryIdentity":"page:new", "identities":["page:new"], "beforeFingerprint":"absent", "afterFingerprint":stable_fingerprint(after), "applied":false}]
+            });
+            write_staged_operation_record(&directory, &record).unwrap();
+        };
+        make_record("create-finish");
+        let review = service
+            .inspect_staged_operation(&opened.handle, "create-finish", 0)
+            .unwrap();
+        assert_eq!(review.files[0].before_fingerprint, "absent");
+        let finished = service
+            .resolve_staged_operation(&opened.handle, "create-finish", "finish")
+            .unwrap();
+        assert_eq!(finished.staged_operation.unwrap().status, "complete");
+        assert_eq!(
+            fs::read(root.join("resources/page/new.json")).unwrap(),
+            after
+        );
+
+        make_record("create-restore");
+        let restored = service
+            .resolve_staged_operation(&opened.handle, "create-restore", "restore")
+            .unwrap();
+        assert_eq!(restored.staged_operation.unwrap().status, "restored");
+        assert!(!root.join("resources/page/new.json").exists());
+
+        make_record("create-conflict");
+        fs::write(root.join("resources/page/new.json"), b"external").unwrap();
+        let conflict = service
+            .resolve_staged_operation(&opened.handle, "create-conflict", "finish")
+            .unwrap();
+        assert!(conflict.conflict.is_some());
+        assert_eq!(
+            fs::read(root.join("resources/page/new.json")).unwrap(),
+            b"external"
+        );
+        make_record("restore-conflict");
+        let conflict = service
+            .resolve_staged_operation(&opened.handle, "restore-conflict", "restore")
+            .unwrap();
+        assert!(conflict.conflict.is_some());
+        assert_eq!(
+            fs::read(root.join("resources/page/new.json")).unwrap(),
+            b"external"
+        );
         let _ = fs::remove_dir_all(root);
     }
 
@@ -5602,6 +8151,7 @@ mod tests {
                 &opened.handle,
                 VaultSessionState {
                     version: 1,
+                    persisted: false,
                     zoom: 1.2,
                     pan_x: 12.0,
                     pan_y: -5.0,
@@ -5615,6 +8165,8 @@ mod tests {
                             pan_y: -9.0,
                         },
                     )]),
+                    expanded_rows: BTreeMap::from([("[\"page:home\",\"header\"]".into(), true)]),
+                    collapsed_frames: BTreeMap::from([("main".into(), true)]),
                 },
             )
             .unwrap();
@@ -5648,6 +8200,11 @@ mod tests {
             .unwrap();
         assert_eq!(session.open_tabs, ["page:home"]);
         assert_eq!(session.resource_viewports["page:home"].zoom, 0.8);
+        assert_eq!(session.collapsed_frames.get("main"), Some(&true));
+        assert_eq!(
+            session.expanded_rows.get("[\"page:home\",\"header\"]"),
+            Some(&true)
+        );
         let mut invalid_session = session;
         invalid_session
             .resource_viewports
@@ -5785,6 +8342,132 @@ mod tests {
     }
 
     #[test]
+    fn diagnoses_undefined_interactions_and_missing_error_states() {
+        let root = temp_dir("spec_diagnostics");
+        fs::write(
+            root.join(MANIFEST_FILE),
+            serde_json::to_vec(&manifest()).unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            root.join("checkout.json"),
+            r#"{"kind":"page","id":"checkout","name":"Checkout","states":["default"],"children":[{"id":"pay-btn","type":"button"}],"interactions":[{"id":"empty-int","source":"pay-btn"},{"id":"pay-int","source":"pay-btn","event":"submit","action":{"type":"submit"}}]}"#,
+        )
+        .unwrap();
+        let service = VaultService::default();
+        let opened = service.open_vault(&root).unwrap();
+        let codes = opened
+            .diagnostics
+            .iter()
+            .map(|diagnostic| diagnostic.code.as_str())
+            .collect::<BTreeSet<_>>();
+        assert!(codes.contains("UNDEFINED_INTERACTION"));
+        assert!(codes.contains("MISSING_ERROR_STATE"));
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn resolves_nested_and_variant_inserted_source_paths() {
+        let root = temp_dir("source_path_resolution");
+        fs::write(
+            root.join(MANIFEST_FILE),
+            serde_json::to_vec(&manifest()).unwrap(),
+        )
+        .unwrap();
+        fs::write(root.join("inner.json"), r#"{"kind":"component","id":"inner","name":"Inner","children":[{"id":"base","type":"button"}],"variants":[{"id":"event","name":"Event","edits":[{"type":"insertAfter","target":"base","row":{"id":"added","type":"button"}}]}]}"#).unwrap();
+        fs::write(root.join("outer.json"), r#"{"kind":"component","id":"outer","name":"Outer","children":[{"id":"nested","component":{"kind":"component","id":"inner"},"variantId":"event"}]}"#).unwrap();
+        fs::write(root.join("page.json"), r#"{"kind":"page","id":"home","name":"Home","states":["default"],"children":[{"id":"instance","component":{"kind":"component","id":"outer"},"actionBindings":[{"sourcePath":["nested","added"],"action":{"type":"close"}},{"sourcePath":["nested","missing"],"action":{"type":"close"}}]}],"interactions":[{"sourcePath":["instance","nested","added"],"action":{"type":"close"}},{"sourcePath":["instance","nested","missing"],"action":{"type":"close"}}]}"#).unwrap();
+        let service = VaultService::default();
+        let opened = service.open_vault(&root).unwrap();
+        assert_eq!(
+            opened
+                .diagnostics
+                .iter()
+                .filter(|item| item.code == "UNRESOLVED_SOURCE_PATH")
+                .count(),
+            2
+        );
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn reports_external_component_cycles_and_rejects_new_cycles() {
+        let root = temp_dir("component_cycles");
+        fs::write(
+            root.join(MANIFEST_FILE),
+            serde_json::to_vec(&manifest()).unwrap(),
+        )
+        .unwrap();
+        fs::write(root.join("a.json"), r#"{"kind":"component","id":"a","name":"A","children":[{"id":"b","component":{"kind":"component","id":"b"}}]}"#).unwrap();
+        fs::write(
+            root.join("b.json"),
+            r#"{"kind":"component","id":"b","name":"B","children":[]}"#,
+        )
+        .unwrap();
+        let service = VaultService::default();
+        let opened = service.open_vault(&root).unwrap();
+        let b = opened
+            .resources
+            .iter()
+            .find(|item| item.identity == "component:b")
+            .unwrap();
+        let result = service.apply_resource_patch(
+            &opened.handle,
+            "component:b",
+            &b.fingerprint,
+            serde_json::json!({"children":[{"id":"a","component":{"kind":"component","id":"a"}}]}),
+        );
+        assert!(result.is_err());
+        let batch = service.apply_resource_patches(&opened.handle, vec![VaultResourcePatch {
+            identity: "component:b".into(), expected_fingerprint: b.fingerprint.clone(),
+            patch: serde_json::json!({"children":[{"id":"a","component":{"kind":"component","id":"a"}}]}),
+        }]);
+        assert!(batch.is_err());
+        let after = service.snapshot().unwrap();
+        assert_eq!(
+            after
+                .resources
+                .iter()
+                .find(|item| item.identity == "component:b")
+                .unwrap()
+                .value["children"],
+            serde_json::json!([])
+        );
+        fs::write(root.join("b.json"), r#"{"kind":"component","id":"b","name":"B","children":[{"id":"a","component":{"kind":"component","id":"a"}}]}"#).unwrap();
+        let reopened = VaultService::default().open_vault(&root).unwrap();
+        assert!(
+            reopened
+                .diagnostics
+                .iter()
+                .any(|item| item.code == "COMPONENT_CYCLE")
+        );
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn diagnoses_missing_variants_invalid_edits_and_source_paths() {
+        let root = temp_dir("variant_diagnostics");
+        fs::write(
+            root.join(MANIFEST_FILE),
+            serde_json::to_vec(&manifest()).unwrap(),
+        )
+        .unwrap();
+        fs::write(root.join("component.json"), r#"{"kind":"component","id":"card","name":"Card","composition":[{"id":"title","type":"text"}],"variants":["base",{"id":"event","name":"Event","edits":[{"type":"update","target":"missing","label":"Event"}]}]}"#).unwrap();
+        fs::write(root.join("page.json"), r#"{"kind":"page","id":"home","name":"Home","states":["default"],"children":[{"id":"card","component":{"kind":"component","id":"card"},"variantId":"removed","actionBindings":[{"sourcePath":[""],"action":{"type":"navigate","target":{"kind":"page","id":"home"}}}]}],"interactions":[{"sourcePath":[],"action":{"type":"close"}}]}"#).unwrap();
+        let service = VaultService::default();
+        let opened = service.open_vault(&root).unwrap();
+        let codes = opened
+            .diagnostics
+            .iter()
+            .map(|diagnostic| diagnostic.code.as_str())
+            .collect::<BTreeSet<_>>();
+        assert!(codes.contains("MISSING_COMPONENT_VARIANT"));
+        assert!(codes.contains("INVALID_VARIANT_EDIT"));
+        assert!(codes.contains("INVALID_SOURCE_PATH"));
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn diagnoses_component_prop_type_mismatches_and_invalid_contracts() {
         let root = temp_dir("component_prop_types");
         fs::write(
@@ -5850,6 +8533,27 @@ mod tests {
         assert_eq!(
             service.snapshot().unwrap().revision,
             saved.snapshot.revision
+        );
+        fs::write(
+            root.join("page.json"),
+            br#"{"kind":"page","id":"home","name":"External"}"#,
+        )
+        .unwrap();
+        let mut external = None;
+        for _ in 0..15 {
+            if let Some(batch) = service.poll_changes(&opened.handle).unwrap() {
+                external = Some(batch);
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(40));
+        }
+        assert!(
+            external
+                .expect("external change should not be suppressed")
+                .snapshot
+                .resources
+                .iter()
+                .any(|item| item.name == "External")
         );
         service.close_vault(&opened.handle).unwrap();
         let _ = fs::remove_dir_all(root);
