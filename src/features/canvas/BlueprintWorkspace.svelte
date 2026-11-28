@@ -3488,7 +3488,10 @@
               {@const pageAssetRefs = pageRefs.filter(
                 (item) => item.resource?.kind !== "component",
               )}
-              {@const pageAccess = String(selected.value.access ?? "public")}
+              {@const pageAccess = controller.pageAccessDraft}
+              {@const pageParentFrameId =
+                boardRead?.board.positions[selected.identity]?.parentFrameId}
+              {@const inheritedPageAccess = pageParentFrameId ? pageAccess : null}
               {#if pageInspectorTab === "overview"}
                 <section class="page-spec-summary" aria-label="Page summary">
                   <div class="page-spec-meta-grid">
@@ -3643,7 +3646,7 @@
                   {/if}
                 </details>
               {:else if pageInspectorTab === "relations"}
-                <section class="page-spec-section" aria-label="Page navigation">
+                <section class="page-spec-section page-spec-panel" aria-label="Page navigation">
                   <h4>Incoming navigation ({pageNav.incoming.length})</h4>
                   {#if pageNav.incoming.length > 0}
                     <ul class="page-spec-list">
@@ -3826,12 +3829,13 @@
                   {/if}
                 </details>
               {:else}
-                <section class="page-advanced" aria-label="Advanced page spec">
-                  <label>
-                    Access
+                <section class="page-spec-section page-spec-panel" aria-label="Advanced page spec">
+                  <label class="page-access-setting">
+                    Access {#if inheritedPageAccess}<span class="spec-badge">Inherited: {inheritedPageAccess}</span>{/if}
                     <select
                       bind:value={controller.pageAccessDraft}
                       aria-label="Page access"
+                      disabled={!!pageParentFrameId}
                       onchange={() => void savePageDetails()}
                     >
                       <option value="public">Public</option>
@@ -6152,11 +6156,23 @@
   .page-advanced {
     display: grid;
     gap: 9px;
-    margin-top: 14px;
-    padding-top: 12px;
-    border-top: 1px solid #282828;
     color: #bcbcbc;
     font-size: 11px;
+  }
+  .page-spec-panel {
+    margin: 0;
+  }
+  .page-access-setting {
+    display: grid;
+    gap: 6px;
+    color: var(--color-text-secondary);
+    font-size: 10px;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+  }
+  .page-access-setting select:disabled {
+    opacity: 0.7;
+    cursor: not-allowed;
   }
   .page-advanced summary,
   .page-advanced h4 {

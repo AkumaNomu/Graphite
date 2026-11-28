@@ -658,8 +658,20 @@ export function createBlueprintWorkspaceController() {
     selected?.kind === "page" &&
       (pageRouteDraft.trim() !== String(selected.value.route ?? "") ||
         pagePurposeDraft !== String(selected.value.purpose ?? "") ||
-        pageAccessDraft !== String(selected.value.access ?? "public")),
+        (!boardRead?.board.positions[selected.identity]?.parentFrameId &&
+          pageAccessDraft !== String(selected.value.access ?? "public"))),
   );
+  const selectedPageAccess = $derived.by(() => {
+    if (!selected || selected.kind !== "page") return "public";
+    const parentFrameId =
+      boardRead?.board.positions[selected.identity]?.parentFrameId;
+    const parentAccess = boardFrames.find(
+      (frame) => frame.id === parentFrameId,
+    )?.access;
+    return String(
+      parentAccess ?? (parentFrameId ? "public" : selected.value.access ?? "public"),
+    );
+  });
   const pageResources = $derived(
     (snapshot?.resources ?? []).filter((resource) => resource.kind === "page"),
   );
@@ -1147,7 +1159,15 @@ export function createBlueprintWorkspaceController() {
     ) {
       pageRouteDraft = String(selected.value.route ?? "");
       pagePurposeDraft = String(selected.value.purpose ?? "");
-      pageAccessDraft = String(selected.value.access ?? "public");
+      pageAccessDraft = String(
+        boardRead?.board.positions[selected.identity]?.parentFrameId
+          ? boardFrames.find(
+              (frame) =>
+                frame.id ===
+                boardRead?.board.positions[selected.identity]?.parentFrameId,
+            )?.access ?? "public"
+          : selected.value.access ?? "public",
+      );
       pageStatesDraft = Array.isArray(selected.value.states)
         ? selected.value.states.map(String).join(", ")
         : "";
@@ -6744,10 +6764,15 @@ export function createBlueprintWorkspaceController() {
       pagePurposeDraft = value;
     },
     get pageAccessDraft() {
-      return pageAccessDraft;
+      return selectedPageAccess;
     },
     set pageAccessDraft(value: typeof pageAccessDraft) {
-      pageAccessDraft = value;
+      if (
+        !selected ||
+        selected.kind !== "page" ||
+        !boardRead?.board.positions[selected.identity]?.parentFrameId
+      )
+        pageAccessDraft = value;
     },
     get interactionsDraft() {
       return interactionsDraft;
