@@ -1,0 +1,16 @@
+{
+  "children": [
+    {
+      "component": {
+        "id": "profile",
+        "kind": "component"
+      },
+      "id": "instance-mx2fehgv",
+      "props": {},
+      "variantId": "home"
+    }
+  ],
+  "id": "nav-bar",
+  "kind": "component",
+  "name": "Nav Bar"
+}

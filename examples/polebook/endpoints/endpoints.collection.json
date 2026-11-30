@@ -1,0 +1,83 @@
+{
+  "kind": "collection",
+  "id": "polebook-endpoints",
+  "name": "Polebook API Endpoints",
+  "resources": [
+    {
+      "kind": "endpoint",
+      "id": "event-interest",
+      "name": "POST /api/events/:id/interest",
+      "method": "POST",
+      "path": "/api/events/:id/interest",
+      "sourcePath": "src/events.js",
+      "data": [
+        { "kind": "data", "id": "campus-events", "role": "reads" },
+        { "kind": "data", "id": "event-interests", "role": "writes" }
+      ]
+    },
+    {
+      "kind": "endpoint",
+      "id": "event-rsvp",
+      "name": "POST /api/events/:id/rsvp",
+      "method": "POST",
+      "path": "/api/events/:id/rsvp",
+      "sourcePath": "src/events.js",
+      "data": [
+        { "kind": "data", "id": "campus-events", "role": "reads" },
+        { "kind": "data", "id": "event-rsvps", "role": "writes" }
+      ]
+    },
+    {
+      "kind": "endpoint",
+      "id": "create-event",
+      "name": "POST /api/events",
+      "method": "POST",
+      "path": "/api/events",
+      "sourcePath": "src/events.js",
+      "data": [{ "kind": "data", "id": "campus-events", "role": "writes" }]
+    },
+    {
+      "kind": "endpoint",
+      "id": "create-listing",
+      "name": "POST /new",
+      "method": "POST",
+      "path": "/new",
+      "sourcePath": "src/index.js",
+      "data": [{ "kind": "data", "id": "posts", "role": "writes" }]
+    },
+    {
+      "kind": "endpoint",
+      "id": "login-username",
+      "name": "POST /login/username",
+      "method": "POST",
+      "path": "/login/username",
+      "sourcePath": "src/index.js",
+      "data": [{ "kind": "data", "id": "student-profiles", "role": "reads" }]
+    },
+    {
+      "kind": "endpoint",
+      "id": "moderation",
+      "name": "POST /api/moderation",
+      "method": "POST",
+      "path": "/api/moderation",
+      "sourcePath": "src/moderation.js",
+      "data": [
+        { "kind": "data", "id": "moderation-actions", "role": "writes" },
+        { "kind": "data", "id": "reports", "role": "writes" },
+        { "kind": "data", "id": "posts", "role": "writes" }
+      ]
+    },
+    {
+      "kind": "endpoint",
+      "id": "mobile-home",
+      "name": "GET /api/mobile/home",
+      "method": "GET",
+      "path": "/api/mobile/home",
+      "sourcePath": "src/mobile-api.js",
+      "data": [
+        { "kind": "data", "id": "campus-events", "role": "reads" },
+        { "kind": "data", "id": "posts", "role": "reads" }
+      ]
+    }
+  ]
+}

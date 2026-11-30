@@ -1,0 +1,16 @@
+{
+  "children": [
+    {
+      "component": {
+        "id": "nav-bar",
+        "kind": "component"
+      },
+      "id": "instance-mx0z03yb-1",
+      "name": "Nav Bar",
+      "props": {}
+    }
+  ],
+  "id": "profile",
+  "kind": "page",
+  "name": "Profile"
+}

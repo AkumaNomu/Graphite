@@ -261,6 +261,19 @@ pub fn create_blueprint_resource(
 }
 
 #[tauri::command]
+pub fn delete_blueprint_resource(
+    state: State<'_, AppState>,
+    handle: String,
+    identity: String,
+    expected_fingerprint: String,
+) -> Result<VaultSnapshot, IpcError> {
+    state
+        .vaults
+        .delete_resource(&handle, &identity, &expected_fingerprint)
+        .map_err(IpcError::from)
+}
+
+#[tauri::command]
 pub fn read_blueprint_board(
     state: State<'_, AppState>,
     handle: String,

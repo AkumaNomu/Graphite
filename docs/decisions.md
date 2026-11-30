@@ -1,5 +1,7 @@
 # Architectural Decisions
 
+Linux support is incremental: WebView2 dependencies are Windows-only and Linux desktop actions use native launchers. Fedora compatibility requires native build and runtime verification; local IPC still needs a Linux transport.
+
 ## ADR-001: Vite + Svelte 5 (without SvelteKit)
 
 - **Context:** `create-tauri-app`'s `svelte-ts` template defaults to SvelteKit (`@sveltejs/kit` + `adapter-static`).
@@ -468,3 +470,5 @@ Board rows support multi-selection with Control-click or Space. Contiguous sibli
 Collection rows in component Base outlines can use the collection editor, including legacy `composition` storage and component-declared state filters. Windows walkthrough and instance-level state-binding editing remain outstanding.
 
 Page component instances can bind or reset a declared component state to a declared page state. Component collections can edit filters against their owning component states. Windows interaction review remains outstanding.
+
+Component insertion pickers and component lists expose each named variant as a distinct selectable entry. Instances still reference the base component and record the chosen `variantId`, preserving inheritance and variant editing.

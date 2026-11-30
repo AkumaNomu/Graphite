@@ -46,7 +46,18 @@ fn open_directory_in_os(path: &Path) -> Result<(), AppError> {
         Ok(())
     }
 
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "linux")]
+    {
+        Command::new("xdg-open").arg(path).spawn().map_err(|err| {
+            AppError::internal(format!(
+                "failed to open directory '{}': {err}",
+                path.display()
+            ))
+        })?;
+        Ok(())
+    }
+
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     {
         Err(AppError::Application {
             code: "UNSUPPORTED_PLATFORM",

@@ -44,20 +44,8 @@
       "label": "Confirm",
       "condition": "canModerate && valid reason"
     },
-    {
-      "from": "open-dialog",
-      "to": "mod-cancelled",
-      "label": "Cancel"
-    },
-    {
-      "from": "submit-mod",
-      "to": "mod-saved",
-      "label": "200 OK"
-    },
-    {
-      "from": "submit-mod",
-      "to": "mod-failed",
-      "label": "403 / 500"
-    }
+    { "from": "open-dialog", "to": "mod-cancelled", "label": "Cancel" },
+    { "from": "submit-mod", "to": "mod-saved", "label": "200 OK" },
+    { "from": "submit-mod", "to": "mod-failed", "label": "403 / 500" }
   ]
 }

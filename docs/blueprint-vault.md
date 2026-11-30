@@ -62,7 +62,7 @@ From a selected resource, use the resource creator's **Relationship** kind and c
 
 Pages define ordered, nested `children`, local IDs, interactions, and states. Keep event behavior declarative. Supported action vocabulary includes `navigate`, `open`, `close`, `submit`, `request`, `setState`, `toggle`, `validate`, `notify`, `branch`, `sequence`, and `external`. Graphite visualizes actions but never executes project code, requests, or external actions.
 
-The structural vocabulary may use stack, row, grid, section, container, split, scroll area, heading, paragraph, button, form controls, card, list, collection, table, image, navigation, modal, loading, empty, error, and other documented primitives. Unknown primitive types remain visible as safe structural previews.
+The structural vocabulary may use stack, row, grid, section, container, split, scroll area, heading levels `h1` through `h6`, text, paragraph, button, form controls, card, list, collection, table, image and SVG asset references, navigation, modal, loading, empty, error, and other documented primitives. Image and SVG elements point to typed asset resources; SVG content continues through the sanitized asset preview path. Unknown primitive types remain visible as safe structural previews.
 
 ## Components, tokens, themes, assets, data, and documentation
 
@@ -92,6 +92,8 @@ Unknown resource fields must survive edits. Unsupported resource kinds are index
 ## Paths and editor state
 
 Resolve asset and sidecar paths relative to the file that declares them, then canonicalize and verify containment under the selected vault. Never follow an escaping symlink. Shared placements are being moved to optional root `board.json` version 1; it contains positions and frames, not resource definitions. Existing `.graphite/layouts/default.json` is read as a legacy source when the board is absent. The first placement edit writes `board.json`; reading and camera movement do not. The service retains unknown fields and placements for missing resources, rejects invalid frame parents and cycles, and compares the board fingerprint before saving. Divergence enters conflict review. Personal camera and tabs remain in `.graphite/sessions/local.json`, and legacy saved views still use the legacy layout. Page selection can be framed and ungrouped; other frame controls and grouped board/resource history remain outstanding. Deleting presentation files must not change any resource or derived semantic edge.
+
+Creating a page, overlay, or component from the blank-canvas context menu stores its card at the clicked board coordinate and leaves the current scope, selection, and camera in place. Creation from other entry points retains its existing focus behavior.
 
 Atlas lenses are projection filters over the same indexed resources and references: **Overview** shows all resources; **Navigation** shows pages, flows, and states; **Composition** shows modules, pages, layouts, sections, components, and instances; **Behavior** shows pages, flows, states, endpoints, and explicit relationships; **Components** shows component definitions and instances; **Design system** shows components, tokens, themes, and assets; **Architecture** shows application structure, data, endpoints, requirements, and documentation; **Documentation** shows documentation and requirements. The focused token, asset, data, and requirements lenses are also available. Lenses never copy or edit graph semantics.
 
@@ -137,7 +139,7 @@ New component variants use stable IDs and empty edit lists; renaming a legacy st
 
 Component Base outline editing reads and writes the established `children` or legacy `composition` field. Invalid existing outlines are not overwritten by structural edits. Variant-specific inheritance and inline board editing remain outstanding.
 
-Component variant outlines resolve ordered label/prop updates, hide operations, and inserted text rows over the current Base. The component inspector can add or reset these edits and shows unresolved edit counts; unknown edits are retained. Instance preview, arbitrary inserted row types, occurrence override resolution, backend variant diagnostics, and Windows review remain outstanding.
+Component variant outlines resolve ordered label/prop updates, hide operations, inserted text rows, and per-row action overrides over the current Base. Action edits can set a page route or explicitly remove an inherited action. The component inspector can add or reset these edits and shows unresolved edit counts; unknown edits are retained. Instance preview, arbitrary inserted row types, occurrence override resolution, backend variant diagnostics, and Windows review remain outstanding.
 
 Expanded page component instances show their selected variant outline, with Base fallback for missing variants and an unresolved-edit warning. Each occurrence has separate preview rows. Preview rows open the definition; nested component expansion, occurrence override resolution, and reusable action wires remain outstanding.
 
@@ -174,3 +176,7 @@ Board rows support multi-selection with Control-click or Space. Contiguous sibli
 Collection rows in component Base outlines can use the collection editor, including legacy `composition` storage and component-declared state filters. Windows walkthrough and instance-level state-binding editing remain outstanding.
 
 Page component instances can bind or reset a declared component state to a declared page state. Component collections can edit filters against their owning component states. Windows interaction review remains outstanding.
+
+The inspector and resource context menu can delete an editable resource after a confirmation that reports inbound references. Deletion rechecks the source fingerprint and vault containment, removes collection members from their envelope while preserving sibling resources and unknown collection fields, and refuses the current manifest entry page. References are retained and become ordinary missing-reference diagnostics. Stale and read-only kinds cannot be deleted through this action. This initial resource deletion path is permanent and is not part of resource undo history.
+
+The left component rail contains board visibility toggles for navigation, conditions, components, and assets, along with project settings for the entry page and active vault.

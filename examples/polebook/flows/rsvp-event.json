@@ -1,0 +1,56 @@
+{
+  "kind": "flow",
+  "id": "rsvp-event",
+  "name": "Event RSVP Journey",
+  "description": "RSVP toggle on Event Detail with rate limiting and upcoming-only guard.",
+  "sourcePath": "components/event-rsvp-control.tsx",
+  "entryStepId": "press-rsvp",
+  "steps": [
+    {
+      "id": "press-rsvp",
+      "label": "Press RSVP Control",
+      "page": { "kind": "page", "id": "event-detail" },
+      "rowId": "rsvp-control"
+    },
+    {
+      "id": "rsvp-login",
+      "label": "Redirect to /login",
+      "page": { "kind": "page", "id": "login" },
+      "outcome": "cancelled"
+    },
+    {
+      "id": "post-rsvp",
+      "label": "POST /api/events/:id/rsvp",
+      "endpoint": { "kind": "endpoint", "id": "event-rsvp" },
+      "data": [{ "kind": "data", "id": "event-rsvps", "role": "writes" }]
+    },
+    {
+      "id": "rsvp-ok",
+      "label": "200 Updated Count",
+      "page": { "kind": "page", "id": "event-detail" },
+      "outcome": "success"
+    },
+    {
+      "id": "rsvp-err",
+      "label": "409 Closed / 429 Rate Limited",
+      "page": { "kind": "page", "id": "event-detail" },
+      "outcome": "failure"
+    }
+  ],
+  "transitions": [
+    {
+      "from": "press-rsvp",
+      "to": "rsvp-login",
+      "label": "Anonymous",
+      "condition": "!userId"
+    },
+    {
+      "from": "press-rsvp",
+      "to": "post-rsvp",
+      "label": "Signed in",
+      "condition": "userId != null"
+    },
+    { "from": "post-rsvp", "to": "rsvp-ok", "label": "200 OK" },
+    { "from": "post-rsvp", "to": "rsvp-err", "label": "409 / 429 / 503" }
+  ]
+}

@@ -255,25 +255,28 @@
         {/each}
       </ul>
     {/if}
-    <form
-      class="inline-mini-form"
-      onsubmit={(e) => {
-        e.preventDefault();
-        void addPathParam();
-      }}
-    >
-      <input
-        bind:value={newPathParamName}
-        placeholder="Param name (e.g. id)"
-        aria-label="New path parameter name"
-      />
-      <input
-        bind:value={newPathParamDesc}
-        placeholder="Description (optional)"
-        aria-label="New path parameter description"
-      />
-      <button type="submit" class="quiet-button">Add</button>
-    </form>
+    <details class="mini-create">
+      <summary>+ Add parameter</summary>
+      <form
+        class="inline-mini-form"
+        onsubmit={(e) => {
+          e.preventDefault();
+          void addPathParam();
+        }}
+      >
+        <input
+          bind:value={newPathParamName}
+          placeholder="Param name (e.g. id)"
+          aria-label="New path parameter name"
+        />
+        <input
+          bind:value={newPathParamDesc}
+          placeholder="Description (optional)"
+          aria-label="New path parameter description"
+        />
+        <button type="submit" class="quiet-button">Add</button>
+      </form>
+    </details>
   </div>
 
   <div class="structured-group">
@@ -311,35 +314,38 @@
         {/each}
       </ul>
     {/if}
-    <form
-      class="inline-mini-form"
-      onsubmit={(e) => {
-        e.preventDefault();
-        void addQueryParam();
-      }}
-    >
-      <input
-        bind:value={newQueryName}
-        placeholder="Query name (e.g. next)"
-        aria-label="New query parameter name"
-      />
-      <input
-        bind:value={newQueryAllowed}
-        placeholder="Allowed values (comma-sep)"
-        aria-label="Allowed query values"
-      />
-      <input
-        bind:value={newQueryDefault}
-        placeholder="Default value"
-        aria-label="Default query value"
-      />
-      <input
-        bind:value={newQueryDesc}
-        placeholder="Description"
-        aria-label="Query parameter description"
-      />
-      <button type="submit" class="quiet-button">Add</button>
-    </form>
+    <details class="mini-create">
+      <summary>+ Add parameter</summary>
+      <form
+        class="inline-mini-form"
+        onsubmit={(e) => {
+          e.preventDefault();
+          void addQueryParam();
+        }}
+      >
+        <input
+          bind:value={newQueryName}
+          placeholder="Query name (e.g. next)"
+          aria-label="New query parameter name"
+        />
+        <input
+          bind:value={newQueryAllowed}
+          placeholder="Allowed values (comma-sep)"
+          aria-label="Allowed query values"
+        />
+        <input
+          bind:value={newQueryDefault}
+          placeholder="Default value"
+          aria-label="Default query value"
+        />
+        <input
+          bind:value={newQueryDesc}
+          placeholder="Description"
+          aria-label="Query parameter description"
+        />
+        <button type="submit" class="quiet-button">Add</button>
+      </form>
+    </details>
   </div>
 
   <div class="structured-group">
@@ -377,36 +383,43 @@
         {/each}
       </ul>
     {/if}
-    <form
-      class="inline-mini-form"
-      onsubmit={(e) => {
-        e.preventDefault();
-        void addRedirect();
-      }}
-    >
-      <select
-        bind:value={newRedirectTarget}
-        aria-label="Redirect destination page"
+    <details class="mini-create">
+      <summary>+ Add redirect</summary>
+      <form
+        class="inline-mini-form"
+        onsubmit={(e) => {
+          e.preventDefault();
+          void addRedirect();
+        }}
       >
-        <option value="">Destination page…</option>
-        {#each pages as p (p.identity)}
-          <option value={p.identity}>{p.name}</option>
-        {/each}
-      </select>
-      <input
-        bind:value={newRedirectCond}
-        placeholder="Condition (e.g. !user)"
-        aria-label="Redirect condition"
-      />
-      <input
-        bind:value={newRedirectMap}
-        placeholder="Mappings (e.g. next=/events/[id])"
-        aria-label="Redirect parameter mappings"
-      />
-      <button type="submit" class="quiet-button" disabled={!newRedirectTarget}>
-        Add
-      </button>
-    </form>
+        <select
+          bind:value={newRedirectTarget}
+          aria-label="Redirect destination page"
+        >
+          <option value="">Destination page…</option>
+          {#each pages as p (p.identity)}
+            <option value={p.identity}>{p.name}</option>
+          {/each}
+        </select>
+        <input
+          bind:value={newRedirectCond}
+          placeholder="Condition (e.g. !user)"
+          aria-label="Redirect condition"
+        />
+        <input
+          bind:value={newRedirectMap}
+          placeholder="Mappings (e.g. next=/events/[id])"
+          aria-label="Redirect parameter mappings"
+        />
+        <button
+          type="submit"
+          class="quiet-button"
+          disabled={!newRedirectTarget}
+        >
+          Add
+        </button>
+      </form>
+    </details>
   </div>
 </details>
 
@@ -499,32 +512,39 @@
   {:else}
     <p class="muted">No page states declared.</p>
   {/if}
-  <form
-    class="inline-mini-form"
-    onsubmit={(e) => {
-      e.preventDefault();
-      void addState();
-    }}
-  >
-    <input
-      bind:value={newStateName}
-      placeholder="State label (e.g. Cancelled)"
-      aria-label="New state label"
-    />
-    <input
-      bind:value={newStateCondition}
-      placeholder="Condition (optional)"
-      aria-label="New state condition"
-    />
-    <input
-      bind:value={newStateSummary}
-      placeholder="Summary (optional)"
-      aria-label="New state summary"
-    />
-    <button type="submit" class="quiet-button" disabled={!newStateName.trim()}>
-      Add state
-    </button>
-  </form>
+  <details class="mini-create">
+    <summary>+ Add state</summary>
+    <form
+      class="inline-mini-form"
+      onsubmit={(e) => {
+        e.preventDefault();
+        void addState();
+      }}
+    >
+      <input
+        bind:value={newStateName}
+        placeholder="State label (e.g. Cancelled)"
+        aria-label="New state label"
+      />
+      <input
+        bind:value={newStateCondition}
+        placeholder="Condition (optional)"
+        aria-label="New state condition"
+      />
+      <input
+        bind:value={newStateSummary}
+        placeholder="Summary (optional)"
+        aria-label="New state summary"
+      />
+      <button
+        type="submit"
+        class="quiet-button"
+        disabled={!newStateName.trim()}
+      >
+        Add state
+      </button>
+    </form>
+  </details>
 </details>
 
 <details class="page-spec-section" open>
@@ -551,8 +571,8 @@
     <span class="spec-label">Data dependencies</span>
     <ul class="page-spec-list">
       {#each dataDeps as dep (`${dep.targetIdentity}-${dep.role}-${dep.actorIdentity}-${dep.stepId ?? ""}`)}
-        <li>
-          <div>
+        <li class="dependency-row">
+          <div class="dependency-copy">
             <button
               type="button"
               class="link-button"
@@ -617,6 +637,43 @@
     display: grid;
     gap: 6px;
     margin-top: 8px;
+  }
+  .structured-group + .structured-group {
+    border-top: 1px solid var(--board-edge, #333);
+    padding-top: 10px;
+    margin-top: 10px;
+  }
+  .mini-create {
+    margin-top: 8px;
+  }
+  .mini-create summary {
+    cursor: pointer;
+    color: var(--color-text-secondary);
+    font-size: 12px;
+  }
+  .mini-create .inline-mini-form {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .mini-create .inline-mini-form > * {
+    min-width: 0;
+    width: 100%;
+  }
+  .dependency-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .dependency-copy {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    min-width: 0;
+  }
+  .dependency-row > button {
+    flex: 0 0 auto;
   }
   .inline-mini-form {
     display: flex;

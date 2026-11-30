@@ -44,11 +44,7 @@
       "label": "Validation error",
       "condition": "invalid input"
     },
-    {
-      "from": "submit-event",
-      "to": "published",
-      "label": "200 OK"
-    },
+    { "from": "submit-event", "to": "published", "label": "200 OK" },
     {
       "from": "submit-event",
       "to": "create-failed",

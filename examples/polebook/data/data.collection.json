@@ -1,0 +1,98 @@
+{
+  "kind": "collection",
+  "id": "polebook-data",
+  "name": "Polebook PostgreSQL Tables",
+  "resources": [
+    {
+      "kind": "data",
+      "id": "campus-events",
+      "name": "campus_events",
+      "description": "Campus, club, sports, and community events.",
+      "sourcePath": "src/events.js"
+    },
+    {
+      "kind": "data",
+      "id": "event-interests",
+      "name": "event_interests",
+      "description": "Saved events per user (user_id, event_id).",
+      "sourcePath": "src/events.js"
+    },
+    {
+      "kind": "data",
+      "id": "event-rsvps",
+      "name": "event_rsvps",
+      "description": "Event attendance RSVPs (user_id, event_id).",
+      "sourcePath": "src/events.js"
+    },
+    {
+      "kind": "data",
+      "id": "posts",
+      "name": "posts",
+      "description": "Marketplace and Lost & Found listings.",
+      "sourcePath": "src/index.js"
+    },
+    {
+      "kind": "data",
+      "id": "businesses",
+      "name": "businesses",
+      "description": "Campus student and local businesses.",
+      "sourcePath": "src/index.js"
+    },
+    {
+      "kind": "data",
+      "id": "business-reviews",
+      "name": "business_reviews",
+      "description": "Reviews on businesses.",
+      "sourcePath": "src/index.js"
+    },
+    {
+      "kind": "data",
+      "id": "student-profiles",
+      "name": "student_profiles",
+      "description": "Student display names, bios, schools, and contact links.",
+      "sourcePath": "src/profile.js"
+    },
+    {
+      "kind": "data",
+      "id": "club-profiles",
+      "name": "club_profiles",
+      "description": "Active campus clubs.",
+      "sourcePath": "src/events.js"
+    },
+    {
+      "kind": "data",
+      "id": "club-memberships",
+      "name": "club_memberships",
+      "description": "User roles within clubs.",
+      "sourcePath": "src/events.js"
+    },
+    {
+      "kind": "data",
+      "id": "reports",
+      "name": "reports",
+      "description": "User-submitted reports on posts and profiles.",
+      "sourcePath": "src/moderation.js"
+    },
+    {
+      "kind": "data",
+      "id": "moderation-actions",
+      "name": "moderation_actions",
+      "description": "Audit log of moderator decisions and restrictions.",
+      "sourcePath": "src/moderation.js"
+    },
+    {
+      "kind": "data",
+      "id": "feed-comments",
+      "name": "feed_comments",
+      "description": "Comments on posts, events, and updates.",
+      "sourcePath": "src/index.js"
+    },
+    {
+      "kind": "data",
+      "id": "campus-updates",
+      "name": "resources (news)",
+      "description": "Approved campus news updates.",
+      "sourcePath": "app/[[...path]]/page.tsx"
+    }
+  ]
+}

@@ -489,6 +489,17 @@ export function createBlueprintResource(
   >("create_blueprint_resource", { handle, resource });
 }
 
+export function deleteBlueprintResource(
+  handle: string,
+  identity: string,
+  expectedFingerprint: string,
+): Promise<BlueprintVaultSnapshot> {
+  return invokeCommand<
+    BlueprintVaultSnapshot,
+    { handle: string; identity: string; expectedFingerprint: string }
+  >("delete_blueprint_resource", { handle, identity, expectedFingerprint });
+}
+
 export function inspectBlueprintConflict(
   handle: string,
   conflictId: string,

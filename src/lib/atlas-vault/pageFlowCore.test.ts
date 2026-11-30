@@ -196,6 +196,69 @@ test("each instance previews its selected variant and missing variants fall back
   assert.notEqual(rows[1]!.id, rows[3]!.id);
 });
 
+test("variant actions project distinct page routes and can clear inherited routes", () => {
+  const component: BlueprintResource = {
+    ...page("navigation", "Navigation"),
+    identity: "component:navigation",
+    kind: "component",
+    value: {
+      children: [
+        {
+          id: "link",
+          type: "button",
+          name: "Navigation item",
+          action: navigate("home"),
+        },
+      ],
+      variants: [
+        {
+          id: "info",
+          name: "Info",
+          edits: [{ type: "action", target: "link", action: navigate("info") }],
+        },
+        {
+          id: "account",
+          name: "Account",
+          edits: [{ type: "action", target: "link", action: null }],
+        },
+      ],
+    },
+  };
+  const home = page(
+    "home",
+    "Home",
+    ["home", "info", "account"].map((variantId) => ({
+      id: variantId,
+      component: { kind: "component", id: "navigation" },
+      variantId,
+    })),
+  );
+  const rows = projectPageFlow(
+    [home, component],
+    undefined,
+    {},
+    Object.fromEntries(
+      ["home", "info", "account"].map((id) => [
+        JSON.stringify(["page:home", id]),
+        true,
+      ]),
+    ),
+  ).nodes[0]!.rows;
+  assert.deepEqual(
+    rows
+      .filter((row) => row.instanceOwner)
+      .map((row) => [
+        row.instanceOwner,
+        row.destinations.map((destination) => destination.target),
+      ]),
+    [
+      ["home", ["page:home"]],
+      ["info", ["page:info"]],
+      ["account", []],
+    ],
+  );
+});
+
 test("projects reusable actions separately per occurrence and anchors collapsed wires", () => {
   const component: BlueprintResource = {
     ...page("nav", "Nav"),

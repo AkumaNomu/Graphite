@@ -170,7 +170,23 @@ pub fn reveal_document_in_explorer(path: String) -> Result<(), IpcError> {
         Ok(())
     }
 
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "linux")]
+    {
+        let parent = canonical
+            .parent()
+            .ok_or_else(|| IpcError::from(AppError::validation("file has no parent directory")))?;
+        Command::new("xdg-open")
+            .arg(parent)
+            .spawn()
+            .map_err(|err| {
+                IpcError::from(AppError::internal(format!(
+                    "failed to open directory: {err}"
+                )))
+            })?;
+        Ok(())
+    }
+
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     {
         let _ = canonical;
         Err(IpcError::from(AppError::Application {
@@ -208,7 +224,18 @@ pub fn open_document_externally(path: String) -> Result<(), IpcError> {
         Ok(())
     }
 
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "linux")]
+    {
+        Command::new("xdg-open")
+            .arg(&canonical)
+            .spawn()
+            .map_err(|err| {
+                IpcError::from(AppError::internal(format!("failed to open file: {err}")))
+            })?;
+        Ok(())
+    }
+
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     {
         let _ = canonical;
         Err(IpcError::from(AppError::Application {

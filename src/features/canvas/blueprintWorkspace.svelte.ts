@@ -13,6 +13,8 @@ import {
   arrangeBoardItems,
   extractionPlacement,
   projectSupplementaryCards,
+  supplementaryCardHeight,
+  supplementaryCardWidth,
   translateBoardSelection,
 } from "../../lib/atlas-vault/unifiedBoardCore.ts";
 import {
@@ -118,6 +120,7 @@ import {
   applyBlueprintResourcePatches,
   closeBlueprintVault,
   createBlueprintResource,
+  deleteBlueprintResource,
   createBlueprintPageAndConnect,
   createBlueprintComponentAndExtract,
   inspectBlueprintConflict,
@@ -213,6 +216,7 @@ export function createBlueprintWorkspaceController() {
   let commandOpener: HTMLElement | SVGElement | null = null;
   let commandInput: HTMLInputElement | undefined = $state();
   let quickCreateOpen = $state(false);
+  let newResourceBoardPoint = $state<{ x: number; y: number } | null>(null);
   let navigationHistory = $state<string[]>([]);
   let atlasScope = $state<AtlasScope>("overview");
   let atlasBackHistory = $state<AtlasLocation[]>([]);
@@ -354,6 +358,7 @@ export function createBlueprintWorkspaceController() {
   let boardElementKind = $state("div");
   let boardElementName = $state("");
   let boardElementComponent = $state("");
+  let boardElementAsset = $state("");
   let boardElementQuery = $state("");
   const boardElementOptions = $derived(
     filterBoardElementKinds(boardElementQuery),
@@ -396,9 +401,9 @@ export function createBlueprintWorkspaceController() {
   let variantSaving = $state(false);
   let variantEditIndex = $state(-1);
   let variantEditTarget = $state("");
-  let variantEditKind = $state<"update" | "props" | "hide" | "insertAfter">(
-    "update",
-  );
+  let variantEditKind = $state<
+    "update" | "props" | "action" | "hide" | "insertAfter"
+  >("update");
   let variantEditValue = $state("");
   let overrideEditor = $state<{
     identity: string;
@@ -415,6 +420,7 @@ export function createBlueprintWorkspaceController() {
   let collectionTemplateKind = $state("heading");
   let collectionTemplateName = $state("");
   let collectionTemplateComponent = $state("");
+  let collectionTemplateAsset = $state("");
   let collectionInput: HTMLInputElement | undefined = $state();
   let boardElementInput: HTMLInputElement | undefined = $state();
   let connectionPicker = $state<{
@@ -753,6 +759,25 @@ export function createBlueprintWorkspaceController() {
       (resource) => resource.kind === "component",
     ),
   );
+  const componentChoices = $derived(
+    componentResources.flatMap((component) => [
+      {
+        key: component.identity,
+        component,
+        variantId: "",
+        name: component.name,
+      },
+      ...componentVariantOptions(component.value.variants).map((variant) => ({
+        key: `${component.identity}::variant:${encodeURIComponent(variant.id)}`,
+        component,
+        variantId: variant.id,
+        name: `${component.name} · ${variant.name}`,
+      })),
+    ]),
+  );
+  function componentChoice(key: string) {
+    return componentChoices.find((choice) => choice.key === key) ?? null;
+  }
   const assetResources = $derived(
     (snapshot?.resources ?? []).filter((resource) => resource.kind === "asset"),
   );
@@ -780,10 +805,12 @@ export function createBlueprintWorkspaceController() {
     const projected = projectBlueprintGraph(snapshot?.resources ?? []);
     return {
       ...projected,
-      nodes: projected.nodes.map((node) => ({
-        ...node,
-        ...(layoutPositions[node.identity] ?? {}),
-      })),
+      nodes: projected.nodes
+        .filter((node) => node.kind !== "component")
+        .map((node) => ({
+          ...node,
+          ...(layoutPositions[node.identity] ?? {}),
+        })),
     };
   });
   const graphNodesById = $derived(
@@ -1116,11 +1143,9 @@ export function createBlueprintWorkspaceController() {
           ?.identity ?? "";
     }
     if (
-      !componentResources.some(
-        (resource) => resource.identity === newComponentTarget,
-      )
+      !componentChoices.some((choice) => choice.key === newComponentTarget)
     ) {
-      newComponentTarget = componentResources[0]?.identity ?? "";
+      newComponentTarget = componentChoices[0]?.key ?? "";
     }
     if (
       !relationshipTargets.some(
@@ -1514,7 +1539,10 @@ export function createBlueprintWorkspaceController() {
     }
   }
 
-  function openQuickCreate(requestedKind?: string): void {
+  function openQuickCreate(
+    requestedKind?: string,
+    boardPoint?: { readonly x: number; readonly y: number },
+  ): void {
     if (!snapshot) return;
     newResourceKind =
       requestedKind === "overlay" || requestedKind === "component"
@@ -1522,6 +1550,7 @@ export function createBlueprintWorkspaceController() {
         : "page";
     newResourceName = "";
     newResourceRoute = "";
+    newResourceBoardPoint = boardPoint ? { ...boardPoint } : null;
     error = null;
     quickCreateOpen = true;
     void tick().then(() => quickCreateNameInput?.focus());
@@ -1679,6 +1708,7 @@ export function createBlueprintWorkspaceController() {
     collectionTemplateKind = "heading";
     collectionTemplateName = "";
     collectionTemplateComponent = "";
+    collectionTemplateAsset = "";
     error = null;
     void tick().then(() => collectionInput?.focus());
   }
@@ -1691,13 +1721,15 @@ export function createBlueprintWorkspaceController() {
       )
     )
       return;
-    const component =
+    const choice =
       collectionTemplateKind === "component"
-        ? componentResources.find(
-            (item) => item.identity === collectionTemplateComponent,
-          )
+        ? componentChoice(collectionTemplateComponent)
         : null;
-    if (collectionTemplateKind === "component" && !component) return;
+    if (collectionTemplateKind === "component" && !choice) return;
+    const asset = ["image", "svg"].includes(collectionTemplateKind)
+      ? assetResources.find((item) => item.identity === collectionTemplateAsset)
+      : null;
+    if (["image", "svg"].includes(collectionTemplateKind) && !asset) return;
     const used = new Set<string>();
     const collect = (value: unknown): void => {
       if (Array.isArray(value)) {
@@ -1718,17 +1750,21 @@ export function createBlueprintWorkspaceController() {
       primitiveCounter += 1;
       id = `item-${Date.now().toString(36)}-${primitiveCounter.toString(36)}`;
     } while (used.has(id) || used.has(`${id}-item`));
-    const row: Record<string, unknown> = component
+    const row: Record<string, unknown> = choice
       ? {
           id,
           name: collectionTemplateName.trim(),
-          component: { kind: "component", id: component.id },
+          component: { kind: "component", id: choice.component.id },
           props: {},
+          ...(choice.variantId ? { variantId: choice.variantId } : {}),
         }
       : {
           id,
           type: collectionTemplateKind,
-          props: { text: collectionTemplateName.trim() },
+          props: ["image", "svg"].includes(collectionTemplateKind)
+            ? { alt: collectionTemplateName.trim() }
+            : { text: collectionTemplateName.trim() },
+          ...(asset ? { asset: { kind: "asset", id: asset.id } } : {}),
         };
     if (
       [
@@ -2139,10 +2175,17 @@ export function createBlueprintWorkspaceController() {
 
   function openBoardComponentDefinition(identity: string, rowId: string): void {
     const source = snapshot?.resources.find(
-      (item) => item.identity === identity && item.kind === "page",
+      (item) =>
+        item.identity === identity &&
+        (item.kind === "page" || item.kind === "component"),
     );
     const base = draftBase?.identity === identity ? draftBase : source;
-    const children = base?.value.children;
+    const ownerKind =
+      source?.kind ??
+      (identity.startsWith("component:") ? "component" : "page");
+    const children = base
+      ? base.value[compositionField(ownerKind, base.value)]
+      : undefined;
     const row = isBlueprintCompositionTree(children)
       ? findCompositionIncludingTemplates(children, rowId)
       : null;
@@ -2445,10 +2488,17 @@ export function createBlueprintWorkspaceController() {
 
   function openVariantEditor(identity: string, rowId: string): void {
     const source = snapshot?.resources.find(
-      (item) => item.identity === identity && item.kind === "page",
+      (item) =>
+        item.identity === identity &&
+        (item.kind === "page" || item.kind === "component"),
     );
     const base = draftBase?.identity === identity ? draftBase : source;
-    const children = base?.value.children;
+    const ownerKind =
+      source?.kind ??
+      (identity.startsWith("component:") ? "component" : "page");
+    const children = base
+      ? base.value[compositionField(ownerKind, base.value)]
+      : undefined;
     const row = isBlueprintCompositionTree(children)
       ? compositionElementById(children, rowId)
       : null;
@@ -2502,7 +2552,11 @@ export function createBlueprintWorkspaceController() {
   async function saveVariantEditor(): Promise<void> {
     if (!snapshot || !variantEditor || variantSaving) return;
     const editor = variantEditor;
-    const children = editor.value.children;
+    const ownerKind = editor.identity.startsWith("component:")
+      ? "component"
+      : "page";
+    const field = compositionField(ownerKind, editor.value);
+    const children = editor.value[field];
     if (!isBlueprintCompositionTree(children)) return;
     const row = compositionElementById(children, editor.rowId);
     if (!row || compositionComponentIdentity(row) !== editor.component) return;
@@ -2534,7 +2588,7 @@ export function createBlueprintWorkspaceController() {
         editor.identity,
         editor.fingerprint,
         {
-          children: updateBlueprintCompositionElement(
+          [field]: updateBlueprintCompositionElement(
             children,
             editor.rowId,
             (item) =>
@@ -2576,10 +2630,17 @@ export function createBlueprintWorkspaceController() {
     category: "prop" | "slot" | "state" = "prop",
   ): void {
     const source = snapshot?.resources.find(
-      (item) => item.identity === identity && item.kind === "page",
+      (item) =>
+        item.identity === identity &&
+        (item.kind === "page" || item.kind === "component"),
     );
     const base = draftBase?.identity === identity ? draftBase : source;
-    const children = base?.value.children;
+    const ownerKind =
+      source?.kind ??
+      (identity.startsWith("component:") ? "component" : "page");
+    const children = base
+      ? base.value[compositionField(ownerKind, base.value)]
+      : undefined;
     const row = isBlueprintCompositionTree(children)
       ? compositionElementById(children, rowId)
       : null;
@@ -2685,7 +2746,11 @@ export function createBlueprintWorkspaceController() {
   async function saveOverrideEditor(): Promise<void> {
     if (!snapshot || !overrideEditor || overrideSaving) return;
     const editor = overrideEditor;
-    const children = editor.value.children;
+    const ownerKind = editor.identity.startsWith("component:")
+      ? "component"
+      : "page";
+    const field = compositionField(ownerKind, editor.value);
+    const children = editor.value[field];
     const row = isBlueprintCompositionTree(children)
       ? compositionElementById(children, editor.rowId)
       : null;
@@ -2737,7 +2802,7 @@ export function createBlueprintWorkspaceController() {
         editor.identity,
         editor.fingerprint,
         {
-          children: updateBlueprintCompositionElement(
+          [field]: updateBlueprintCompositionElement(
             children,
             editor.rowId,
             () => updated,
@@ -2775,7 +2840,9 @@ export function createBlueprintWorkspaceController() {
   ): void {
     if (
       !snapshot?.resources.some(
-        (item) => item.identity === identity && item.kind === "page",
+        (item) =>
+          item.identity === identity &&
+          (item.kind === "page" || item.kind === "component"),
       )
     )
       return;
@@ -2785,6 +2852,7 @@ export function createBlueprintWorkspaceController() {
     boardElementKind = "div";
     boardElementName = "";
     boardElementComponent = "";
+    boardElementAsset = "";
     boardElementQuery = "";
     error = null;
     void tick().then(() => boardElementInput?.focus());
@@ -2796,18 +2864,25 @@ export function createBlueprintWorkspaceController() {
     parentId: string | null = null,
   ): void {
     const page = snapshot?.resources.find(
-      (item) => item.identity === pageIdentity && item.kind === "page",
+      (item) =>
+        item.identity === pageIdentity &&
+        (item.kind === "page" || item.kind === "component"),
     );
-    const component = componentResources.find(
-      (item) => item.identity === componentIdentity,
-    );
-    if (!page || !component || boardElementSaving) return;
+    const choice = componentChoice(componentIdentity);
+    const component = choice?.component;
+    if (
+      !page ||
+      !component ||
+      page.identity === component.identity ||
+      boardElementSaving
+    )
+      return;
     selectedIdentity = pageIdentity;
     boardElementTarget = pageIdentity;
     boardElementParent = parentId;
     boardElementKind = "component";
-    boardElementName = component.name;
-    boardElementComponent = component.identity;
+    boardElementName = choice.name;
+    boardElementComponent = choice.key;
     boardElementQuery = "";
     void createBoardElement();
   }
@@ -2822,11 +2897,14 @@ export function createBlueprintWorkspaceController() {
       return;
     const identity = boardElementTarget;
     const source = snapshot.resources.find(
-      (item) => item.identity === identity && item.kind === "page",
+      (item) =>
+        item.identity === identity &&
+        (item.kind === "page" || item.kind === "component"),
     );
     if (!source) return;
     const base = draftBase?.identity === identity ? draftBase : source;
-    const existingChildren = base.value.children ?? [];
+    const field = compositionField(source.kind, base.value);
+    const existingChildren = base.value[field] ?? [];
     if (!isBlueprintCompositionTree(existingChildren)) {
       error = classifyError(
         new ApplicationError(
@@ -2853,14 +2931,17 @@ export function createBlueprintWorkspaceController() {
     }
     primitiveCounter += 1;
     const type = boardElementKind;
-    const component =
+    const choice =
       type === "component"
-        ? componentResources.find(
-            (item) => item.identity === boardElementComponent,
-          )
+        ? componentChoice(boardElementComponent)
         : null;
+    const component = choice?.component ?? null;
+    const asset = ["image", "svg"].includes(type)
+      ? assetResources.find((item) => item.identity === boardElementAsset)
+      : null;
     if (
       (type === "component" && !component) ||
+      (["image", "svg"].includes(type) && !asset) ||
       !filterBoardElementKinds("").some(([value]) => value === type)
     )
       return;
@@ -2870,11 +2951,15 @@ export function createBlueprintWorkspaceController() {
           name: boardElementName.trim(),
           component: { kind: "component", id: component.id },
           props: {},
+          ...(choice?.variantId ? { variantId: choice.variantId } : {}),
         }
       : {
           id: `${type}-${Date.now().toString(36)}-${primitiveCounter.toString(36)}`,
           type,
-          props: { text: boardElementName.trim() },
+          props: ["image", "svg"].includes(type)
+            ? { alt: boardElementName.trim() }
+            : { text: boardElementName.trim() },
+          ...(asset ? { asset: { kind: "asset", id: asset.id } } : {}),
         };
     if (
       [
@@ -2922,7 +3007,7 @@ export function createBlueprintWorkspaceController() {
         snapshot.handle,
         identity,
         base.fingerprint,
-        { children: next },
+        { [field]: next },
         base.value,
       );
       snapshot = result.snapshot;
@@ -3360,6 +3445,56 @@ export function createBlueprintWorkspaceController() {
     }
   }
 
+  async function deleteSelectedResource(
+    identity = selectedIdentity,
+  ): Promise<void> {
+    if (!snapshot || !identity) return;
+    const target = snapshot.resources.find(
+      (resource) => resource.identity === identity,
+    );
+    if (
+      !target ||
+      target.stale ||
+      RESOURCE_REGISTRY.get(target.kind)?.editable !== true
+    )
+      return;
+    const referrers = snapshot.reverseReferences[target.identity] ?? [];
+    const warning = referrers.length
+      ? `\n\n${referrers.length} resource(s) reference it. Those references will remain and show diagnostics.`
+      : "";
+    if (
+      !window.confirm(
+        `Permanently delete ${target.kind} “${target.name}”?${warning}`,
+      )
+    )
+      return;
+    error = null;
+    try {
+      snapshot = await deleteBlueprintResource(
+        snapshot.handle,
+        target.identity,
+        target.fingerprint,
+      );
+      selectedIdentity = snapshot.resources[0]?.identity ?? "";
+      draftBase = null;
+      scheduleSessionSave();
+    } catch (cause) {
+      error = classifyError(cause, { source: "vault:delete-resource" });
+    }
+  }
+
+  function canDeleteResource(identity: string): boolean {
+    const resource = snapshot?.resources.find(
+      (item) => item.identity === identity,
+    );
+    return (
+      !!resource &&
+      !resource.stale &&
+      RESOURCE_REGISTRY.get(resource.kind)?.editable === true &&
+      snapshot?.entry !== identity
+    );
+  }
+
   async function runResourceHistory(direction: "undo" | "redo"): Promise<void> {
     if (!snapshot) return;
     if (!(await flushBoardSave())) return;
@@ -3383,8 +3518,11 @@ export function createBlueprintWorkspaceController() {
 
   async function createResource(): Promise<void> {
     if (!snapshot || !newResourceName.trim() || !newResourceId) return;
+    const boardPoint = newResourceBoardPoint;
     error = null;
     try {
+      if (boardPoint && !(await flushBoardSave())) return;
+      if (!snapshot) return;
       const resource: Record<string, unknown> = {
         kind: newResourceKind === "component" ? "component" : "page",
         id: newResourceId,
@@ -3412,12 +3550,55 @@ export function createBlueprintWorkspaceController() {
         (resource) => resource.identity === result.identity,
       );
       if (created) {
-        atlasScope = "overview";
-        selectedCollectionId = "";
-        graphLens = "overview";
-        selectAtlasResource(result.identity);
-        await tick();
-        focusBoardResource(result.identity);
+        if (boardPoint) {
+          const width =
+            created.kind === "page"
+              ? PAGE_FLOW_WIDTH
+              : supplementaryCardWidth(created.kind);
+          const height =
+            created.kind === "page"
+              ? 180
+              : supplementaryCardHeight(created.kind);
+          const x = boardPoint.x - width / 2;
+          const y = boardPoint.y - height / 2;
+          const parentFrameId = containingBoardFrame(
+            boardRead?.board.frames ?? [],
+            boardPoint.x,
+            boardPoint.y,
+          );
+          layoutPositions = {
+            ...layoutPositions,
+            [result.identity]: { x, y },
+          };
+          boardRead = {
+            ...(boardRead ?? {
+              fingerprint: null,
+              fromLegacy: false,
+              board: { version: 1, positions: {}, frames: [] },
+            }),
+            board: {
+              ...(boardRead?.board ?? {
+                version: 1,
+                positions: {},
+                frames: [],
+              }),
+              positions: {
+                ...(boardRead?.board.positions ?? {}),
+                [result.identity]: { x, y, parentFrameId },
+              },
+            },
+          };
+          scheduleBoardSave();
+          if (!(await flushBoardSave())) return;
+        } else {
+          rememberCurrentViewport();
+          atlasScope = "overview";
+          selectedCollectionId = "";
+          graphLens = "overview";
+          selectAtlasResource(result.identity);
+          await tick();
+          focusBoardResource(result.identity);
+        }
       }
       if (!openResourceTabs.includes(result.identity)) {
         openResourceTabs = [...openResourceTabs, result.identity].slice(-16);
@@ -4713,11 +4894,7 @@ export function createBlueprintWorkspaceController() {
   }
 
   async function addPagePrimitive(): Promise<string | undefined> {
-    if (
-      !selected ||
-      (selected.kind !== "page" && selected.kind !== "component")
-    )
-      return undefined;
+    if (!selected || selected.kind !== "component") return undefined;
     const element = createPagePrimitive();
     await savePageChildren(
       addBlueprintCompositionElement(pageChildren, null, element),
@@ -5178,6 +5355,23 @@ export function createBlueprintWorkspaceController() {
         error = classifyError(cause, { source: "vault:variant" });
         return;
       }
+    } else if (variantEditKind === "action") {
+      if (variantEditValue === "none") {
+        edit = { type: "action", target: variantEditTarget, action: null };
+      } else {
+        const page = pageResources.find(
+          (resource) => resource.identity === variantEditValue,
+        );
+        if (!page) return;
+        edit = {
+          type: "action",
+          target: variantEditTarget,
+          action: {
+            type: page.value.presentation === "overlay" ? "open" : "navigate",
+            target: { kind: "page", id: page.id },
+          },
+        };
+      }
     } else
       edit = {
         type: variantEditKind,
@@ -5359,17 +5553,22 @@ export function createBlueprintWorkspaceController() {
   async function addComponentInstance(
     identity = newComponentTarget,
   ): Promise<void> {
-    if (!selected || selected.kind !== "page" || !identity) return;
-    const component = componentResources.find(
-      (resource) => resource.identity === newComponentTarget,
-    );
-    if (!component) return;
+    if (
+      !selected ||
+      (selected.kind !== "page" && selected.kind !== "component") ||
+      !identity
+    )
+      return;
+    const choice = componentChoice(identity);
+    const component = choice?.component;
+    if (!component || component.identity === selected.identity) return;
     await savePageChildren([
       ...pageChildren,
       {
         id: `instance-${Date.now().toString(36)}`,
         component: { kind: "component", id: component.id },
         props: {},
+        ...(choice.variantId ? { variantId: choice.variantId } : {}),
       },
     ]);
   }
@@ -5383,7 +5582,11 @@ export function createBlueprintWorkspaceController() {
           child.props && typeof child.props === "object"
             ? (child.props as Record<string, unknown>)
             : {};
-        const key = "label" in props ? "label" : "text";
+        const key = ["image", "svg"].includes(String(child.type))
+          ? "alt"
+          : "label" in props
+            ? "label"
+            : "text";
         return { ...child, props: { ...props, [key]: text } };
       },
     );
@@ -5593,7 +5796,7 @@ export function createBlueprintWorkspaceController() {
       child.props && typeof child.props === "object"
         ? (child.props as Record<string, unknown>)
         : {};
-    const value = props.label ?? props.text;
+    const value = props.label ?? props.text ?? props.alt;
     return typeof value === "string" ? value : "";
   }
 
@@ -5613,6 +5816,12 @@ export function createBlueprintWorkspaceController() {
 
   function previewKind(type: string): string {
     const knownKinds = new Set([
+      "h1",
+      "h2",
+      "h3",
+      "h4",
+      "h5",
+      "h6",
       "heading",
       "paragraph",
       "text",
@@ -5625,6 +5834,7 @@ export function createBlueprintWorkspaceController() {
       "menuItem",
       "link",
       "image",
+      "svg",
       "icon",
       "textInput",
       "search",
@@ -5821,6 +6031,8 @@ export function createBlueprintWorkspaceController() {
       pageChildren,
       childId,
       (child) => {
+        if (["image", "svg"].includes(String(child.type)))
+          return { ...child, asset: { kind: "asset", id: asset.id } };
         const props =
           child.props && typeof child.props === "object"
             ? (child.props as Record<string, unknown>)
@@ -6680,6 +6892,7 @@ export function createBlueprintWorkspaceController() {
     },
     set quickCreateOpen(value: boolean) {
       quickCreateOpen = value;
+      if (!value) newResourceBoardPoint = null;
     },
     get navigationHistory() {
       return navigationHistory;
@@ -7312,6 +7525,9 @@ export function createBlueprintWorkspaceController() {
     get componentResources() {
       return componentResources;
     },
+    get componentChoices() {
+      return componentChoices;
+    },
     get assetResources() {
       return assetResources;
     },
@@ -7391,6 +7607,12 @@ export function createBlueprintWorkspaceController() {
     set boardElementComponent(value: string) {
       boardElementComponent = value;
     },
+    get boardElementAsset() {
+      return boardElementAsset;
+    },
+    set boardElementAsset(value: string) {
+      boardElementAsset = value;
+    },
     get boardElementQuery() {
       return boardElementQuery;
     },
@@ -7446,7 +7668,9 @@ export function createBlueprintWorkspaceController() {
     get variantEditKind() {
       return variantEditKind;
     },
-    set variantEditKind(value: "update" | "props" | "hide" | "insertAfter") {
+    set variantEditKind(
+      value: "update" | "props" | "action" | "hide" | "insertAfter",
+    ) {
       variantEditKind = value;
     },
     get variantEditValue() {
@@ -7530,6 +7754,12 @@ export function createBlueprintWorkspaceController() {
     },
     set collectionTemplateComponent(value: string) {
       collectionTemplateComponent = value;
+    },
+    get collectionTemplateAsset() {
+      return collectionTemplateAsset;
+    },
+    set collectionTemplateAsset(value: string) {
+      collectionTemplateAsset = value;
     },
     get collectionInput() {
       return collectionInput;
@@ -7678,6 +7908,8 @@ export function createBlueprintWorkspaceController() {
     prepareNewVault,
     createVault,
     saveResourcePatch,
+    deleteSelectedResource,
+    canDeleteResource,
     runResourceHistory,
     createResource,
     compareConflict,

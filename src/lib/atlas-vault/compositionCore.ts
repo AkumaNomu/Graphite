@@ -285,9 +285,16 @@ export function compositionTreeKeyAction(
 export const BOARD_ELEMENT_KINDS = [
   ["div", "Div"],
   ["group", "Group"],
+  ["h1", "Heading 1"],
+  ["h2", "Heading 2"],
+  ["h3", "Heading 3"],
+  ["h4", "Heading 4"],
+  ["h5", "Heading 5"],
+  ["h6", "Heading 6"],
   ["heading", "Heading"],
   ["text", "Text"],
   ["image", "Image"],
+  ["svg", "SVG image"],
   ["icon", "Icon"],
   ["button", "Action"],
   ["back", "BACK · Previous page"],
@@ -758,18 +765,35 @@ export function resolveComponentVariant(
       children = updateBlueprintCompositionElement(
         children,
         raw.target,
-        (row) => ({
-          ...row,
-          ...(typeof raw.label === "string" ? { name: raw.label } : {}),
-          ...(isElement(raw.props)
-            ? {
-                props: {
-                  ...(isElement(row.props) ? row.props : {}),
-                  ...raw.props,
-                },
-              }
-            : {}),
-        }),
+        (row) => {
+          const updated = {
+            ...row,
+            ...(typeof raw.label === "string" ? { name: raw.label } : {}),
+            ...(isElement(raw.props)
+              ? {
+                  props: {
+                    ...(isElement(row.props) ? row.props : {}),
+                    ...raw.props,
+                  },
+                }
+              : {}),
+          };
+          return updated;
+        },
+      );
+    } else if (
+      raw.type === "action" &&
+      (raw.action === null || isElement(raw.action))
+    ) {
+      children = updateBlueprintCompositionElement(
+        children,
+        raw.target,
+        (row) => {
+          const updated = { ...row };
+          if (raw.action === null) delete updated.action;
+          else updated.action = raw.action;
+          return updated;
+        },
       );
     } else if (
       raw.type === "insertAfter" &&

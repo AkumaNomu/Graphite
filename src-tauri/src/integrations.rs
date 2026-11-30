@@ -82,7 +82,16 @@ pub fn open_directory_in_terminal(dir_raw: &str) -> Result<(), AppError> {
         Ok(())
     }
 
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "linux")]
+    {
+        Command::new("gnome-terminal")
+            .current_dir(&canonical)
+            .spawn()
+            .map_err(|err| AppError::internal(format!("failed to launch terminal: {err}")))?;
+        Ok(())
+    }
+
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     {
         Err(AppError::Application {
             code: "UNSUPPORTED_PLATFORM",
@@ -107,7 +116,11 @@ pub fn open_directory_in_editor(
 
     let editor = match configured_editor {
         Some(raw) if !raw.trim().is_empty() => validate_editor_executable(raw)?,
-        _ => PathBuf::from("code.cmd"),
+        _ => PathBuf::from(if cfg!(target_os = "windows") {
+            "code.cmd"
+        } else {
+            "code"
+        }),
     };
 
     Command::new(&editor)
@@ -135,7 +148,16 @@ pub fn open_url_in_browser(raw_url: &str) -> Result<(), AppError> {
         Ok(())
     }
 
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "linux")]
+    {
+        Command::new("xdg-open")
+            .arg(&validated)
+            .spawn()
+            .map_err(|err| AppError::internal(format!("failed to open URL: {err}")))?;
+        Ok(())
+    }
+
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     {
         let _ = validated;
         Err(AppError::Application {

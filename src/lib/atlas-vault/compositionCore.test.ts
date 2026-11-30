@@ -283,6 +283,38 @@ test("variant edits inherit new base content and report missing or colliding edi
   assert.equal(base[0]!.children![0]!.name, "Title");
 });
 
+test("variant action edits override or remove a base route", () => {
+  const base = [
+    {
+      id: "nav",
+      type: "button",
+      action: { type: "navigate", target: { kind: "page", id: "home" } },
+    },
+  ];
+  const route = {
+    type: "navigate",
+    target: { kind: "page", id: "info" },
+  };
+
+  assert.deepEqual(
+    resolveComponentVariant(base, [
+      { type: "action", target: "nav", action: route },
+    ]).children[0]!.action,
+    route,
+  );
+  assert.equal(
+    "action" in
+      resolveComponentVariant(base, [
+        { type: "action", target: "nav", action: null },
+      ]).children[0]!,
+    false,
+  );
+  assert.deepEqual(base[0]!.action, {
+    type: "navigate",
+    target: { kind: "page", id: "home" },
+  });
+});
+
 test("component composition edits retain the established storage field", () => {
   assert.equal(
     compositionField("component", { composition: [{ id: "title" }] }),
@@ -584,6 +616,12 @@ test("element picker searches labels and internal names", () => {
   assert.deepEqual(
     filterBoardElementKinds("scrollarea").map(([kind]) => kind),
     ["scrollArea"],
+  );
+  assert.deepEqual(
+    ["h1", "h2", "h3", "h4", "h5", "h6", "text", "image", "svg"].map((kind) =>
+      filterBoardElementKinds(kind).some(([value]) => value === kind),
+    ),
+    [true, true, true, true, true, true, true, true, true],
   );
   assert.deepEqual(filterBoardElementKinds("not a primitive"), []);
 });

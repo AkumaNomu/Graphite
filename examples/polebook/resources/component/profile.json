@@ -1,0 +1,28 @@
+{
+  "children": [
+    {
+      "action": {
+        "target": {
+          "id": "profile",
+          "kind": "page"
+        },
+        "type": "navigate"
+      },
+      "id": "link-mx0yzik5-2",
+      "props": {
+        "text": "Navigation item"
+      },
+      "type": "link"
+    }
+  ],
+  "id": "profile",
+  "kind": "component",
+  "name": "Navigation Button",
+  "variants": [
+    {
+      "edits": [],
+      "id": "home",
+      "name": "Home"
+    }
+  ]
+}

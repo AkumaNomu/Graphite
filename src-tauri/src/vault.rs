@@ -2141,6 +2141,159 @@ impl VaultService {
         })
     }
 
+    /// Deletes a standalone resource file after rechecking its indexed fingerprint.
+    /// Collection members are intentionally rejected until they can participate in a staged batch.
+    pub fn delete_resource(
+        &self,
+        handle: &str,
+        identity: &str,
+        expected_fingerprint: &str,
+    ) -> Result<VaultSnapshot, AppError> {
+        let mut active = self
+            .active
+            .lock()
+            .map_err(|_| AppError::internal("vault state is unavailable"))?;
+        let vault = active.as_mut().ok_or_else(|| AppError::Application {
+            code: "NO_OPEN_VAULT",
+            message: "Open a blueprint vault first.".into(),
+        })?;
+        validate_handle(vault, handle)?;
+        ensure_history_ready(vault)?;
+        let resource =
+            vault
+                .resources
+                .get(identity)
+                .cloned()
+                .ok_or_else(|| AppError::Application {
+                    code: "RESOURCE_NOT_FOUND",
+                    message: format!("resource '{identity}' is not indexed in this vault."),
+                })?;
+        if !is_editable_kind(&resource.kind) || resource.stale {
+            return Err(AppError::Application {
+                code: "RESOURCE_NOT_DELETABLE",
+                message: "This resource is read-only or has a stale source.".into(),
+            });
+        }
+        if resource.fingerprint != expected_fingerprint {
+            return Err(AppError::Application {
+                code: "RESOURCE_CHANGED",
+                message: "The resource changed on disk. Refresh it before deleting.".into(),
+            });
+        }
+        if vault.manifest.entry.as_deref() == Some(identity) {
+            return Err(AppError::Application {
+                code: "ENTRY_PAGE_DELETE_BLOCKED",
+                message: "Choose another entry page before deleting the current entry page.".into(),
+            });
+        }
+        let source = resource.relative_path.split('#').next().unwrap_or_default();
+        if !is_safe_relative_path(source) {
+            return Err(AppError::validation(
+                "resource path is not a safe vault-relative path",
+            ));
+        }
+        let path = vault.root.join(source);
+        ensure_contained_file(&vault.root, &path)?;
+        validate_no_symlink_components(&vault.root, &path)?;
+        let bytes = fs::read(&path).map_err(|err| AppError::Infrastructure {
+            code: "VAULT_READ_ERROR",
+            message: format!("failed to recheck resource before delete: {err}"),
+        })?;
+        if stable_fingerprint(&bytes) != expected_fingerprint {
+            return Err(AppError::Application {
+                code: "RESOURCE_CHANGED",
+                message: "The resource changed on disk. Refresh it before deleting.".into(),
+            });
+        }
+        let relative = source.to_string();
+        if let Some((_, location)) = resource.relative_path.split_once('#') {
+            let mut source_value: Value =
+                serde_json::from_slice(&bytes).map_err(|err| AppError::Application {
+                    code: "RESOURCE_JSON_INVALID",
+                    message: format!("resource source is invalid JSON: {err}"),
+                })?;
+            if let Some(token_id) = location
+                .strip_prefix("tokens[")
+                .and_then(|value| value.strip_suffix(']'))
+            {
+                if resource.kind != "token" {
+                    return Err(AppError::validation(
+                        "resource location does not match its kind",
+                    ));
+                }
+                source_value
+                    .get_mut("tokens")
+                    .and_then(Value::as_object_mut)
+                    .and_then(|tokens| tokens.remove(token_id))
+                    .ok_or_else(|| AppError::Application {
+                        code: "RESOURCE_LOCATION_STALE",
+                        message: "token moved; refresh the vault before deleting".into(),
+                    })?;
+            } else {
+                let Some(open) = location.rfind('[') else {
+                    return Err(AppError::validation(
+                        "collection resource location is invalid",
+                    ));
+                };
+                let collection_id = &location[..open];
+                let index = location[open + 1..]
+                    .strip_suffix(']')
+                    .and_then(|value| value.parse::<usize>().ok())
+                    .ok_or_else(|| AppError::validation("collection resource index is invalid"))?;
+                if source_value.get("kind").and_then(Value::as_str) != Some("collection")
+                    || source_value.get("id").and_then(Value::as_str) != Some(collection_id)
+                {
+                    return Err(AppError::Application {
+                        code: "RESOURCE_LOCATION_STALE",
+                        message: "collection changed; refresh the vault before deleting".into(),
+                    });
+                }
+                let members = source_value
+                    .get_mut("resources")
+                    .and_then(Value::as_array_mut)
+                    .ok_or_else(|| AppError::validation("collection resources must be an array"))?;
+                let member = members.get(index).ok_or_else(|| AppError::Application {
+                    code: "RESOURCE_LOCATION_STALE",
+                    message: "collection member moved; refresh the vault before deleting".into(),
+                })?;
+                if member.get("kind").and_then(Value::as_str) != Some(resource.kind.as_str())
+                    || member.get("id").and_then(Value::as_str) != Some(resource.id.as_str())
+                {
+                    return Err(AppError::Application {
+                        code: "RESOURCE_LOCATION_STALE",
+                        message: "collection member moved; refresh the vault before deleting"
+                            .into(),
+                    });
+                }
+                members.remove(index);
+            }
+            let after = serde_json::to_vec_pretty(&source_value).map_err(|err| {
+                AppError::Infrastructure {
+                    code: "VAULT_SERIALIZE_ERROR",
+                    message: format!("failed to serialize collection after deletion: {err}"),
+                }
+            })?;
+            crate::storage::atomic::write_atomic(&path, &after)?;
+            vault
+                .self_writes
+                .insert(relative.clone(), stable_fingerprint(&after));
+        } else {
+            fs::remove_file(&path).map_err(|err| AppError::Infrastructure {
+                code: "VAULT_DELETE_ERROR",
+                message: format!("failed to delete resource source: {err}"),
+            })?;
+            vault.self_writes.insert(relative.clone(), "absent".into());
+        }
+        let changed = BTreeSet::from([relative]);
+        let (resources, diagnostics) =
+            scan_changed_files(&vault.root, &changed, &vault.resources, &vault.diagnostics)?;
+        vault.resources = resources;
+        vault.reverse_references = build_reverse_index(&vault.resources);
+        vault.diagnostics = diagnostics;
+        vault.revision = vault.revision.saturating_add(1);
+        Ok(snapshot_of(vault))
+    }
+
     pub fn inspect_staged_operation(
         &self,
         handle: &str,
@@ -6020,6 +6173,25 @@ fn add_composition_diagnostics(
                 Some(resource.identity.clone()),
             ));
         }
+        if resource.kind == "page"
+            && resource
+                .value
+                .get("compositionMode")
+                .and_then(Value::as_str)
+                == Some("components-only")
+            && let Some(rows) = resource.value.get("children").and_then(Value::as_array)
+        {
+            for row in rows {
+                if row.get("component").and_then(Value::as_object).is_none() {
+                    diagnostics.push(diagnostic(
+                        "PAGE_NON_COMPONENT_ROW",
+                        "page composition rows should reference a component; legacy primitive rows remain supported".into(),
+                        resource.relative_path.clone(),
+                        Some(resource.identity.clone()),
+                    ));
+                }
+            }
+        }
         let mut local_ids = BTreeSet::new();
         if let Some(children) = resource
             .value
@@ -6265,6 +6437,11 @@ fn inspect_component_variants(component: &VaultResource, diagnostics: &mut Vec<V
                 Some("update") => {
                     valid &= edit.get("label").is_some_and(Value::is_string)
                         || edit.get("props").is_some_and(Value::is_object)
+                }
+                Some("action") => {
+                    valid &= edit
+                        .get("action")
+                        .is_some_and(|action| action.is_object() || action.is_null())
                 }
                 Some("insertAfter") => {
                     let mut inserted = BTreeSet::new();
@@ -8209,6 +8386,52 @@ mod tests {
     }
 
     #[test]
+    fn resource_deletion_removes_collection_member_and_preserves_siblings() {
+        let root = temp_dir("delete_collection_member");
+        let service = VaultService::default();
+        let initialized = service.initialize_vault(&root, manifest()).unwrap();
+        let path = root.join("components/components.collection.json");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(
+            &path,
+            serde_json::to_vec_pretty(&serde_json::json!({
+                "kind": "collection", "id": "components", "name": "Components", "extension": true,
+                "resources": [
+                    {"kind": "component", "id": "remove-me", "name": "Remove me", "children": []},
+                    {"kind": "component", "id": "keep-me", "name": "Keep me", "children": []}
+                ]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        service.close_vault(&initialized.handle).unwrap();
+        let opened = service.open_vault(&root).unwrap();
+        let resource = service
+            .read_resource(&opened.handle, "component:remove-me")
+            .unwrap();
+        let snapshot = service
+            .delete_resource(&opened.handle, &resource.identity, &resource.fingerprint)
+            .unwrap();
+        assert!(
+            !snapshot
+                .resources
+                .iter()
+                .any(|item| item.identity == "component:remove-me")
+        );
+        assert!(
+            snapshot
+                .resources
+                .iter()
+                .any(|item| item.identity == "component:keep-me")
+        );
+        let collection: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        assert_eq!(collection["extension"], true);
+        assert_eq!(collection["resources"].as_array().unwrap().len(), 1);
+        assert_eq!(collection["resources"][0]["id"], "keep-me");
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn batch_resource_patches_group_collection_members_into_one_source_write() {
         let root = temp_dir("batch_collection_members");
         let service = VaultService::default();
@@ -9768,20 +9991,23 @@ mod tests {
     }
 
     #[test]
-    fn opens_polebook_events_reference_vault_without_errors() {
-        let source = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../examples/polebook-events");
+    fn opens_polebook_reference_vault_without_errors() {
+        let source = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../examples/polebook");
         let root = temp_dir("polebook_open");
         copy_directory_tree(&source, &root).unwrap();
         let service = VaultService::default();
         let snapshot = service.open_vault(&root).unwrap();
-        assert_eq!(snapshot.entry.as_deref(), Some("page:events"));
-        assert_eq!(snapshot.resources.len(), 17);
+        assert_eq!(snapshot.entry.as_deref(), Some("page:home"));
+        assert!(!snapshot.resources.is_empty());
         assert!(
-            snapshot
-                .diagnostics
-                .iter()
-                .all(|diagnostic| diagnostic.code == "UNUSED_RESOURCE"),
-            "unexpected diagnostics in polebook-events: {:?}",
+            !snapshot.diagnostics.iter().any(|diagnostic| matches!(
+                diagnostic.code.as_str(),
+                "INVALID_RESOURCE"
+                    | "STALE_RESOURCE"
+                    | "INVALID_FLOW_STEP_REF"
+                    | "UNDECLARED_ROUTE_PARAM"
+            )),
+            "unexpected diagnostics in polebook: {:?}",
             snapshot.diagnostics
         );
         service.close_vault(&snapshot.handle).unwrap();

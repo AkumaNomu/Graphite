@@ -1,0 +1,50 @@
+{
+  "kind": "flow",
+  "id": "auth-login",
+  "name": "Sign In & Verification Flow",
+  "description": "Username/email sign-in with optional email verification branch.",
+  "sourcePath": "components/login-form.tsx",
+  "entryStepId": "submit-login",
+  "steps": [
+    {
+      "id": "submit-login",
+      "label": "Submit Credentials",
+      "page": { "kind": "page", "id": "login" },
+      "rowId": "login-form"
+    },
+    {
+      "id": "post-login",
+      "label": "POST /login/username",
+      "endpoint": { "kind": "endpoint", "id": "login-username" }
+    },
+    {
+      "id": "verify-email",
+      "label": "Email Verification Step",
+      "page": { "kind": "page", "id": "login" },
+      "outcome": "cancelled"
+    },
+    {
+      "id": "login-ok",
+      "label": "Redirect to next",
+      "page": { "kind": "page", "id": "account" },
+      "outcome": "success"
+    },
+    {
+      "id": "login-err",
+      "label": "Invalid Credentials",
+      "page": { "kind": "page", "id": "login" },
+      "outcome": "failure"
+    }
+  ],
+  "transitions": [
+    { "from": "submit-login", "to": "post-login", "label": "Non-empty fields" },
+    {
+      "from": "post-login",
+      "to": "verify-email",
+      "label": "Verification required",
+      "condition": "result.verificationRequired"
+    },
+    { "from": "post-login", "to": "login-ok", "label": "200 OK" },
+    { "from": "post-login", "to": "login-err", "label": "401 / 429" }
+  ]
+}

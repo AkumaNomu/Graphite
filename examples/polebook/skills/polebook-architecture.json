@@ -1,0 +1,9 @@
+{
+  "kind": "documentation",
+  "id": "skill-polebook-architecture",
+  "name": "Polebook Architecture & Routing Rules",
+  "category": "skill",
+  "description": "Project-wide rules for Polebook's catch-all route dispatcher, auth guards, and PostgreSQL transactions.",
+  "sourcePath": "app/[[...path]]/page.tsx",
+  "content": "# Polebook Architecture & Routing Rules\n\n## Catch-all Route Dispatcher\n- Most web routes resolve through `app/[[...path]]/page.tsx` (`RouteContent`), with dedicated App Router pages for `/info/guides`, `/info/guides/[slug]`, and `/terms`.\n- Legacy routes (`/schools`, `/clubs`, `/forum`, `/directory`, `/channels`, `/news`) redirect cleanly to `/info/...` or `/businesses`.\n\n## Authentication & Role Guards\n- Unauthenticated access to `/account`, `/account/settings`, `/new`, `/events/new`, `/feedback`, `/report`, or `/admin` redirects to `/login?next=<encodedPath>`.\n- `/admin` and `/admin/[section]` call `notFound()` when signed in without `canModerate`.\n- Posting routes (`/new`, `/events/new`) verify `userMayPost(user)` and redirect restricted accounts to `/account`.\n\n## Database & Media Rules\n- Event and moderation mutations run inside `Serializable` PostgreSQL transactions where audit logs or media cleanup jobs must commit atomically.\n"
+}

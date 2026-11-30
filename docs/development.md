@@ -1,5 +1,9 @@
 # Development Guide
 
+## Fedora development
+
+See the Fedora prerequisites in the README. Run `pnpm verify` and `pnpm tauri dev` on a Fedora desktop to validate native builds, WebKitGTK rendering, window controls, vault editing, and packaging. Linux has not yet been verified in this repository's current environment. The local CLI bridge and single-instance handoff remain Windows-only; Linux terminal integration requires `gnome-terminal`, and file/URL opening requires `xdg-open`.
+
 ## Daily Workflow
 
 1. Start the app with live reload:

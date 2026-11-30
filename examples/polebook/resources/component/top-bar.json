@@ -1,0 +1,30 @@
+{
+  "children": [
+    {
+      "id": "link-mx0zgzk6-1",
+      "props": {
+        "text": "Navigation item"
+      },
+      "type": "link"
+    },
+    {
+      "component": {
+        "id": "notifications",
+        "kind": "component"
+      },
+      "id": "instance-mx0zp1d1",
+      "props": {}
+    },
+    {
+      "component": {
+        "id": "search-button",
+        "kind": "component"
+      },
+      "id": "instance-mx0zpgnw",
+      "props": {}
+    }
+  ],
+  "id": "top-bar",
+  "kind": "component",
+  "name": "Top Bar"
+}

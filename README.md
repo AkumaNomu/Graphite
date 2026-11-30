@@ -1,6 +1,6 @@
 # Graphite
 
-A lightweight, local-first personal desktop workspace application built for Windows with Rust, Tauri 2, and Svelte 5.
+A lightweight, local-first personal desktop workspace application built with Rust, Tauri 2, and Svelte 5. Windows is the verified platform; Fedora support is in progress and requires native verification.
 
 > **Current status:** Atlas is the default workspace and opens user-selected filesystem-first blueprint vaults. The engine derives its graph from ordinary project files and stores rebuildable editor state under `.graphite/`; see [Blueprint Vault v1](docs/blueprint-vault.md) for the contract and remaining gaps.
 
@@ -21,6 +21,19 @@ A lightweight, local-first personal desktop workspace application built for Wind
 - Rust toolchain (`rustc`, `cargo`, `rustfmt`, `clippy`)
 - Node.js (22.18+ / 24+ recommended for built-in TypeScript unit test execution)
 - `pnpm`
+
+## Fedora prerequisites
+
+Install Rust, Node.js (22.18+ or 24+), and pnpm, then install the native Tauri dependencies:
+
+```sh
+sudo dnf install gcc gcc-c++ make pkgconf-pkg-config openssl-devel gtk3-devel webkit2gtk4.1-devel libappindicator-gtk3-devel librsvg2-devel patchelf xdg-utils
+pnpm install
+pnpm verify
+pnpm tauri dev
+```
+
+Fedora desktop build and runtime behavior have not yet been verified. Linux file and URL opening uses `xdg-open`; the terminal action requires `gnome-terminal`. The local CLI bridge and single-instance handoff currently use Windows named pipes and do not work on Linux. Offline `graphite-cli validate` remains available.
 
 ## Installation & Verification
 

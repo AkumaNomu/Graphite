@@ -177,7 +177,20 @@ pub fn reveal_project_directory(path: String) -> Result<(), IpcError> {
         Ok(())
     }
 
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "linux")]
+    {
+        Command::new("xdg-open")
+            .arg(trimmed)
+            .spawn()
+            .map_err(|err| {
+                IpcError::from(AppError::internal(format!(
+                    "failed to open directory: {err}"
+                )))
+            })?;
+        Ok(())
+    }
+
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     {
         Err(IpcError::from(AppError::Application {
             code: "UNSUPPORTED_PLATFORM",

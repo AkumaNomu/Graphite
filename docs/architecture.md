@@ -1,5 +1,7 @@
 # Architecture
 
+Linux desktop integration uses `xdg-open` for files, directories, and URLs, and `gnome-terminal` for the terminal action. The named-pipe CLI and single-instance handoff remain Windows-only. Fedora builds and runtime behavior still require native verification.
+
 Graphite uses a **modular monolith** with strict separation between the desktop host layer (Tauri / WebView2), core Rust domain modules, the application shell, and independent vertical features.
 
 ## Architectural Layers & Allowed Dependencies
@@ -428,3 +430,7 @@ Board rows support multi-selection with Control-click or Space. Contiguous sibli
 Collection rows in component Base outlines can use the collection editor, including legacy `composition` storage and component-declared state filters. Windows walkthrough and instance-level state-binding editing remain outstanding.
 
 Page component instances can bind or reset a declared component state to a declared page state. Component collections can edit filters against their owning component states. Windows interaction review remains outstanding.
+
+Resource deletion uses a dedicated vault command. It rechecks the indexed fingerprint and vault containment immediately before removal, removes collection members while preserving their siblings and envelope fields, blocks deleting the manifest entry page, and preserves inbound references so they surface as missing-reference diagnostics. This initial deletion path is permanent and outside undo history.
+
+The canvas left component rail owns board-layer visibility controls and the project settings disclosure; presentation state remains local to the current workspace session.

@@ -1,5 +1,7 @@
 # Project Memory
 
+Fedora support is incomplete and unverified. Linux desktop launches use `xdg-open` and `gnome-terminal`; named-pipe CLI and single-instance handoff remain Windows-only. WSL could not start because its virtual disk was missing.
+
 Persistent working memory of Graphite's current state, environment, conventions, and verified baselines across sessions.
 
 ## Current Phase
@@ -237,7 +239,7 @@ New component variants use stable IDs and empty edit lists; renaming a legacy st
 
 Component Base outline editing reads and writes the established `children` or legacy `composition` field. Invalid existing outlines are not overwritten by structural edits. Variant-specific inheritance and inline board editing remain outstanding.
 
-Component variant outlines resolve ordered label/prop updates, hide operations, and inserted text rows over the current Base. The component inspector can add or reset these edits and shows unresolved edit counts; unknown edits are retained. Instance preview, arbitrary inserted row types, occurrence override resolution, backend variant diagnostics, and Windows review remain outstanding.
+Component variant outlines resolve ordered label/prop updates, hide operations, inserted text rows, and per-row action overrides over the current Base. Action edits can set a page route or explicitly remove an inherited action. The component inspector can add or reset these edits and shows unresolved edit counts; unknown edits are retained. Instance preview, arbitrary inserted row types, occurrence override resolution, backend variant diagnostics, and Windows review remain outstanding.
 
 Expanded page component instances show their selected variant outline, with Base fallback for missing variants and an unresolved-edit warning. Each occurrence has separate preview rows. Preview rows open the definition; nested component expansion, occurrence override resolution, and reusable action wires remain outstanding.
 
@@ -274,3 +276,13 @@ Board rows support multi-selection with Control-click or Space. Contiguous sibli
 Collection rows in component Base outlines can use the collection editor, including legacy `composition` storage and component-declared state filters. Windows walkthrough and instance-level state-binding editing remain outstanding.
 
 Page component instances can bind or reset a declared component state to a declared page state. Component collections can edit filters against their owning component states. Windows interaction review remains outstanding.
+
+The resource inspector and right-click menu can permanently delete an editable vault resource after confirming inbound reference impact. Backend deletion rechecks its fingerprint and containment, removes collection members while preserving siblings/extensions, and blocks deleting the manifest entry page; dangling references remain diagnosable. Stale/read-only resources are not deletable through this path, and deletion is not undoable yet.
+
+The active left component rail now hosts board layer visibility toggles (navigation, conditions, components, assets) and a Settings disclosure for entry-page and vault selection.
+
+Composition element creation now includes h1–h6, text, image, and SVG types. Image and SVG elements require a typed reference to an indexed asset; the selector distinguishes SVG assets and supported image formats. Both page and component outlines can add elements at their root, and collection templates can add image/SVG references.
+
+Creating a page, overlay, or component from the blank-canvas context menu saves its card centered at the clicked board coordinate without changing the active scope, selection, or camera. Other creation entry points retain their existing focus behavior.
+
+Component lists and insertion pickers show each named variant as a distinct choice. Adding one writes its base component reference and `variantId` onto the instance, including nested components, board elements, and collection item templates.

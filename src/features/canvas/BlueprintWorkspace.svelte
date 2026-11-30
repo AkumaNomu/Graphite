@@ -1,5 +1,4 @@
 <script lang="ts">
-  import { tick } from "svelte";
   import {
     DESIGN_GROUPS,
     designGroup,
@@ -40,6 +39,7 @@
   const controller = createBlueprintWorkspaceController();
   const componentDragType = "application/x-graphite-component";
   let componentDropTarget = $state("");
+  let leftRailSettingsOpen = $state(false);
   let statesJsonHighlight: HTMLPreElement | null = null;
   let compositionJsonHighlight: HTMLPreElement | null = null;
   let interactionsJsonHighlight: HTMLPreElement | null = null;
@@ -66,6 +66,7 @@
     readonly x: number;
     readonly y: number;
     readonly identity: string | null;
+    readonly boardPoint: { readonly x: number; readonly y: number };
   } | null>(null);
   let boardRowMenu = $state<{
     identity: string;
@@ -85,6 +86,27 @@
 
   function promptItems(): string[] {
     return controller.promptsDraft.split("\n");
+  }
+
+  function isSvgAsset(asset: (typeof assetResources)[number]): boolean {
+    return (
+      String(asset.value.path ?? "")
+        .toLowerCase()
+        .endsWith(".svg") ||
+      String(asset.value.type ?? "")
+        .toLowerCase()
+        .includes("svg")
+    );
+  }
+
+  function isImageAsset(asset: (typeof assetResources)[number]): boolean {
+    const path = String(asset.value.path ?? "").toLowerCase();
+    return (
+      /\.(png|jpe?g|webp|gif|svg)$/.test(path) ||
+      String(asset.value.type ?? "")
+        .toLowerCase()
+        .startsWith("image/")
+    );
   }
 
   function updatePrompt(index: number, value: string): void {
@@ -208,7 +230,7 @@
       event.dataTransfer?.getData(componentDragType) ??
       event.dataTransfer?.getData("text/plain") ??
       "";
-    if (!componentIdentity) return;
+    if (!componentIdentity || componentIdentity === pageIdentity) return;
     event.preventDefault();
     event.stopPropagation();
     componentDropTarget = "";
@@ -225,16 +247,18 @@
       return;
     event.preventDefault();
     if (event.dataTransfer) event.dataTransfer.dropEffect = "copy";
-    const page = document
+    const target = document
       .elementsFromPoint(event.clientX, event.clientY)
       .map((element) =>
         element.closest<SVGGElement>("[data-resource-identity]"),
       )
-      .find((element) =>
-        element?.dataset.resourceIdentity?.startsWith("page:"),
+      .find(
+        (element) =>
+          element?.dataset.resourceIdentity?.startsWith("page:") ||
+          element?.dataset.resourceIdentity?.startsWith("component:"),
       );
-    if (page?.dataset.resourceIdentity)
-      componentDropTarget = page.dataset.resourceIdentity;
+    if (target?.dataset.resourceIdentity)
+      componentDropTarget = target.dataset.resourceIdentity;
   }
 
   function handleBoardComponentDrop(event: DragEvent): void {
@@ -243,20 +267,22 @@
       event.dataTransfer?.getData("text/plain") ??
       "";
     if (!componentIdentity.startsWith("component:")) return;
-    const page = document
+    const target = document
       .elementsFromPoint(event.clientX, event.clientY)
       .map((element) =>
         element.closest<SVGGElement>("[data-resource-identity]"),
       )
-      .find((element) =>
-        element?.dataset.resourceIdentity?.startsWith("page:"),
+      .find(
+        (element) =>
+          element?.dataset.resourceIdentity?.startsWith("page:") ||
+          element?.dataset.resourceIdentity?.startsWith("component:"),
       );
-    const pageIdentity = page?.dataset.resourceIdentity;
-    if (!pageIdentity) return;
+    const targetIdentity = target?.dataset.resourceIdentity;
+    if (!targetIdentity || targetIdentity === componentIdentity) return;
     event.preventDefault();
     event.stopPropagation();
     componentDropTarget = "";
-    controller.addComponentToPage(pageIdentity, componentIdentity);
+    controller.addComponentToPage(targetIdentity, componentIdentity);
   }
 
   function startComponentDrag(event: DragEvent, identity: string): void {
@@ -280,13 +306,20 @@
       field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement
     ))
       return;
-    field.setAttribute("autocomplete", "off");
+    field.setAttribute(
+      "autocomplete",
+      field instanceof HTMLInputElement && field.type === "password"
+        ? "new-password"
+        : "off",
+    );
     field.setAttribute("autocorrect", "off");
     field.setAttribute("autocapitalize", "off");
+    field.setAttribute("data-ms-editor", "false");
+    field.setAttribute("data-form-type", "other");
     field.spellcheck = false;
   }
 
-  function canvasPoint(event: PointerEvent): { x: number; y: number } | null {
+  function canvasPoint(event: MouseEvent): { x: number; y: number } | null {
     const viewport = controller.graphViewportElement;
     if (!viewport) return null;
     const bounds = viewport.getBoundingClientRect();
@@ -620,6 +653,9 @@
   let pageEditingRoute = $state(false);
   let compositionDragId = $state("");
   let pageAddingElement = $state(false);
+  let componentPickerQuery = $state("");
+  let componentPickerSelection = $state("");
+  let variantEditMenuOpen = $state(false);
   let pageAddingInteraction = $state(false);
   let assetLoading = $derived(controller.assetLoading);
   let assetPreview = $derived(controller.assetPreview);
@@ -631,6 +667,16 @@
   let quickCreateOpen = $derived(controller.quickCreateOpen);
   let commandResults = $derived(controller.commandResults);
   let componentResources = $derived(controller.componentResources);
+  let componentChoices = $derived(controller.componentChoices);
+  let componentCategories = $derived(
+    [
+      ...new Set(
+        componentResources.map((item) =>
+          String(item.value.category ?? "Other"),
+        ),
+      ),
+    ].sort(),
+  );
   let conflictMerge = $derived(controller.conflictMerge);
   let conflictReview = $derived(controller.conflictReview);
   let draftName = $derived(controller.draftName);
@@ -665,6 +711,7 @@
   let pageInteractionSources = $derived(controller.pageInteractionSources);
   let pageInteractions = $derived(controller.pageInteractions);
   let pageResources = $derived(controller.pageResources);
+  let assetResources = $derived(controller.assetResources);
   let preview = $derived(controller.preview);
   let refreshNotice = $derived(controller.refreshNotice);
   let relationshipFromDraft = $derived(controller.relationshipFromDraft);
@@ -724,7 +771,6 @@
   const addQuickPageButton = controller.addQuickPageButton;
   const addNestedPagePrimitive = controller.addNestedPagePrimitive;
   const addPageInteraction = controller.addPageInteraction;
-  const addPagePrimitive = controller.addPagePrimitive;
   const duplicatePagePrimitive = controller.duplicatePagePrimitive;
   const reorderPageComposition = controller.reorderPageComposition;
   const applySavedView = controller.applySavedView;
@@ -743,6 +789,7 @@
   const createVisualGroup = controller.createVisualGroup;
   const arrangeSelection = controller.arrangeSelection;
   const deletePageInteraction = controller.deletePageInteraction;
+  const deleteSelectedResource = controller.deleteSelectedResource;
   const editChildText = controller.editChildText;
   const endNodeDrag = controller.endNodeDrag;
   const inspectStagedOperation = controller.inspectStagedOperation;
@@ -762,16 +809,6 @@
       pageEditingRoute = false;
     }
     controller.navigateResource(identity);
-  }
-  async function addComponentElement(): Promise<void> {
-    controller.newPrimitiveKind = "link";
-    controller.newPrimitiveText = "Navigation item";
-    const addedId = await addPagePrimitive();
-    if (!addedId) return;
-    await tick();
-    document
-      .getElementById(`composition-name-${encodeURIComponent(addedId)}`)
-      ?.focus();
   }
   const openSelectedDirectory = controller.openSelectedDirectory;
   const prepareNewVault = controller.prepareNewVault;
@@ -973,15 +1010,18 @@
     const target = event.target as HTMLElement | null;
     const node = target?.closest<SVGGElement>("[data-resource-identity]");
     const identity = node?.dataset.resourceIdentity;
+    const boardPoint = canvasPoint(event);
     contextMenu = {
       x: event.clientX,
       y: event.clientY,
       identity: identity ?? null,
+      boardPoint: boardPoint ?? { x: 0, y: 0 },
     };
   }
 
   function dismissTransientOverlays(event: KeyboardEvent): void {
     if (event.key !== "Escape") return;
+    variantEditMenuOpen = false;
     contextMenu = null;
     boardRowMenu = null;
     zoomMenuOpen = false;
@@ -1070,6 +1110,7 @@
       { kind?: string; id?: string } | undefined}
     <div
       class="composition-row schematic-element"
+      class:component-instance-row={Boolean(componentRef?.kind === "component")}
       role="group"
       aria-label={`${String(child.type === "section" ? "div" : (child.type ?? "Element"))}: ${childText(child) || "unnamed"}`}
       style={`--composition-depth: ${Math.min(depth, 6)}`}
@@ -1155,6 +1196,27 @@
             child.component !== undefined ||
             child.type === "collection"}
         />
+      {/if}
+      {#if (child.type === "image" || child.type === "svg") && childId}
+        <select
+          aria-label={`Asset for ${childText(child) || childId}`}
+          value={(() => {
+            const ref = child.asset as Record<string, unknown> | undefined;
+            return typeof ref?.kind === "string" && typeof ref.id === "string"
+              ? `${ref.kind}:${ref.id}`
+              : "";
+          })()}
+          onchange={(event) =>
+            void controller.changeChildAsset(
+              childId,
+              event.currentTarget.value,
+            )}
+        >
+          <option value="">Choose asset</option>
+          {#each assetResources.filter( (asset) => (child.type === "svg" ? isSvgAsset(asset) : isImageAsset(asset)) ) as asset (asset.identity)}
+            <option value={asset.identity}>{asset.name}</option>
+          {/each}
+        </select>
       {/if}
       {#if child.type === "collection" && childId && selected}
         <button
@@ -1339,29 +1401,43 @@
         <section class="rail-components" aria-label="Components">
           <div class="rail-heading">
             <span>Components</span><span class="count"
-              >{componentResources.length}</span
+              >{componentChoices.length}</span
             >
           </div>
           {#if componentResources.length}
             <div class="rail-component-list">
-              {#each componentResources as component (component.identity)}
-                <button
-                  type="button"
-                  class="rail-component-row"
-                  class:selected={selectedIdentity === component.identity}
-                  draggable="true"
-                  ondragstart={(event) => {
-                    startComponentDrag(event, component.identity);
-                  }}
-                  ondragend={endComponentDrag}
-                  onclick={() => {
-                    componentInspectorTab = "overview";
-                    navigateResource(component.identity);
-                  }}
+              {#each componentCategories as category (category)}
+                <section
+                  class="component-rail-category"
+                  aria-label={`${category} components`}
                 >
-                  <Icon name="entity" size={14} />
-                  <span>{component.name}</span>
-                </button>
+                  <h3>{category}</h3>
+                  {#each componentChoices.filter((item) => String(item.component.value.category ?? "Other") === category) as choice (choice.key)}
+                    <button
+                      type="button"
+                      class="rail-component-row"
+                      class:selected={selectedIdentity === choice.component.identity}
+                      class:drop-target={componentDropTarget === choice.key}
+                      draggable="true"
+                      ondragstart={(event) =>
+                        startComponentDrag(event, choice.key)}
+                      ondragend={endComponentDrag}
+                      ondragover={(event) =>
+                        handleComponentDragOver(event, choice.key)}
+                      ondragleave={(event) =>
+                        handleComponentDragLeave(event, choice.key)}
+                      ondrop={(event) =>
+                        handleComponentDrop(event, choice.key)}
+                      onclick={() => {
+                        componentInspectorTab = "overview";
+                        navigateResource(choice.component.identity);
+                      }}
+                    >
+                      <Icon name="entity" size={14} />
+                      <span>{choice.name}</span>
+                    </button>
+                  {/each}
+                </section>
               {/each}
             </div>
           {:else}
@@ -1424,7 +1500,37 @@
                   id={`vault-resource-${encodeURIComponent(resource.identity)}`}
                   type="button"
                   class:selected={selectedIdentity === resource.identity}
+                  class:drop-target={componentDropTarget === resource.identity}
                   class="resource-row"
+                  draggable={resource.kind === "component"}
+                  ondragstart={(event) => {
+                    if (resource.kind === "component")
+                      startComponentDrag(event, resource.identity);
+                  }}
+                  ondragend={() => {
+                    if (resource.kind === "component") endComponentDrag();
+                  }}
+                  ondragover={(event) => {
+                    if (
+                      resource.kind === "page" ||
+                      resource.kind === "component"
+                    )
+                      handleComponentDragOver(event, resource.identity);
+                  }}
+                  ondragleave={(event) => {
+                    if (
+                      resource.kind === "page" ||
+                      resource.kind === "component"
+                    )
+                      handleComponentDragLeave(event, resource.identity);
+                  }}
+                  ondrop={(event) => {
+                    if (
+                      resource.kind === "page" ||
+                      resource.kind === "component"
+                    )
+                      handleComponentDrop(event, resource.identity);
+                  }}
                   onclick={() =>
                     controller.focusBoardResource(resource.identity)}
                   onkeydown={(event) =>
@@ -1562,23 +1668,6 @@
                 {/each}
               </div>
               <span class="scope-divider" aria-hidden="true"></span>
-              <div
-                class="board-layer-toggles"
-                role="group"
-                aria-label="Relationship layers"
-              >
-                {#each [{ key: "navigation", label: "Navigation" }, { key: "conditions", label: "Conditions" }, { key: "components", label: "Components" }, { key: "assets", label: "Assets" }] as const as layer (layer.key)}
-                  <button
-                    type="button"
-                    aria-pressed={boardLayers[layer.key]}
-                    onclick={() =>
-                      (controller.boardLayers = {
-                        ...boardLayers,
-                        [layer.key]: !boardLayers[layer.key],
-                      })}>{layer.label}</button
-                  >
-                {/each}
-              </div>
             {/if}
           </div>
           <button
@@ -1657,32 +1746,84 @@
         <aside
           class="atlas-tab-rail"
           class:open={tabsRailOpen}
-          aria-label="Components"
+          aria-label="Board controls and components"
           onmouseenter={() => (controller.tabsRailOpen = true)}
           onmouseleave={() => {
             if (!componentDragInProgress) controller.tabsRailOpen = false;
           }}
         >
+          <div class="atlas-rail-tools">
+            <div class="atlas-rail-section-title">Show on board</div>
+            {#each [{ key: "navigation", label: "Navigation" }, { key: "conditions", label: "Conditions" }, { key: "components", label: "Components" }, { key: "assets", label: "Assets" }] as const as layer (layer.key)}
+              <button
+                type="button"
+                class="atlas-rail-toggle"
+                aria-pressed={boardLayers[layer.key]}
+                onclick={() =>
+                  (controller.boardLayers = {
+                    ...boardLayers,
+                    [layer.key]: !boardLayers[layer.key],
+                  })}
+              >
+                <span class="atlas-rail-check" aria-hidden="true"
+                  >{boardLayers[layer.key] ? "✓" : ""}</span
+                >
+                {layer.label}
+              </button>
+            {/each}
+            <details
+              class="atlas-rail-settings"
+              open={leftRailSettingsOpen}
+              ontoggle={(event) =>
+                (leftRailSettingsOpen = event.currentTarget.open)}
+            >
+              <summary><Icon name="settings" size={14} /> Settings</summary>
+              <label>
+                Entry page
+                <select
+                  aria-label="Project entry page"
+                  value={snapshot.entry ?? ""}
+                  onchange={(event) =>
+                    void setEntryPage(event.currentTarget.value)}
+                >
+                  {#each pageResources as page (page.identity)}
+                    <option value={page.identity}
+                      >{page.name} · {String(
+                        page.value.route ?? "No route",
+                      )}</option
+                    >
+                  {/each}
+                </select>
+              </label>
+              <button
+                type="button"
+                class="quiet-button"
+                onclick={() => void openSelectedDirectory()}
+              >
+                <Icon name="folder-open" size={15} /> Change project
+              </button>
+            </details>
+          </div>
           <ul class="atlas-component-list" aria-label="Components">
-            {#each componentResources as component (component.identity)}
+            {#each componentChoices as choice (choice.key)}
               <li>
                 <button
                   type="button"
                   class="atlas-component-item"
-                  class:selected={selectedIdentity === component.identity}
+                  class:selected={selectedIdentity === choice.component.identity}
                   draggable="true"
                   title="Drag onto a page to add this component"
                   ondragstart={(event) =>
-                    startComponentDrag(event, component.identity)}
+                    startComponentDrag(event, choice.key)}
                   ondragend={endComponentDrag}
-                  onclick={() => navigateResource(component.identity)}
+                  onclick={() => navigateResource(choice.component.identity)}
                 >
                   <Icon name="entity" size={15} />
-                  <span>{component.name}</span>
+                  <span>{choice.name}</span>
                 </button>
               </li>
             {/each}
-            {#if componentResources.length === 0}
+            {#if componentChoices.length === 0}
               <li class="atlas-component-empty">No components</li>
             {/if}
           </ul>
@@ -2542,68 +2683,17 @@
                             width={PAGE_FLOW_WIDTH - 28}
                             height="28"
                           >
-                            {#if controller.boardElementTarget === node.page.identity && !controller.boardElementParent}
-                              <div
-                                class="board-add-section-form"
-                                role="group"
-                                aria-label="Add div"
-                              >
-                                <input
-                                  bind:this={controller.boardElementInput}
-                                  bind:value={controller.boardElementName}
-                                  aria-label="Div name"
-                                  placeholder="Div name"
-                                  maxlength="160"
-                                  disabled={controller.boardElementSaving}
-                                  onpointerdown={(event) =>
-                                    event.stopPropagation()}
-                                  onkeydown={(event) => {
-                                    event.stopPropagation();
-                                    if (event.key === "Escape") {
-                                      controller.boardElementTarget = "";
-                                    } else if (event.key === "Enter") {
-                                      event.preventDefault();
-                                      void controller.createBoardElement();
-                                    }
-                                  }}
-                                />
-                                <button
-                                  type="button"
-                                  disabled={controller.boardElementSaving ||
-                                    !controller.boardElementName.trim()}
-                                  onpointerdown={(event) =>
-                                    event.stopPropagation()}
-                                  onclick={() =>
-                                    void controller.createBoardElement()}
-                                  >Add</button
-                                >
-                                <button
-                                  type="button"
-                                  aria-label="Cancel div creation"
-                                  disabled={controller.boardElementSaving}
-                                  onpointerdown={(event) =>
-                                    event.stopPropagation()}
-                                  onclick={() =>
-                                    (controller.boardElementTarget = "")}
-                                  >×</button
-                                >
-                              </div>
-                            {:else}
-                              <button
-                                id={`board-add-section-${encodeURIComponent(node.page.identity)}`}
-                                type="button"
-                                class="board-add-section"
-                                onpointerdown={(event) =>
-                                  event.stopPropagation()}
-                                onkeydown={(event) => event.stopPropagation()}
-                                onclick={(event) => {
-                                  event.stopPropagation();
-                                  controller.openBoardElement(
-                                    node.page.identity,
-                                  );
-                                }}>+ Add div</button
-                              >
-                            {/if}
+                            <button
+                              id={`board-add-section-${encodeURIComponent(node.page.identity)}`}
+                              type="button"
+                              class="board-add-section"
+                              onpointerdown={(event) => event.stopPropagation()}
+                              onkeydown={(event) => event.stopPropagation()}
+                              onclick={(event) => {
+                                event.stopPropagation();
+                                controller.openBoardElement(node.page.identity);
+                              }}>+ Add element</button
+                            >
                           </foreignObject>
                         {/if}
                       </g>
@@ -3816,6 +3906,11 @@
                       if (event.key === "Enter") event.currentTarget.blur();
                     }}
                   />
+                {:else if selected.kind === "component"}
+                  <div class="component-title-copy">
+                    <h2>{selected.name}</h2>
+                    <span class="inspector-kind">Component</span>
+                  </div>
                 {:else}
                   <h2>{selected.name}</h2>
                   <span class="inspector-kind">{selected.kind}</span>
@@ -3826,6 +3921,16 @@
                 >{/if}
               {#if selected.stale}<span class="stale-label">STALE SOURCE</span
                 >{/if}
+              {#if controller.canDeleteResource(selected.identity)}
+                <button
+                  type="button"
+                  class="quiet-button component-delete-button"
+                  aria-label={`Delete ${selected.kind}`}
+                  title={`Delete ${selected.kind}`}
+                  onclick={() => void deleteSelectedResource()}
+                  ><Icon name="trash" size={15} /></button
+                >
+              {/if}
             </div>
             {#if draftSourceChanged}
               <p class="draft-source-warning" role="alert">
@@ -3941,6 +4046,101 @@
                   >
                 </label>
               </section>
+              {@const variantItems = Array.isArray(selected.value.variants)
+                ? selected.value.variants
+                : []}
+              <section class="composition component-variants" aria-label="Variants">
+                <details open>
+                  <summary>Variants <span>{variantItems.length}</span></summary>
+                  {#if variantItems.length === 0}
+                    <p class="component-empty-hint">No variants yet. Add a variant to define a reusable component option.</p>
+                  {/if}
+                  {#each variantItems as item, index (index)}
+                    {@const variantId = typeof item === "string" ? item : String((item as Record<string, unknown>)?.id ?? "")}
+                    <div class="semantic-item">
+                      <input
+                        aria-label="Rename variant"
+                        value={typeof item === "string" ? item : String((item as Record<string, unknown>)?.name ?? variantId)}
+                        onchange={(event) => void controller.renameComponentNamedItem("variants", index, event.currentTarget.value)}
+                      />
+                      <button type="button" class="order-button" aria-label="Duplicate variant" onclick={() => void controller.duplicateComponentNamedItem("variants", index)}><Icon name="copy" size={15} /></button>
+                      <button type="button" class="order-button" aria-label="Remove variant" onclick={() => void controller.removeComponentNamedItem("variants", index)}><Icon name="trash" size={15} /></button>
+                    </div>
+                    {@const variantSites = variantId ? componentVariantUseSites(selected.id, variantId, snapshot.resources) : []}
+                    {#if variantSites.length > 0}
+                      <div class="variant-use-sites">
+                        {#each variantSites as site (`${site.resourceIdentity}-${site.rowId}`)}
+                          <button type="button" class="link-button" title={`Open instance ${site.rowId}`} onclick={() => navigateResource(site.resourceIdentity)}>{site.resourceName} · {site.rowLabel.startsWith("instance-") ? "Instance" : site.rowLabel}{site.visibilityCondition ? ` (if ${site.visibilityCondition})` : ""}</button>
+                        {/each}
+                      </div>
+                    {/if}
+                  {/each}
+                  {#if variantItems.length > 0}
+                    <label class="variant-outline-label">Variant outline
+                      <select bind:value={controller.variantEditIndex}>
+                        <option value={-1}>Choose variant</option>
+                        {#each variantItems as item, index (index)}
+                          <option value={index}>{typeof item === "string" ? item : String((item as Record<string, unknown>)?.name ?? (item as Record<string, unknown>)?.id ?? "Unnamed")}</option>
+                        {/each}
+                      </select>
+                    </label>
+                    {#if controller.variantEditIndex >= 0}
+                      {#if controller.variantEdits === null}
+                        <p>This variant has edits that cannot be changed here.</p>
+                      {:else}
+                        {#if controller.variantUnresolved.length}<p role="alert">{controller.variantUnresolved.length} variant edit(s) could not be applied. Review or reset them.</p>{/if}
+                        <ul>
+                          {#each controller.variantEditRows as row (row.id)}<li style:margin-left={`${row.depth * 12}px`}>{row.label}</li>{/each}
+                        </ul>
+                        {#each controller.variantEdits as edit, editIndex (editIndex)}
+                          {@const editRecord = edit && typeof edit === "object" ? (edit as Record<string, unknown>) : null}
+                          {@const editType = String(editRecord?.type ?? "")}
+                          {@const editTarget = String(editRecord?.target ?? "")}
+                          {@const editTargetLabel = controller.variantEditRows.find((row) => row.id === editTarget)?.label ?? "Unknown row"}
+                          {@const editKindLabel = editType === "update" ? "Label override" : editType === "props" ? "Props override" : editType === "action" ? "Route action" : editType === "hide" ? "Hidden" : editType === "insertAfter" ? "Added text" : "Unsupported override"}
+                          <div class="semantic-item variant-override-item">
+                            <span>{editTargetLabel} · {editKindLabel}</span>
+                            <button type="button" class="variant-override-remove" aria-label={`Remove ${editTargetLabel} ${editKindLabel.toLowerCase()}`} title="Remove override" onclick={() => void controller.resetVariantEdit(editIndex)}>×</button>
+                          </div>
+                        {/each}
+                        <form class="semantic-add variant-edit-form" onsubmit={(event) => { event.preventDefault(); void controller.appendVariantEdit(); }}>
+                          <select bind:value={controller.variantEditTarget} class="variant-edit-target" aria-label="Variant target">
+                            <option value="">Choose row</option>
+                            {#each controller.variantEditRows as row (row.id)}<option value={row.id}>{row.label}</option>{/each}
+                          </select>
+                          <div class="variant-edit-kind-picker">
+                            <button type="button" class="variant-edit-kind-trigger" aria-label="Variant edit" aria-haspopup="menu" aria-expanded={variantEditMenuOpen} onclick={() => (variantEditMenuOpen = !variantEditMenuOpen)}>
+                              {controller.variantEditKind === "update" ? "Override label" : controller.variantEditKind === "props" ? "Override props" : controller.variantEditKind === "action" ? "Set route action" : controller.variantEditKind === "hide" ? "Hide row" : "Add text after"}<span aria-hidden="true">▾</span>
+                            </button>
+                            {#if variantEditMenuOpen}
+                              <div class="variant-edit-kind-menu" role="menu" aria-label="Override type">
+                                {#each [{ value: "update", label: "Override label" }, { value: "props", label: "Override props" }, { value: "action", label: "Set route action" }, { value: "hide", label: "Hide row" }, { value: "insertAfter", label: "Add text after" }] as option (option.value)}
+                                  <button type="button" role="menuitemradio" aria-checked={controller.variantEditKind === option.value} class:active={controller.variantEditKind === option.value} onclick={() => { controller.variantEditKind = option.value as typeof controller.variantEditKind; controller.variantEditValue = ""; variantEditMenuOpen = false; }}>{option.label}</button>
+                                {/each}
+                              </div>
+                            {/if}
+                          </div>
+                          <div class="variant-edit-value-row">
+                            {#if controller.variantEditKind === "action"}
+                              <select bind:value={controller.variantEditValue} aria-label="Variant route destination">
+                                <option value="">Choose route action</option><option value="none">No route</option>
+                                {#each pageResources as page (page.identity)}<option value={page.identity}>{page.name} · {String(page.value.route ?? "No route")}</option>{/each}
+                              </select>
+                            {:else if controller.variantEditKind !== "hide"}
+                              <input bind:value={controller.variantEditValue} aria-label="Variant text" placeholder={controller.variantEditKind === "props" ? "JSON object" : "Value / label"} />
+                            {:else}<span class="variant-edit-hint">This row will be hidden in the selected variant.</span>{/if}
+                            <button type="submit" class="quiet-button" disabled={!controller.variantEditTarget || (controller.variantEditKind !== "hide" && !controller.variantEditValue.trim())}><Icon name="plus" size={14} /> Add</button>
+                          </div>
+                        </form>
+                      {/if}
+                    {/if}
+                  {/if}
+                  <form class="semantic-add" onsubmit={(event) => { event.preventDefault(); const input = (event.currentTarget.elements.namedItem("variant-name") as HTMLInputElement); if (input.value.trim()) { void controller.addComponentNamedItem("variants", input.value); input.value = ""; } }}>
+                    <input name="variant-name" aria-label="New variant name" placeholder="Variant name" required />
+                    <button type="submit" class="quiet-button"><Icon name="plus" size={15} /> Add</button>
+                  </form>
+                </details>
+              </section>
             {/if}
             {#if selected.kind === "page"}
               {@const pageNav = derivePageNavigation(
@@ -4032,54 +4232,46 @@
                   {:else if !pageAddingElement}
                     <p class="muted">No divs or elements yet.</p>
                   {/if}
-                  <button
-                    type="button"
-                    class="quiet-button"
-                    aria-label={pageAddingElement
-                      ? "Cancel add element"
-                      : "Add element"}
-                    title={pageAddingElement ? "Cancel" : "Add element"}
-                    onclick={() => (pageAddingElement = !pageAddingElement)}
-                    ><Icon
-                      name={pageAddingElement ? "close" : "plus"}
-                      size={16}
-                    /></button
-                  >
-                  {#if pageAddingElement}
-                    <form
-                      class="add-button-form"
-                      onsubmit={(event) => {
-                        event.preventDefault();
-                        void addPagePrimitive();
-                        pageAddingElement = false;
+                  <div class="component-instance-picker">
+                    <input
+                      list="page-component-options"
+                      bind:value={componentPickerQuery}
+                      placeholder="Search or choose component…"
+                      aria-label="Search or choose component"
+                      oninput={() => {
+                        const match = componentChoices.find(
+                          (item) =>
+                            item.name.toLowerCase() ===
+                            componentPickerQuery.toLowerCase(),
+                        );
+                        componentPickerSelection = match?.key ?? "";
                       }}
+                    />
+                    <datalist id="page-component-options">
+                      {#each componentChoices as choice (choice.key)}
+                        <option value={choice.name}
+                          >{String(choice.component.value.category ?? "Other")}</option
+                        >
+                      {/each}
+                    </datalist>
+                    <button
+                      type="button"
+                      class="quiet-button"
+                      disabled={!componentPickerSelection}
+                      onclick={() =>
+                        controller.addComponentToPage(
+                          selected.identity,
+                          componentPickerSelection,
+                        )}><Icon name="plus" size={15} /> Add component</button
                     >
-                      <select
-                        bind:value={controller.newPrimitiveKind}
-                        aria-label="Primitive kind"
-                      >
-                        <option value="div">Div</option>
-                        <option value="stack">Stack</option>
-                        <option value="row">Row</option>
-                        <option value="grid">Grid</option>
-                        <option value="heading">Heading</option>
-                        <option value="paragraph">Paragraph</option>
-                        <option value="button">Button</option>
-                        <option value="form">Form</option>
-                        <option value="textInput">Text input</option>
-                        <option value="collection">Collection</option>
-                        <option value="header">Header</option>
-                        <option value="navigation">Navigation</option>
-                      </select>
-                      <input
-                        bind:value={controller.newPrimitiveText}
-                        aria-label="Primitive text"
-                        placeholder="Div or element name"
-                        maxlength="160"
-                      />
-                      <button type="submit" class="quiet-button">Add</button>
-                    </form>
-                  {/if}
+                    <button
+                      type="button"
+                      class="quiet-button"
+                      onclick={() => {
+                        controller.openQuickCreate("component");
+                      }}>Create component</button
+                    >
+                  </div>
                 </details>
 
                 <PageRouteStatesInspector
@@ -4372,13 +4564,23 @@
                   aria-label="Advanced page spec"
                 >
                   <label
-                    >Page states JSON<div class="json-editor-shell"><pre bind:this={statesJsonHighlight} class="json-highlight" aria-hidden="true">{@html highlightJson(controller.pageStatesDraft)}</pre><textarea
-                      class="theme-overrides json-textarea"
-                      bind:value={controller.pageStatesDraft}
-                      spellcheck="false"
-
-                      onscroll={(event) => syncJsonScroll(event, statesJsonHighlight)}
-                    ></textarea></div>{#if jsonParseError(controller.pageStatesDraft)}<small
+                    >Page states JSON
+                    <div class="json-editor-shell">
+                      <pre
+                        bind:this={statesJsonHighlight}
+                        class="json-highlight"
+                        aria-hidden="true">{@html highlightJson(
+                          controller.pageStatesDraft,
+                        )}</pre>
+                      <textarea
+                        class="theme-overrides json-textarea"
+                        bind:value={controller.pageStatesDraft}
+                        spellcheck="false"
+                        onscroll={(event) =>
+                          syncJsonScroll(event, statesJsonHighlight)}
+                      ></textarea>
+                    </div>
+                    {#if jsonParseError(controller.pageStatesDraft)}<small
                         class="json-error"
                         role="alert"
                         >{jsonParseError(controller.pageStatesDraft)}</small
@@ -4406,13 +4608,23 @@
                     </select>
                   </label>
                   <label
-                    >Ordered composition JSON<div class="json-editor-shell"><pre bind:this={compositionJsonHighlight} class="json-highlight" aria-hidden="true">{@html highlightJson(controller.compositionDraft)}</pre><textarea
-                      class="theme-overrides json-textarea"
-                      bind:value={controller.compositionDraft}
-                      spellcheck="false"
-
-                      onscroll={(event) => syncJsonScroll(event, compositionJsonHighlight)}
-                    ></textarea></div>{#if jsonParseError(controller.compositionDraft)}<small
+                    >Ordered composition JSON
+                    <div class="json-editor-shell">
+                      <pre
+                        bind:this={compositionJsonHighlight}
+                        class="json-highlight"
+                        aria-hidden="true">{@html highlightJson(
+                          controller.compositionDraft,
+                        )}</pre>
+                      <textarea
+                        class="theme-overrides json-textarea"
+                        bind:value={controller.compositionDraft}
+                        spellcheck="false"
+                        onscroll={(event) =>
+                          syncJsonScroll(event, compositionJsonHighlight)}
+                      ></textarea>
+                    </div>
+                    {#if jsonParseError(controller.compositionDraft)}<small
                         class="json-error"
                         role="alert"
                         >{jsonParseError(controller.compositionDraft)}</small
@@ -4425,13 +4637,23 @@
                     >Format JSON</button
                   >
                   <label
-                    >Declarative interactions JSON<div class="json-editor-shell"><pre bind:this={interactionsJsonHighlight} class="json-highlight" aria-hidden="true">{@html highlightJson(controller.interactionsDraft)}</pre><textarea
-                      class="theme-overrides json-textarea"
-                      bind:value={controller.interactionsDraft}
-                      spellcheck="false"
-
-                      onscroll={(event) => syncJsonScroll(event, interactionsJsonHighlight)}
-                    ></textarea></div>{#if jsonParseError(controller.interactionsDraft)}<small
+                    >Declarative interactions JSON
+                    <div class="json-editor-shell">
+                      <pre
+                        bind:this={interactionsJsonHighlight}
+                        class="json-highlight"
+                        aria-hidden="true">{@html highlightJson(
+                          controller.interactionsDraft,
+                        )}</pre>
+                      <textarea
+                        class="theme-overrides json-textarea"
+                        bind:value={controller.interactionsDraft}
+                        spellcheck="false"
+                        onscroll={(event) =>
+                          syncJsonScroll(event, interactionsJsonHighlight)}
+                      ></textarea>
+                    </div>
+                    {#if jsonParseError(controller.interactionsDraft)}<small
                         class="json-error"
                         role="alert"
                         >{jsonParseError(controller.interactionsDraft)}</small
@@ -4481,9 +4703,37 @@
                     <button
                       type="button"
                       class="component-add-element"
-                      onclick={() => void addComponentElement()}
+                      onclick={() =>
+                        controller.openBoardElement(selected.identity)}
                       ><Icon name="plus" size={15} /> Add element</button
                     >
+                    {#if componentResources.some((item) => item.identity !== selected.identity)}
+                      <form
+                        class="add-button-form"
+                        onsubmit={(event) => {
+                          event.preventDefault();
+                          void controller.addComponentInstance(
+                            controller.newComponentTarget,
+                          );
+                        }}
+                      >
+                        <select
+                          bind:value={controller.newComponentTarget}
+                          aria-label="Add nested component"
+                        >
+                          <option value="">Nest component…</option>
+                          {#each componentChoices.filter((item) => item.component.identity !== selected.identity) as comp (comp.key)}
+                            <option value={comp.key}>{comp.name}</option>
+                          {/each}
+                        </select>
+                        <button
+                          type="submit"
+                          class="quiet-button"
+                          disabled={!controller.newComponentTarget}
+                          >Add component</button
+                        >
+                      </form>
+                    {/if}
                   </details>
                   <details class="component-interactions" open>
                     <summary>Interactions <span>{events.length}</span></summary>
@@ -4554,8 +4804,8 @@
                   >
                 </section>
               {:else if componentInspectorTab === "advanced"}
-                <section class="composition" aria-label="Variants and states">
-                  {#each ["variants", "states"] as field (field)}
+                <section class="composition" aria-label="Component states">
+                  {#each ["states"] as field (field)}
                     {@const items = Array.isArray(selected.value[field])
                       ? (selected.value[field] as unknown[])
                       : []}
@@ -4623,9 +4873,10 @@
                                 <button
                                   type="button"
                                   class="link-button"
+                                  title={`Open instance ${site.rowId}`}
                                   onclick={() =>
                                     navigateResource(site.resourceIdentity)}
-                                  >{site.resourceName} · {site.rowLabel}{site.visibilityCondition
+                                  >{site.resourceName} · {site.rowLabel.startsWith("instance-") ? "Instance" : site.rowLabel}{site.visibilityCondition
                                     ? ` (if ${site.visibilityCondition})`
                                     : ""}</button
                                 >
@@ -4635,7 +4886,7 @@
                         {/if}
                       {/each}
                       {#if field === "variants" && items.length}
-                        <label
+                        <label class="variant-outline-label"
                           >Variant outline<select
                             bind:value={controller.variantEditIndex}
                             ><option value={-1}>Choose variant</option
@@ -4669,23 +4920,27 @@
                                   {row.label}
                                 </li>{/each}
                             </ul>
-                            {#each controller.variantEdits as edit, index (index)}<div
-                                class="semantic-item"
-                              >
-                                <span
-                                  >{edit && typeof edit === "object"
-                                    ? `${String((edit as Record<string, unknown>).type ?? "Unknown")} · ${String((edit as Record<string, unknown>).target ?? "Unknown")}`
-                                    : "Unsupported edit"}</span
-                                ><button
+                            {#each controller.variantEdits as edit, index (index)}
+                              {@const editRecord = edit && typeof edit === "object" ? (edit as Record<string, unknown>) : null}
+                              {@const editType = String(editRecord?.type ?? "")}
+                              {@const editTarget = String(editRecord?.target ?? "")}
+                              {@const editTargetLabel = controller.variantEditRows.find((row) => row.id === editTarget)?.label ?? "Unknown row"}
+                              {@const editKindLabel = editType === "update" ? "Label override" : editType === "props" ? "Props override" : editType === "action" ? "Route action" : editType === "hide" ? "Hidden" : editType === "insertAfter" ? "Added text" : "Unsupported override"}
+                              <div class="semantic-item variant-override-item">
+                                <span>{editTargetLabel} · {editKindLabel}</span>
+                                <button
                                   type="button"
-                                  class="quiet-button"
+                                  class="variant-override-remove"
+                                  aria-label={`Remove ${editTargetLabel} ${editKindLabel.toLowerCase()}`}
+                                  title="Remove override"
                                   onclick={() =>
                                     void controller.resetVariantEdit(index)}
-                                  >Reset</button
+                                  >×</button
                                 >
-                              </div>{/each}
+                              </div>
+                            {/each}
                             <form
-                              class="semantic-add"
+                              class="semantic-add variant-edit-form"
                               onsubmit={(event) => {
                                 event.preventDefault();
                                 void controller.appendVariantEdit();
@@ -4693,37 +4948,75 @@
                             >
                               <select
                                 bind:value={controller.variantEditTarget}
+                                class="variant-edit-target"
                                 aria-label="Variant target"
                                 ><option value="">Choose row</option
                                 >{#each controller.variantEditRows as row (row.id)}<option
                                     value={row.id}>{row.label}</option
                                   >{/each}</select
                               >
-                              <select
-                                bind:value={controller.variantEditKind}
-                                aria-label="Variant edit"
-                                ><option value="update">Override label</option
-                                ><option value="props">Override props</option
-                                ><option value="hide">Hide row</option><option
-                                  value="insertAfter">Add text after</option
-                                ></select
-                              >
-                              {#if controller.variantEditKind !== "hide"}<input
-                                  bind:value={controller.variantEditValue}
-                                  aria-label="Variant text"
-                                  placeholder={controller.variantEditKind ===
-                                  "props"
-                                    ? "JSON object"
-                                    : "Text"}
-                                />{/if}
-                              <button
-                                type="submit"
-                                class="quiet-button"
-                                disabled={!controller.variantEditTarget ||
-                                  (controller.variantEditKind !== "hide" &&
-                                    !controller.variantEditValue.trim())}
-                                >Add edit</button
-                              >
+                              <div class="variant-edit-kind-picker">
+                                <button
+                                  type="button"
+                                  class="variant-edit-kind-trigger"
+                                  aria-label="Variant edit"
+                                  aria-haspopup="menu"
+                                  aria-expanded={variantEditMenuOpen}
+                                  onclick={() => (variantEditMenuOpen = !variantEditMenuOpen)}
+                                >
+                                  {controller.variantEditKind === "update" ? "Override label" : controller.variantEditKind === "props" ? "Override props" : controller.variantEditKind === "action" ? "Set route action" : controller.variantEditKind === "hide" ? "Hide row" : "Add text after"}
+                                  <span aria-hidden="true">▾</span>
+                                </button>
+                                {#if variantEditMenuOpen}
+                                  <div class="variant-edit-kind-menu" role="menu" aria-label="Override type">
+                                    {#each [{ value: "update", label: "Override label" }, { value: "props", label: "Override props" }, { value: "action", label: "Set route action" }, { value: "hide", label: "Hide row" }, { value: "insertAfter", label: "Add text after" }] as option (option.value)}
+                                      <button
+                                        type="button"
+                                        role="menuitemradio"
+                                        aria-checked={controller.variantEditKind === option.value}
+                                        class:active={controller.variantEditKind === option.value}
+                                        onclick={() => {
+                                          controller.variantEditKind = option.value as typeof controller.variantEditKind;
+                                          controller.variantEditValue = "";
+                                          variantEditMenuOpen = false;
+                                        }}
+                                      >{option.label}</button>
+                                    {/each}
+                                  </div>
+                                {/if}
+                              </div>
+                              <div class="variant-edit-value-row">
+                                {#if controller.variantEditKind === "action"}
+                                  <select
+                                    bind:value={controller.variantEditValue}
+                                    aria-label="Variant route destination"
+                                  >
+                                    <option value="">Choose route action</option>
+                                    <option value="none">No route</option>
+                                    {#each pageResources as page (page.identity)}
+                                      <option value={page.identity}
+                                        >{page.name} · {String(page.value.route ?? "No route")}</option
+                                      >
+                                    {/each}
+                                  </select>
+                                {:else if controller.variantEditKind !== "hide"}
+                                  <input
+                                    bind:value={controller.variantEditValue}
+                                    aria-label="Variant text"
+                                    placeholder={controller.variantEditKind === "props" ? "JSON object" : "Value / label"}
+                                  />
+                                {:else}
+                                  <span class="variant-edit-hint">This row will be hidden in the selected variant.</span>
+                                {/if}
+                                <button
+                                  type="submit"
+                                  class="quiet-button"
+                                  disabled={!controller.variantEditTarget ||
+                                    (controller.variantEditKind !== "hide" &&
+                                      !controller.variantEditValue.trim())}
+                                  ><Icon name="plus" size={14} /> Add</button
+                                >
+                              </div>
                             </form>
                           {/if}
                         {/if}
@@ -5395,6 +5688,20 @@
             );
           }}>Rename resource</button
         >
+        {@const contextResource = snapshot.resources.find(
+          (item) => item.identity === contextMenu?.identity,
+        )}
+        {#if contextResource && controller.canDeleteResource(contextResource.identity)}
+          <button
+            type="button"
+            role="menuitem"
+            onclick={() => {
+              const identity = contextMenu?.identity;
+              contextMenu = null;
+              if (identity) void deleteSelectedResource(identity);
+            }}>Delete {contextResource.kind}</button
+          >
+        {/if}
         {#if snapshot.resources.find((item) => item.identity === contextMenu?.identity)?.kind === "page"}
           <button
             type="button"
@@ -5410,24 +5717,27 @@
           type="button"
           role="menuitem"
           onclick={() => {
+            const boardPoint = contextMenu?.boardPoint;
             contextMenu = null;
-            controller.openQuickCreate();
+            controller.openQuickCreate("page", boardPoint);
           }}>Create page</button
         >
         <button
           type="button"
           role="menuitem"
           onclick={() => {
+            const boardPoint = contextMenu?.boardPoint;
             contextMenu = null;
-            controller.openQuickCreate("overlay");
+            controller.openQuickCreate("overlay", boardPoint);
           }}>Create overlay</button
         >
         <button
           type="button"
           role="menuitem"
           onclick={() => {
+            const boardPoint = contextMenu?.boardPoint;
             contextMenu = null;
-            controller.openQuickCreate("component");
+            controller.openQuickCreate("component", boardPoint);
           }}>Create component</button
         >
       {/if}
@@ -5494,20 +5804,18 @@
       </form>
     </div>
   {/if}
-  {#if controller.boardElementTarget && controller.boardElementParent && !conflictReview && snapshot}
+  {#if controller.boardElementTarget && !conflictReview && snapshot}
     <div class="quick-create-backdrop" role="presentation">
       <form
         class="quick-create-dialog"
-        aria-label={controller.boardElementParent ? "Add element" : "Add div"}
+        aria-label="Add composition element"
         onsubmit={(event) => {
           event.preventDefault();
           void controller.createBoardElement();
         }}
       >
         <div class="quick-create-heading">
-          <h2>
-            {controller.boardElementParent ? "Add element" : "Add div"}
-          </h2>
+          <h2>Add element</h2>
           <button
             type="button"
             class="inspector-close"
@@ -5516,25 +5824,23 @@
             onclick={() => (controller.boardElementTarget = "")}>×</button
           >
         </div>
-        {#if controller.boardElementParent}
-          <label
-            >Find element type<input
-              bind:value={controller.boardElementQuery}
-              placeholder="Search types"
-            /></label
-          >
-          <label
-            >Type
-            <select bind:value={controller.boardElementKind}>
-              {#each controller.boardElementOptions as [value, label] (value)}
-                <option {value}>{label}</option>
-              {/each}
-            </select>
-          </label>
-          {#if controller.boardElementOptions.length === 0}<p>
-              No matching element types.
-            </p>{/if}
-        {/if}
+        <label
+          >Find element type<input
+            bind:value={controller.boardElementQuery}
+            placeholder="Search types"
+          /></label
+        >
+        <label
+          >Type
+          <select bind:value={controller.boardElementKind}>
+            {#each controller.boardElementOptions as [value, label] (value)}
+              <option {value}>{label}</option>
+            {/each}
+          </select>
+        </label>
+        {#if controller.boardElementOptions.length === 0}<p>
+            No matching element types.
+          </p>{/if}
         <label
           >Name
           <input
@@ -5548,8 +5854,22 @@
             >Component
             <select bind:value={controller.boardElementComponent}>
               <option value="">Choose a component</option>
-              {#each componentResources as component (component.identity)}
-                <option value={component.identity}>{component.name}</option>
+              {#each componentChoices as choice (choice.key)}
+                <option value={choice.key}>{choice.name}</option>
+              {/each}
+            </select>
+          </label>
+        {/if}
+        {#if controller.boardElementKind === "image" || controller.boardElementKind === "svg"}
+          <label>
+            Asset
+            <select
+              bind:value={controller.boardElementAsset}
+              aria-label="Image or SVG asset"
+            >
+              <option value="">Choose an asset</option>
+              {#each assetResources.filter( (asset) => (controller.boardElementKind === "svg" ? isSvgAsset(asset) : isImageAsset(asset)) ) as asset (asset.identity)}
+                <option value={asset.identity}>{asset.name}</option>
               {/each}
             </select>
           </label>
@@ -5568,7 +5888,9 @@
               !controller.boardElementKind ||
               !controller.boardElementName.trim() ||
               (controller.boardElementKind === "component" &&
-                !controller.boardElementComponent)}>Add</button
+                !controller.boardElementComponent) ||
+              (["image", "svg"].includes(controller.boardElementKind) &&
+                !controller.boardElementAsset)}>Add</button
           >
         </div>
       </form>
@@ -5933,11 +6255,25 @@
               >Component<select
                 bind:value={controller.collectionTemplateComponent}
                 ><option value="">Choose a component</option
-                >{#each componentResources as component (component.identity)}<option
-                    value={component.identity}>{component.name}</option
+                >{#each componentChoices as choice (choice.key)}<option
+                    value={choice.key}>{choice.name}</option
                   >{/each}</select
               ></label
             >{/if}
+          {#if controller.collectionTemplateKind === "image" || controller.collectionTemplateKind === "svg"}
+            <label>
+              Asset
+              <select
+                bind:value={controller.collectionTemplateAsset}
+                aria-label="Template image or SVG asset"
+              >
+                <option value="">Choose an asset</option>
+                {#each assetResources.filter( (asset) => (controller.collectionTemplateKind === "svg" ? isSvgAsset(asset) : isImageAsset(asset)) ) as asset (asset.identity)}
+                  <option value={asset.identity}>{asset.name}</option>
+                {/each}
+              </select>
+            </label>
+          {/if}
           <label
             >Element name<input
               bind:value={controller.collectionTemplateName}
@@ -5949,7 +6285,9 @@
             class="quiet-button"
             disabled={!controller.collectionTemplateName.trim() ||
               (controller.collectionTemplateKind === "component" &&
-                !controller.collectionTemplateComponent)}
+                !controller.collectionTemplateComponent) ||
+              (["image", "svg"].includes(controller.collectionTemplateKind) &&
+                !controller.collectionTemplateAsset)}
             onclick={controller.addCollectionTemplateElement}
             >Add template element</button
           >
@@ -7234,6 +7572,11 @@
     min-width: 0;
     padding: 6px 0;
   }
+  .semantic-add:not(.variant-edit-form) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+  }
   .semantic-item span,
   .semantic-add input,
   .semantic-item input {
@@ -7246,6 +7589,146 @@
     border-radius: 6px;
     background: var(--color-bg-elevated);
     color: var(--color-text-primary);
+  }
+  .variant-use-sites {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin: 8px 0 14px;
+    padding-left: 2px;
+  }
+  .variant-outline-label {
+    margin-top: 10px;
+  }
+  .variant-edit-form {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    align-items: stretch;
+    gap: 8px;
+    padding-top: 8px;
+  }
+  .variant-edit-form > .variant-edit-target,
+  .variant-edit-kind-picker {
+    grid-row: 1;
+    min-width: 0;
+    width: 100%;
+  }
+  .variant-edit-form select,
+  .variant-edit-kind-trigger {
+    box-sizing: border-box;
+    min-width: 0;
+    min-height: 34px;
+    width: 100%;
+    border: 1px solid #27272a;
+    border-radius: 6px;
+    background: #18181b;
+    color: #e4e4e7;
+    padding: 6px 9px;
+    font: inherit;
+    font-size: 11px;
+    text-align: left;
+  }
+  .variant-edit-kind-picker {
+    position: relative;
+  }
+  .variant-edit-kind-trigger {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    cursor: pointer;
+  }
+  .variant-edit-kind-trigger:hover,
+  .variant-edit-kind-menu button:hover,
+  .variant-edit-kind-menu button.active {
+    background: #27272a;
+  }
+  .variant-edit-kind-menu {
+    position: absolute;
+    z-index: 20;
+    top: calc(100% + 4px);
+    left: 0;
+    display: grid;
+    width: max(100%, 190px);
+    padding: 4px;
+    border: 1px solid #27272a;
+    border-radius: 7px;
+    background: #18181b;
+    box-shadow: 0 8px 22px rgb(0 0 0 / 42%);
+  }
+  .variant-edit-kind-menu button {
+    min-height: 31px;
+    border: 0;
+    border-radius: 4px;
+    background: transparent;
+    color: #e4e4e7;
+    padding: 5px 8px;
+    text-align: left;
+    font: inherit;
+    font-size: 11px;
+    cursor: pointer;
+  }
+  .variant-edit-value-row {
+    grid-column: 1 / -1;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+  .variant-edit-value-row input,
+  .variant-edit-value-row select {
+    min-width: 0;
+    width: 100%;
+    min-height: 34px;
+    box-sizing: border-box;
+  }
+  .variant-edit-value-row > button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    min-height: 34px;
+    white-space: nowrap;
+  }
+  .variant-edit-hint {
+    color: var(--color-text-secondary);
+    font-size: 11px;
+  }
+  .variant-override-item {
+    min-height: 32px;
+    border: 1px solid var(--board-edge);
+    border-radius: 6px;
+    padding: 4px 7px;
+    background: #141414;
+  }
+  .variant-override-item span {
+    overflow-wrap: anywhere;
+    color: var(--color-text-primary);
+    font-size: 11px;
+  }
+  .variant-override-remove,
+  .component-delete-button {
+    display: inline-grid;
+    flex: 0 0 auto;
+    width: 27px;
+    height: 27px;
+    place-items: center;
+    border: 1px solid var(--board-edge);
+    border-radius: 6px;
+    background: #18181b;
+    color: var(--color-text-secondary);
+    cursor: pointer;
+  }
+  .variant-override-remove:hover,
+  .component-delete-button:hover {
+    border-color: #69454b;
+    background: #25191b;
+    color: var(--color-text-primary);
+  }
+  .variant-override-remove {
+    font-size: 17px;
+    line-height: 1;
   }
   .token-value-label {
     display: grid;
@@ -7308,6 +7791,25 @@
     display: flex;
     justify-content: space-between;
     align-items: start;
+    gap: 10px;
+  }
+  .detail-heading:has(.component-title-copy) .inspector-title {
+    align-items: flex-start;
+  }
+  .component-title-copy {
+    display: grid;
+    min-width: 0;
+    gap: 5px;
+  }
+  .component-title-copy h2 {
+    margin: 0;
+    overflow-wrap: normal;
+    word-break: normal;
+    font-size: 19px;
+    line-height: 1.2;
+  }
+  .component-title-copy .inspector-kind {
+    justify-self: start;
   }
   .detail-heading h2 {
     margin: 0;
@@ -7809,6 +8311,30 @@
     top: 3px;
     right: 3px;
     z-index: 1;
+    flex-shrink: 0;
+  }
+  .component-instance-row {
+    grid-template-rows: 30px auto;
+    min-height: 56px;
+    padding-top: 3px;
+    padding-bottom: 3px;
+  }
+  .component-instance-row .composition-row-menu {
+    grid-row: 1;
+  }
+  .component-instance-row .composition-drag-handle,
+  .component-instance-row .ordinal,
+  .component-instance-row .primitive-kind,
+  .component-instance-row > .reference-pill {
+    grid-row: 1;
+  }
+  .component-instance-row > .quiet-button:not(.composition-row-menu *) {
+    grid-row: 2;
+    grid-column: 4;
+    justify-self: start;
+  }
+  .component-instance-row > .spec-badge {
+    grid-row: 2;
   }
   .composition-row-menu > summary {
     display: grid;
@@ -8079,8 +8605,17 @@
     gap: 6px;
     width: auto;
   }
-  .prompt-save { display: inline-flex; align-items: center; gap: 6px; width: auto; }
-  .json-editor-shell { position: relative; min-width: 0; min-height: 9rem; }
+  .prompt-save {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    width: auto;
+  }
+  .json-editor-shell {
+    position: relative;
+    min-width: 0;
+    min-height: 9rem;
+  }
   .json-highlight,
   .json-editor-shell textarea {
     box-sizing: border-box;
@@ -8095,14 +8630,40 @@
     overflow-wrap: anywhere;
     tab-size: 2;
   }
-  .json-highlight { position: absolute; inset: 0; overflow: hidden; color: var(--color-text-primary); pointer-events: none; }
-  .json-editor-shell textarea { position: relative; display: block; color: transparent; caret-color: var(--color-text-primary); background: transparent; resize: vertical; }
-  .json-editor-shell textarea::selection { color: transparent; background: #6f84bd66; }
-  .json-highlight :global(.json-key) { color: #9db7ff; }
-  .json-highlight :global(.json-string) { color: #a9d39b; }
-  .json-highlight :global(.json-number) { color: #e8b879; }
-  .json-highlight :global(.json-literal) { color: #d79bea; }
-  .json-highlight :global(.json-punctuation) { color: #8893a5; }
+  .json-highlight {
+    position: absolute;
+    inset: 0;
+    overflow: hidden;
+    color: var(--color-text-primary);
+    pointer-events: none;
+  }
+  .json-editor-shell textarea {
+    position: relative;
+    display: block;
+    color: transparent;
+    caret-color: var(--color-text-primary);
+    background: transparent;
+    resize: vertical;
+  }
+  .json-editor-shell textarea::selection {
+    color: transparent;
+    background: #6f84bd66;
+  }
+  .json-highlight :global(.json-key) {
+    color: #9db7ff;
+  }
+  .json-highlight :global(.json-string) {
+    color: #a9d39b;
+  }
+  .json-highlight :global(.json-number) {
+    color: #e8b879;
+  }
+  .json-highlight :global(.json-literal) {
+    color: #d79bea;
+  }
+  .json-highlight :global(.json-punctuation) {
+    color: #8893a5;
+  }
   .json-textarea {
     font-family: var(--font-mono);
     tab-size: 2;
@@ -8318,6 +8879,91 @@
     overflow-y: auto;
     overflow-x: hidden;
     list-style: none;
+  }
+  .atlas-rail-tools {
+    flex: none;
+    padding: 11px 10px 9px;
+    border-bottom: 1px solid #292323;
+  }
+  .atlas-rail-section-title {
+    padding: 0 7px 6px;
+    color: #777;
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0.07em;
+    text-transform: uppercase;
+  }
+  .atlas-rail-toggle {
+    display: flex;
+    width: 100%;
+    min-height: 28px;
+    align-items: center;
+    gap: 8px;
+    padding: 4px 7px;
+    border: 1px solid transparent;
+    border-radius: 5px;
+    background: transparent;
+    color: #999;
+    text-align: left;
+    font: inherit;
+    font-size: 11px;
+    cursor: pointer;
+  }
+  .atlas-rail-toggle:hover,
+  .atlas-rail-toggle[aria-pressed="true"] {
+    border-color: #382326;
+    background: #1a1113;
+    color: #eee;
+  }
+  .atlas-rail-check {
+    display: grid;
+    width: 14px;
+    height: 14px;
+    place-items: center;
+    border: 1px solid #555;
+    border-radius: 3px;
+    color: #f1a0aa;
+    font-size: 10px;
+  }
+  .atlas-rail-settings {
+    margin-top: 7px;
+    padding-top: 7px;
+    border-top: 1px solid #292323;
+    color: #bbb;
+    font-size: 11px;
+  }
+  .atlas-rail-settings summary {
+    display: flex;
+    min-height: 29px;
+    align-items: center;
+    gap: 8px;
+    padding: 0 7px;
+    border-radius: 5px;
+    cursor: pointer;
+    list-style: none;
+  }
+  .atlas-rail-settings summary::-webkit-details-marker {
+    display: none;
+  }
+  .atlas-rail-settings summary:hover,
+  .atlas-rail-settings[open] summary {
+    background: #1a1113;
+    color: #eee;
+  }
+  .atlas-rail-settings label {
+    display: grid;
+    gap: 5px;
+    padding: 8px 7px;
+  }
+  .atlas-rail-settings select {
+    width: 100%;
+    min-width: 0;
+  }
+  .atlas-rail-settings .quiet-button {
+    display: flex;
+    gap: 6px;
+    align-items: center;
+    margin: 0 7px 5px;
   }
   .atlas-component-list li + li {
     margin-top: 3px;
@@ -9632,6 +10278,14 @@
     overflow-wrap: anywhere;
     font-size: 19px;
   }
+  .component-title-copy {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+  .component-title-copy h2 {
+    overflow-wrap: normal;
+    word-break: normal;
+  }
   .inspector-kind {
     padding: 3px 8px;
     border-radius: 999px;
@@ -10059,14 +10713,12 @@
     background: var(--board-edge);
     align-self: center;
   }
-  .board-mode-switch,
-  .board-layer-toggles {
+  .board-mode-switch {
     display: flex;
     align-items: center;
     gap: 2px;
   }
-  .board-mode-switch button,
-  .board-layer-toggles button {
+  .board-mode-switch button {
     height: 26px;
     padding: 0 8px;
     border: 1px solid transparent;
@@ -10077,8 +10729,7 @@
     cursor: pointer;
     white-space: nowrap;
   }
-  .board-mode-switch button[aria-pressed="true"],
-  .board-layer-toggles button[aria-pressed="true"] {
+  .board-mode-switch button[aria-pressed="true"] {
     background: var(--board-selection);
     border-color: var(--board-edge);
     color: var(--color-text-primary);

@@ -1,0 +1,70 @@
+{
+  "id": "polebook-pages-core",
+  "kind": "collection",
+  "name": "Polebook Core & Discovery Pages",
+  "resources": [
+    {
+      "access": "public",
+      "children": [
+        {
+          "component": {
+            "id": "nav-bar",
+            "kind": "component"
+          },
+          "id": "instance-mx0ygkyg-1",
+          "name": "Nav Bar",
+          "props": {}
+        },
+        {
+          "component": {
+            "id": "top-bar",
+            "kind": "component"
+          },
+          "id": "instance-mx0yr5tb-2",
+          "name": "Top Bar",
+          "props": {}
+        },
+        {
+          "component": {
+            "id": "profile",
+            "kind": "component"
+          },
+          "id": "instance-mx0yzbcu-1",
+          "name": "Profile",
+          "props": {}
+        }
+      ],
+      "compositionMode": "components-only",
+      "data": [
+        {
+          "id": "campus-events",
+          "kind": "data",
+          "role": "reads"
+        },
+        {
+          "id": "posts",
+          "kind": "data",
+          "role": "reads"
+        },
+        {
+          "id": "campus-updates",
+          "kind": "data",
+          "role": "reads"
+        }
+      ],
+      "id": "home",
+      "kind": "page",
+      "name": "Home",
+      "purpose": "Campus home feed showing announcements, upcoming events, and quick discovery links.",
+      "route": "/",
+      "sourcePath": "components/pages/home.tsx",
+      "states": [
+        {
+          "id": "default",
+          "name": "Home feed",
+          "summary": "Displays campus updates, featured events, and recent posts."
+        }
+      ]
+    }
+  ]
+}

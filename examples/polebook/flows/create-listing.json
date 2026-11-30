@@ -1,0 +1,39 @@
+{
+  "kind": "flow",
+  "id": "create-listing",
+  "name": "Create Listing Journey",
+  "description": "Marketplace or Lost & Found listing creation.",
+  "sourcePath": "app/[[...path]]/page.tsx",
+  "entryStepId": "fill-listing",
+  "steps": [
+    {
+      "id": "fill-listing",
+      "label": "Fill Listing Form",
+      "page": { "kind": "page", "id": "listing-new" },
+      "rowId": "listing-form"
+    },
+    {
+      "id": "post-listing",
+      "label": "POST /new",
+      "endpoint": { "kind": "endpoint", "id": "create-listing" },
+      "data": [{ "kind": "data", "id": "posts", "role": "writes" }]
+    },
+    {
+      "id": "listing-created",
+      "label": "200 Created -> /posts/[id]",
+      "page": { "kind": "page", "id": "listing-detail" },
+      "outcome": "success"
+    },
+    {
+      "id": "listing-failed",
+      "label": "400 Validation / 403",
+      "page": { "kind": "page", "id": "listing-new" },
+      "outcome": "failure"
+    }
+  ],
+  "transitions": [
+    { "from": "fill-listing", "to": "post-listing", "label": "Submit" },
+    { "from": "post-listing", "to": "listing-created", "label": "200 OK" },
+    { "from": "post-listing", "to": "listing-failed", "label": "400 / 403" }
+  ]
+}

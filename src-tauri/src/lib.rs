@@ -601,6 +601,7 @@ pub fn run() {
             commands::vault::undo_blueprint_resource_edit,
             commands::vault::redo_blueprint_resource_edit,
             commands::vault::create_blueprint_resource,
+            commands::vault::delete_blueprint_resource,
             commands::vault::read_blueprint_layout,
             commands::vault::read_blueprint_board,
             commands::vault::save_blueprint_board,
