@@ -310,7 +310,7 @@ pub fn start_local_ipc_server(app: AppHandle) {
                     .await
                     {
                         Ok(Ok(0)) => return,
-                        Ok(Ok(_)) => match parse_and_validate_request(line.trim()) {
+                        Ok(Ok(_)) => match parse_and_validate_request(&line) {
                             Ok(req) => execute_command(&app, req),
                             Err(err) => LocalIpcResponse::error(
                                 "invalid".to_string(),
@@ -342,7 +342,9 @@ pub fn start_local_ipc_server(app: AppHandle) {
     }
     #[cfg(target_os = "windows")]
     {
-        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader as TokioBufReader};
+        use tokio::io::{
+            AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader as TokioBufReader,
+        };
         use tokio::net::windows::named_pipe::ServerOptions;
 
         let pipe_name = pipe_name_for_current_user();
@@ -377,7 +379,8 @@ pub fn start_local_ipc_server(app: AppHandle) {
                 let app_handle = app.clone();
                 tauri::async_runtime::spawn(async move {
                     let (read_half, mut write_half) = tokio::io::split(client);
-                    let mut reader = TokioBufReader::new(read_half);
+                    let mut reader =
+                        TokioBufReader::new(read_half.take((MAX_PIPE_FRAME_BYTES + 1) as u64));
                     let mut line = String::new();
 
                     let read_res =
@@ -386,7 +389,7 @@ pub fn start_local_ipc_server(app: AppHandle) {
 
                     let response = match read_res {
                         Ok(Ok(0)) => return,
-                        Ok(Ok(_)) => match parse_and_validate_request(line.trim()) {
+                        Ok(Ok(_)) => match parse_and_validate_request(&line) {
                             Ok(req) => execute_command(&app_handle, req),
                             Err(err) => LocalIpcResponse::error(
                                 "invalid".to_string(),
