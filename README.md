@@ -33,7 +33,7 @@ pnpm verify
 pnpm tauri dev
 ```
 
-Fedora desktop build and runtime behavior have not yet been verified. Linux file and URL opening uses `xdg-open`; the terminal action requires `gnome-terminal`. The local CLI bridge and single-instance handoff currently use Windows named pipes and do not work on Linux. Offline `graphite-cli validate` remains available.
+Fedora desktop build and runtime behavior have not yet been verified. Linux file and URL opening uses `xdg-open`; the terminal action requires `gnome-terminal`. The CLI bridge and single-instance handoff use a Unix socket in `XDG_RUNTIME_DIR`; this variable must be set. Offline `graphite-cli validate` remains available.
 
 ## Installation & Verification
 

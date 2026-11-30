@@ -1,0 +1,18 @@
+name: Fedora verification
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+jobs:
+  fedora:
+    runs-on: ubuntu-latest
+    container: fedora:latest
+    steps:
+      - name: Install build dependencies
+        run: dnf install -y git curl gcc gcc-c++ make pkgconf-pkg-config openssl-devel gtk3-devel webkit2gtk4.1-devel libappindicator-gtk3-devel librsvg2-devel patchelf nodejs npm rust cargo rustfmt clippy
+      - uses: actions/checkout@v4
+      - name: Install pnpm
+        run: npm install --global pnpm@10
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm verify
+      - run: pnpm build

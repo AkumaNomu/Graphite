@@ -40,9 +40,9 @@
   const componentDragType = "application/x-graphite-component";
   let componentDropTarget = $state("");
   let leftRailSettingsOpen = $state(false);
-  let statesJsonHighlight: HTMLPreElement | null = null;
-  let compositionJsonHighlight: HTMLPreElement | null = null;
-  let interactionsJsonHighlight: HTMLPreElement | null = null;
+  let statesJsonHighlight = $state<HTMLPreElement | null>(null);
+  let compositionJsonHighlight = $state<HTMLPreElement | null>(null);
+  let interactionsJsonHighlight = $state<HTMLPreElement | null>(null);
   let componentDragInProgress = $state(false);
   let flowOverlayDismissedFor = $state("");
   let graphSelectionBox = $state<{
@@ -1416,7 +1416,8 @@
                     <button
                       type="button"
                       class="rail-component-row"
-                      class:selected={selectedIdentity === choice.component.identity}
+                      class:selected={selectedIdentity ===
+                        choice.component.identity}
                       class:drop-target={componentDropTarget === choice.key}
                       draggable="true"
                       ondragstart={(event) =>
@@ -1426,8 +1427,7 @@
                         handleComponentDragOver(event, choice.key)}
                       ondragleave={(event) =>
                         handleComponentDragLeave(event, choice.key)}
-                      ondrop={(event) =>
-                        handleComponentDrop(event, choice.key)}
+                      ondrop={(event) => handleComponentDrop(event, choice.key)}
                       onclick={() => {
                         componentInspectorTab = "overview";
                         navigateResource(choice.component.identity);
@@ -1810,11 +1810,11 @@
                 <button
                   type="button"
                   class="atlas-component-item"
-                  class:selected={selectedIdentity === choice.component.identity}
+                  class:selected={selectedIdentity ===
+                    choice.component.identity}
                   draggable="true"
                   title="Drag onto a page to add this component"
-                  ondragstart={(event) =>
-                    startComponentDrag(event, choice.key)}
+                  ondragstart={(event) => startComponentDrag(event, choice.key)}
                   ondragend={endComponentDrag}
                   onclick={() => navigateResource(choice.component.identity)}
                 >
@@ -4049,95 +4049,291 @@
               {@const variantItems = Array.isArray(selected.value.variants)
                 ? selected.value.variants
                 : []}
-              <section class="composition component-variants" aria-label="Variants">
+              <section
+                class="composition component-variants"
+                aria-label="Variants"
+              >
                 <details open>
                   <summary>Variants <span>{variantItems.length}</span></summary>
                   {#if variantItems.length === 0}
-                    <p class="component-empty-hint">No variants yet. Add a variant to define a reusable component option.</p>
+                    <p class="component-empty-hint">
+                      No variants yet. Add a variant to define a reusable
+                      component option.
+                    </p>
                   {/if}
                   {#each variantItems as item, index (index)}
-                    {@const variantId = typeof item === "string" ? item : String((item as Record<string, unknown>)?.id ?? "")}
+                    {@const variantId =
+                      typeof item === "string"
+                        ? item
+                        : String((item as Record<string, unknown>)?.id ?? "")}
                     <div class="semantic-item">
                       <input
                         aria-label="Rename variant"
-                        value={typeof item === "string" ? item : String((item as Record<string, unknown>)?.name ?? variantId)}
-                        onchange={(event) => void controller.renameComponentNamedItem("variants", index, event.currentTarget.value)}
+                        value={typeof item === "string"
+                          ? item
+                          : String(
+                              (item as Record<string, unknown>)?.name ??
+                                variantId,
+                            )}
+                        onchange={(event) =>
+                          void controller.renameComponentNamedItem(
+                            "variants",
+                            index,
+                            event.currentTarget.value,
+                          )}
                       />
-                      <button type="button" class="order-button" aria-label="Duplicate variant" onclick={() => void controller.duplicateComponentNamedItem("variants", index)}><Icon name="copy" size={15} /></button>
-                      <button type="button" class="order-button" aria-label="Remove variant" onclick={() => void controller.removeComponentNamedItem("variants", index)}><Icon name="trash" size={15} /></button>
+                      <button
+                        type="button"
+                        class="order-button"
+                        aria-label="Duplicate variant"
+                        onclick={() =>
+                          void controller.duplicateComponentNamedItem(
+                            "variants",
+                            index,
+                          )}><Icon name="copy" size={15} /></button
+                      >
+                      <button
+                        type="button"
+                        class="order-button"
+                        aria-label="Remove variant"
+                        onclick={() =>
+                          void controller.removeComponentNamedItem(
+                            "variants",
+                            index,
+                          )}><Icon name="trash" size={15} /></button
+                      >
                     </div>
-                    {@const variantSites = variantId ? componentVariantUseSites(selected.id, variantId, snapshot.resources) : []}
+                    {@const variantSites = variantId
+                      ? componentVariantUseSites(
+                          selected.id,
+                          variantId,
+                          snapshot.resources,
+                        )
+                      : []}
                     {#if variantSites.length > 0}
                       <div class="variant-use-sites">
                         {#each variantSites as site (`${site.resourceIdentity}-${site.rowId}`)}
-                          <button type="button" class="link-button" title={`Open instance ${site.rowId}`} onclick={() => navigateResource(site.resourceIdentity)}>{site.resourceName} · {site.rowLabel.startsWith("instance-") ? "Instance" : site.rowLabel}{site.visibilityCondition ? ` (if ${site.visibilityCondition})` : ""}</button>
+                          <button
+                            type="button"
+                            class="link-button"
+                            title={`Open instance ${site.rowId}`}
+                            onclick={() =>
+                              navigateResource(site.resourceIdentity)}
+                            >{site.resourceName} · {site.rowLabel.startsWith(
+                              "instance-",
+                            )
+                              ? "Instance"
+                              : site.rowLabel}{site.visibilityCondition
+                              ? ` (if ${site.visibilityCondition})`
+                              : ""}</button
+                          >
                         {/each}
                       </div>
                     {/if}
                   {/each}
                   {#if variantItems.length > 0}
-                    <label class="variant-outline-label">Variant outline
+                    <label class="variant-outline-label"
+                      >Variant outline
                       <select bind:value={controller.variantEditIndex}>
                         <option value={-1}>Choose variant</option>
                         {#each variantItems as item, index (index)}
-                          <option value={index}>{typeof item === "string" ? item : String((item as Record<string, unknown>)?.name ?? (item as Record<string, unknown>)?.id ?? "Unnamed")}</option>
+                          <option value={index}
+                            >{typeof item === "string"
+                              ? item
+                              : String(
+                                  (item as Record<string, unknown>)?.name ??
+                                    (item as Record<string, unknown>)?.id ??
+                                    "Unnamed",
+                                )}</option
+                          >
                         {/each}
                       </select>
                     </label>
                     {#if controller.variantEditIndex >= 0}
                       {#if controller.variantEdits === null}
-                        <p>This variant has edits that cannot be changed here.</p>
+                        <p>
+                          This variant has edits that cannot be changed here.
+                        </p>
                       {:else}
-                        {#if controller.variantUnresolved.length}<p role="alert">{controller.variantUnresolved.length} variant edit(s) could not be applied. Review or reset them.</p>{/if}
+                        {#if controller.variantUnresolved.length}<p
+                            role="alert"
+                          >
+                            {controller.variantUnresolved.length} variant edit(s)
+                            could not be applied. Review or reset them.
+                          </p>{/if}
                         <ul>
-                          {#each controller.variantEditRows as row (row.id)}<li style:margin-left={`${row.depth * 12}px`}>{row.label}</li>{/each}
+                          {#each controller.variantEditRows as row (row.id)}<li
+                              style:margin-left={`${row.depth * 12}px`}
+                            >
+                              {row.label}
+                            </li>{/each}
                         </ul>
                         {#each controller.variantEdits as edit, editIndex (editIndex)}
-                          {@const editRecord = edit && typeof edit === "object" ? (edit as Record<string, unknown>) : null}
+                          {@const editRecord =
+                            edit && typeof edit === "object"
+                              ? (edit as Record<string, unknown>)
+                              : null}
                           {@const editType = String(editRecord?.type ?? "")}
                           {@const editTarget = String(editRecord?.target ?? "")}
-                          {@const editTargetLabel = controller.variantEditRows.find((row) => row.id === editTarget)?.label ?? "Unknown row"}
-                          {@const editKindLabel = editType === "update" ? "Label override" : editType === "props" ? "Props override" : editType === "action" ? "Route action" : editType === "hide" ? "Hidden" : editType === "insertAfter" ? "Added text" : "Unsupported override"}
+                          {@const editTargetLabel =
+                            controller.variantEditRows.find(
+                              (row) => row.id === editTarget,
+                            )?.label ?? "Unknown row"}
+                          {@const editKindLabel =
+                            editType === "update"
+                              ? "Label override"
+                              : editType === "props"
+                                ? "Props override"
+                                : editType === "action"
+                                  ? "Route action"
+                                  : editType === "hide"
+                                    ? "Hidden"
+                                    : editType === "insertAfter"
+                                      ? "Added text"
+                                      : "Unsupported override"}
                           <div class="semantic-item variant-override-item">
                             <span>{editTargetLabel} · {editKindLabel}</span>
-                            <button type="button" class="variant-override-remove" aria-label={`Remove ${editTargetLabel} ${editKindLabel.toLowerCase()}`} title="Remove override" onclick={() => void controller.resetVariantEdit(editIndex)}>×</button>
+                            <button
+                              type="button"
+                              class="variant-override-remove"
+                              aria-label={`Remove ${editTargetLabel} ${editKindLabel.toLowerCase()}`}
+                              title="Remove override"
+                              onclick={() =>
+                                void controller.resetVariantEdit(editIndex)}
+                              >×</button
+                            >
                           </div>
                         {/each}
-                        <form class="semantic-add variant-edit-form" onsubmit={(event) => { event.preventDefault(); void controller.appendVariantEdit(); }}>
-                          <select bind:value={controller.variantEditTarget} class="variant-edit-target" aria-label="Variant target">
+                        <form
+                          class="semantic-add variant-edit-form"
+                          onsubmit={(event) => {
+                            event.preventDefault();
+                            void controller.appendVariantEdit();
+                          }}
+                        >
+                          <select
+                            bind:value={controller.variantEditTarget}
+                            class="variant-edit-target"
+                            aria-label="Variant target"
+                          >
                             <option value="">Choose row</option>
-                            {#each controller.variantEditRows as row (row.id)}<option value={row.id}>{row.label}</option>{/each}
+                            {#each controller.variantEditRows as row (row.id)}<option
+                                value={row.id}>{row.label}</option
+                              >{/each}
                           </select>
                           <div class="variant-edit-kind-picker">
-                            <button type="button" class="variant-edit-kind-trigger" aria-label="Variant edit" aria-haspopup="menu" aria-expanded={variantEditMenuOpen} onclick={() => (variantEditMenuOpen = !variantEditMenuOpen)}>
-                              {controller.variantEditKind === "update" ? "Override label" : controller.variantEditKind === "props" ? "Override props" : controller.variantEditKind === "action" ? "Set route action" : controller.variantEditKind === "hide" ? "Hide row" : "Add text after"}<span aria-hidden="true">▾</span>
+                            <button
+                              type="button"
+                              class="variant-edit-kind-trigger"
+                              aria-label="Variant edit"
+                              aria-haspopup="menu"
+                              aria-expanded={variantEditMenuOpen}
+                              onclick={() =>
+                                (variantEditMenuOpen = !variantEditMenuOpen)}
+                            >
+                              {controller.variantEditKind === "update"
+                                ? "Override label"
+                                : controller.variantEditKind === "props"
+                                  ? "Override props"
+                                  : controller.variantEditKind === "action"
+                                    ? "Set route action"
+                                    : controller.variantEditKind === "hide"
+                                      ? "Hide row"
+                                      : "Add text after"}<span
+                                aria-hidden="true">▾</span
+                              >
                             </button>
                             {#if variantEditMenuOpen}
-                              <div class="variant-edit-kind-menu" role="menu" aria-label="Override type">
+                              <div
+                                class="variant-edit-kind-menu"
+                                role="menu"
+                                aria-label="Override type"
+                              >
                                 {#each [{ value: "update", label: "Override label" }, { value: "props", label: "Override props" }, { value: "action", label: "Set route action" }, { value: "hide", label: "Hide row" }, { value: "insertAfter", label: "Add text after" }] as option (option.value)}
-                                  <button type="button" role="menuitemradio" aria-checked={controller.variantEditKind === option.value} class:active={controller.variantEditKind === option.value} onclick={() => { controller.variantEditKind = option.value as typeof controller.variantEditKind; controller.variantEditValue = ""; variantEditMenuOpen = false; }}>{option.label}</button>
+                                  <button
+                                    type="button"
+                                    role="menuitemradio"
+                                    aria-checked={controller.variantEditKind ===
+                                      option.value}
+                                    class:active={controller.variantEditKind ===
+                                      option.value}
+                                    onclick={() => {
+                                      controller.variantEditKind =
+                                        option.value as typeof controller.variantEditKind;
+                                      controller.variantEditValue = "";
+                                      variantEditMenuOpen = false;
+                                    }}>{option.label}</button
+                                  >
                                 {/each}
                               </div>
                             {/if}
                           </div>
                           <div class="variant-edit-value-row">
                             {#if controller.variantEditKind === "action"}
-                              <select bind:value={controller.variantEditValue} aria-label="Variant route destination">
-                                <option value="">Choose route action</option><option value="none">No route</option>
-                                {#each pageResources as page (page.identity)}<option value={page.identity}>{page.name} · {String(page.value.route ?? "No route")}</option>{/each}
+                              <select
+                                bind:value={controller.variantEditValue}
+                                aria-label="Variant route destination"
+                              >
+                                <option value="">Choose route action</option
+                                ><option value="none">No route</option>
+                                {#each pageResources as page (page.identity)}<option
+                                    value={page.identity}
+                                    >{page.name} · {String(
+                                      page.value.route ?? "No route",
+                                    )}</option
+                                  >{/each}
                               </select>
                             {:else if controller.variantEditKind !== "hide"}
-                              <input bind:value={controller.variantEditValue} aria-label="Variant text" placeholder={controller.variantEditKind === "props" ? "JSON object" : "Value / label"} />
-                            {:else}<span class="variant-edit-hint">This row will be hidden in the selected variant.</span>{/if}
-                            <button type="submit" class="quiet-button" disabled={!controller.variantEditTarget || (controller.variantEditKind !== "hide" && !controller.variantEditValue.trim())}><Icon name="plus" size={14} /> Add</button>
+                              <input
+                                bind:value={controller.variantEditValue}
+                                aria-label="Variant text"
+                                placeholder={controller.variantEditKind ===
+                                "props"
+                                  ? "JSON object"
+                                  : "Value / label"}
+                              />
+                            {:else}<span class="variant-edit-hint"
+                                >This row will be hidden in the selected
+                                variant.</span
+                              >{/if}
+                            <button
+                              type="submit"
+                              class="quiet-button"
+                              disabled={!controller.variantEditTarget ||
+                                (controller.variantEditKind !== "hide" &&
+                                  !controller.variantEditValue.trim())}
+                              ><Icon name="plus" size={14} /> Add</button
+                            >
                           </div>
                         </form>
                       {/if}
                     {/if}
                   {/if}
-                  <form class="semantic-add" onsubmit={(event) => { event.preventDefault(); const input = (event.currentTarget.elements.namedItem("variant-name") as HTMLInputElement); if (input.value.trim()) { void controller.addComponentNamedItem("variants", input.value); input.value = ""; } }}>
-                    <input name="variant-name" aria-label="New variant name" placeholder="Variant name" required />
-                    <button type="submit" class="quiet-button"><Icon name="plus" size={15} /> Add</button>
+                  <form
+                    class="semantic-add"
+                    onsubmit={(event) => {
+                      event.preventDefault();
+                      const input = event.currentTarget.elements.namedItem(
+                        "variant-name",
+                      ) as HTMLInputElement;
+                      if (input.value.trim()) {
+                        void controller.addComponentNamedItem(
+                          "variants",
+                          input.value,
+                        );
+                        input.value = "";
+                      }
+                    }}
+                  >
+                    <input
+                      name="variant-name"
+                      aria-label="New variant name"
+                      placeholder="Variant name"
+                      required
+                    />
+                    <button type="submit" class="quiet-button"
+                      ><Icon name="plus" size={15} /> Add</button
+                    >
                   </form>
                 </details>
               </section>
@@ -4250,7 +4446,9 @@
                     <datalist id="page-component-options">
                       {#each componentChoices as choice (choice.key)}
                         <option value={choice.name}
-                          >{String(choice.component.value.category ?? "Other")}</option
+                          >{String(
+                            choice.component.value.category ?? "Other",
+                          )}</option
                         >
                       {/each}
                     </datalist>
@@ -4876,7 +5074,11 @@
                                   title={`Open instance ${site.rowId}`}
                                   onclick={() =>
                                     navigateResource(site.resourceIdentity)}
-                                  >{site.resourceName} · {site.rowLabel.startsWith("instance-") ? "Instance" : site.rowLabel}{site.visibilityCondition
+                                  >{site.resourceName} · {site.rowLabel.startsWith(
+                                    "instance-",
+                                  )
+                                    ? "Instance"
+                                    : site.rowLabel}{site.visibilityCondition
                                     ? ` (if ${site.visibilityCondition})`
                                     : ""}</button
                                 >
@@ -4921,11 +5123,30 @@
                                 </li>{/each}
                             </ul>
                             {#each controller.variantEdits as edit, index (index)}
-                              {@const editRecord = edit && typeof edit === "object" ? (edit as Record<string, unknown>) : null}
+                              {@const editRecord =
+                                edit && typeof edit === "object"
+                                  ? (edit as Record<string, unknown>)
+                                  : null}
                               {@const editType = String(editRecord?.type ?? "")}
-                              {@const editTarget = String(editRecord?.target ?? "")}
-                              {@const editTargetLabel = controller.variantEditRows.find((row) => row.id === editTarget)?.label ?? "Unknown row"}
-                              {@const editKindLabel = editType === "update" ? "Label override" : editType === "props" ? "Props override" : editType === "action" ? "Route action" : editType === "hide" ? "Hidden" : editType === "insertAfter" ? "Added text" : "Unsupported override"}
+                              {@const editTarget = String(
+                                editRecord?.target ?? "",
+                              )}
+                              {@const editTargetLabel =
+                                controller.variantEditRows.find(
+                                  (row) => row.id === editTarget,
+                                )?.label ?? "Unknown row"}
+                              {@const editKindLabel =
+                                editType === "update"
+                                  ? "Label override"
+                                  : editType === "props"
+                                    ? "Props override"
+                                    : editType === "action"
+                                      ? "Route action"
+                                      : editType === "hide"
+                                        ? "Hidden"
+                                        : editType === "insertAfter"
+                                          ? "Added text"
+                                          : "Unsupported override"}
                               <div class="semantic-item variant-override-item">
                                 <span>{editTargetLabel} · {editKindLabel}</span>
                                 <button
@@ -4962,25 +5183,42 @@
                                   aria-label="Variant edit"
                                   aria-haspopup="menu"
                                   aria-expanded={variantEditMenuOpen}
-                                  onclick={() => (variantEditMenuOpen = !variantEditMenuOpen)}
+                                  onclick={() =>
+                                    (variantEditMenuOpen =
+                                      !variantEditMenuOpen)}
                                 >
-                                  {controller.variantEditKind === "update" ? "Override label" : controller.variantEditKind === "props" ? "Override props" : controller.variantEditKind === "action" ? "Set route action" : controller.variantEditKind === "hide" ? "Hide row" : "Add text after"}
+                                  {controller.variantEditKind === "update"
+                                    ? "Override label"
+                                    : controller.variantEditKind === "props"
+                                      ? "Override props"
+                                      : controller.variantEditKind === "action"
+                                        ? "Set route action"
+                                        : controller.variantEditKind === "hide"
+                                          ? "Hide row"
+                                          : "Add text after"}
                                   <span aria-hidden="true">▾</span>
                                 </button>
                                 {#if variantEditMenuOpen}
-                                  <div class="variant-edit-kind-menu" role="menu" aria-label="Override type">
+                                  <div
+                                    class="variant-edit-kind-menu"
+                                    role="menu"
+                                    aria-label="Override type"
+                                  >
                                     {#each [{ value: "update", label: "Override label" }, { value: "props", label: "Override props" }, { value: "action", label: "Set route action" }, { value: "hide", label: "Hide row" }, { value: "insertAfter", label: "Add text after" }] as option (option.value)}
                                       <button
                                         type="button"
                                         role="menuitemradio"
-                                        aria-checked={controller.variantEditKind === option.value}
-                                        class:active={controller.variantEditKind === option.value}
+                                        aria-checked={controller.variantEditKind ===
+                                          option.value}
+                                        class:active={controller.variantEditKind ===
+                                          option.value}
                                         onclick={() => {
-                                          controller.variantEditKind = option.value as typeof controller.variantEditKind;
+                                          controller.variantEditKind =
+                                            option.value as typeof controller.variantEditKind;
                                           controller.variantEditValue = "";
                                           variantEditMenuOpen = false;
-                                        }}
-                                      >{option.label}</button>
+                                        }}>{option.label}</button
+                                      >
                                     {/each}
                                   </div>
                                 {/if}
@@ -4991,11 +5229,14 @@
                                     bind:value={controller.variantEditValue}
                                     aria-label="Variant route destination"
                                   >
-                                    <option value="">Choose route action</option>
+                                    <option value="">Choose route action</option
+                                    >
                                     <option value="none">No route</option>
                                     {#each pageResources as page (page.identity)}
                                       <option value={page.identity}
-                                        >{page.name} · {String(page.value.route ?? "No route")}</option
+                                        >{page.name} · {String(
+                                          page.value.route ?? "No route",
+                                        )}</option
                                       >
                                     {/each}
                                   </select>
@@ -5003,10 +5244,16 @@
                                   <input
                                     bind:value={controller.variantEditValue}
                                     aria-label="Variant text"
-                                    placeholder={controller.variantEditKind === "props" ? "JSON object" : "Value / label"}
+                                    placeholder={controller.variantEditKind ===
+                                    "props"
+                                      ? "JSON object"
+                                      : "Value / label"}
                                   />
                                 {:else}
-                                  <span class="variant-edit-hint">This row will be hidden in the selected variant.</span>
+                                  <span class="variant-edit-hint"
+                                    >This row will be hidden in the selected
+                                    variant.</span
+                                  >
                                 {/if}
                                 <button
                                   type="submit"

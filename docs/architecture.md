@@ -1,6 +1,6 @@
 # Architecture
 
-Linux desktop integration uses `xdg-open` for files, directories, and URLs, and `gnome-terminal` for the terminal action. The named-pipe CLI and single-instance handoff remain Windows-only. Fedora builds and runtime behavior still require native verification.
+Linux desktop integration uses `xdg-open` for files, directories, and URLs, and `gnome-terminal` for the terminal action. The CLI and single-instance handoff use a private Unix socket in `XDG_RUNTIME_DIR` on Linux and a named pipe on Windows. Fedora builds and runtime behavior still require native verification.
 
 Graphite uses a **modular monolith** with strict separation between the desktop host layer (Tauri / WebView2), core Rust domain modules, the application shell, and independent vertical features.
 

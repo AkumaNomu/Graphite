@@ -1142,9 +1142,7 @@ export function createBlueprintWorkspaceController() {
         pageResources.find((resource) => resource.identity !== selectedIdentity)
           ?.identity ?? "";
     }
-    if (
-      !componentChoices.some((choice) => choice.key === newComponentTarget)
-    ) {
+    if (!componentChoices.some((choice) => choice.key === newComponentTarget)) {
       newComponentTarget = componentChoices[0]?.key ?? "";
     }
     if (
@@ -2932,9 +2930,7 @@ export function createBlueprintWorkspaceController() {
     primitiveCounter += 1;
     const type = boardElementKind;
     const choice =
-      type === "component"
-        ? componentChoice(boardElementComponent)
-        : null;
+      type === "component" ? componentChoice(boardElementComponent) : null;
     const component = choice?.component ?? null;
     const asset = ["image", "svg"].includes(type)
       ? assetResources.find((item) => item.identity === boardElementAsset)

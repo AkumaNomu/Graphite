@@ -1,4 +1,5 @@
 use std::env;
+#[cfg(windows)]
 use std::fs::OpenOptions;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -140,14 +141,28 @@ struct LocalIpcResponse {
 }
 
 fn pipe_name_for_current_user() -> String {
-    let raw_user = env::var("USERNAME")
-        .or_else(|_| env::var("USER"))
-        .unwrap_or_else(|_| "local".to_string());
-    let sanitized: String = raw_user
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
-        .collect();
-    format!(r"\\.\pipe\graphite-v01-{sanitized}")
+    #[cfg(target_os = "linux")]
+    {
+        return env::var_os("XDG_RUNTIME_DIR")
+            .map(PathBuf::from)
+            .map(|path| {
+                path.join("graphite-v01.sock")
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .unwrap_or_default();
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let raw_user = env::var("USERNAME")
+            .or_else(|_| env::var("USER"))
+            .unwrap_or_else(|_| "local".to_string());
+        let sanitized: String = raw_user
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+            .collect();
+        format!(r"\\.\pipe\graphite-v01-{sanitized}")
+    }
 }
 
 fn next_request_id() -> String {
@@ -178,11 +193,27 @@ fn send_pipe_request(
     pipe_name: &str,
     request: &LocalIpcRequest,
 ) -> Result<LocalIpcResponse, String> {
+    #[cfg(windows)]
     let mut file = OpenOptions::new()
         .read(true)
         .write(true)
         .open(pipe_name)
         .map_err(|err| format!("Failed to connect to Graphite pipe '{pipe_name}': {err}"))?;
+    #[cfg(target_os = "linux")]
+    let mut file = {
+        if pipe_name.is_empty() {
+            return Err("XDG_RUNTIME_DIR is not set; local IPC is unavailable.".to_string());
+        }
+        let socket = std::os::unix::net::UnixStream::connect(pipe_name)
+            .map_err(|err| format!("Failed to connect to Graphite socket '{pipe_name}': {err}"))?;
+        socket
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .map_err(|err| err.to_string())?;
+        socket
+            .set_write_timeout(Some(Duration::from_secs(5)))
+            .map_err(|err| err.to_string())?;
+        socket
+    };
 
     let mut payload =
         serde_json::to_string(request).map_err(|err| format!("Serialize error: {err}"))?;
@@ -215,7 +246,11 @@ fn find_desktop_executable() -> Option<PathBuf> {
     if let Ok(current_exe) = env::current_exe()
         && let Some(dir) = current_exe.parent()
     {
-        for name in ["graphite.exe", "Graphite.exe"] {
+        for name in if cfg!(windows) {
+            ["graphite.exe", "Graphite.exe"]
+        } else {
+            ["graphite", "Graphite"]
+        } {
             let sibling = dir.join(name);
             if sibling.is_file() {
                 return Some(sibling);
@@ -224,10 +259,17 @@ fn find_desktop_executable() -> Option<PathBuf> {
     }
 
     if let Ok(cwd) = env::current_dir() {
-        for rel in [
-            "src-tauri/target/release/graphite.exe",
-            "src-tauri/target/debug/graphite.exe",
-        ] {
+        for rel in if cfg!(windows) {
+            [
+                "src-tauri/target/release/graphite.exe",
+                "src-tauri/target/debug/graphite.exe",
+            ]
+        } else {
+            [
+                "src-tauri/target/release/graphite",
+                "src-tauri/target/debug/graphite",
+            ]
+        } {
             let candidate = cwd.join(rel);
             if candidate.is_file() {
                 return Some(candidate);
@@ -240,7 +282,7 @@ fn find_desktop_executable() -> Option<PathBuf> {
 
 fn launch_desktop_app() -> Result<(), String> {
     let exe = find_desktop_executable().ok_or_else(|| {
-        "Could not locate graphite.exe (set GRAPHITE_EXE if installed elsewhere).".to_string()
+        "Could not locate Graphite (set GRAPHITE_EXE if installed elsewhere).".to_string()
     })?;
     Command::new(&exe)
         .stdin(Stdio::null())
@@ -617,6 +659,36 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn exchanges_json_over_unix_socket() {
+        use std::os::unix::net::UnixListener;
+        let path = env::temp_dir().join(format!("graphite-cli-test-{}.sock", std::process::id()));
+        let listener = UnixListener::bind(&path).expect("bind socket");
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept client");
+            let mut line = String::new();
+            BufReader::new(stream.try_clone().expect("clone socket"))
+                .read_line(&mut line)
+                .expect("read request");
+            let request: serde_json::Value = serde_json::from_str(&line).expect("request JSON");
+            assert_eq!(request["command"]["action"], "status");
+            writeln!(stream, "{}", serde_json::json!({"schema_version":1,"request_id":"test","ok":true,"code":null,"message":null,"data":{}})).expect("write response");
+        });
+        let request = LocalIpcRequest {
+            schema_version: 1,
+            request_id: "test".into(),
+            command: LocalIpcCommand::Status,
+        };
+        assert!(
+            send_pipe_request(path.to_str().expect("socket path"), &request)
+                .expect("response")
+                .ok
+        );
+        server.join().expect("server thread");
+        std::fs::remove_file(path).expect("remove socket");
+    }
 
     #[test]
     fn parses_expected_subcommands_and_flags() {

@@ -1,3 +1,4 @@
+#[cfg(windows)]
 use std::fs::OpenOptions;
 use std::io::{BufRead, BufReader, Write};
 use std::time::Duration;
@@ -80,6 +81,7 @@ impl LocalIpcResponse {
 }
 
 /// Computes a deterministic per-user Windows named pipe path.
+#[cfg(windows)]
 pub fn pipe_name_for_current_user() -> String {
     let raw_user = std::env::var("USERNAME")
         .or_else(|_| std::env::var("USER"))
@@ -122,12 +124,23 @@ pub fn parse_and_validate_request(raw_line: &str) -> Result<LocalIpcRequest, App
 
 /// Sends a single request to an already-running Graphite instance over Windows named pipe.
 pub fn try_send_to_existing_instance(req: &LocalIpcRequest) -> Option<LocalIpcResponse> {
+    #[cfg(windows)]
     let pipe_path = pipe_name_for_current_user();
+    #[cfg(windows)]
     let mut file = OpenOptions::new()
         .read(true)
         .write(true)
         .open(&pipe_path)
         .ok()?;
+    #[cfg(target_os = "linux")]
+    let mut file = {
+        let socket = std::os::unix::net::UnixStream::connect(linux_socket_path()?).ok()?;
+        socket.set_read_timeout(Some(Duration::from_secs(5))).ok()?;
+        socket
+            .set_write_timeout(Some(Duration::from_secs(5)))
+            .ok()?;
+        socket
+    };
 
     let serialized = serde_json::to_string(req).ok()?;
     writeln!(file, "{serialized}").ok()?;
@@ -137,6 +150,12 @@ pub fn try_send_to_existing_instance(req: &LocalIpcRequest) -> Option<LocalIpcRe
     let mut line = String::new();
     reader.read_line(&mut line).ok()?;
     serde_json::from_str::<LocalIpcResponse>(line.trim()).ok()
+}
+
+#[cfg(target_os = "linux")]
+fn linux_socket_path() -> Option<std::path::PathBuf> {
+    let runtime = std::env::var_os("XDG_RUNTIME_DIR")?;
+    Some(std::path::PathBuf::from(runtime).join("graphite-v01.sock"))
 }
 
 fn focus_main_window(app: &AppHandle) {
@@ -228,6 +247,99 @@ fn execute_command(app: &AppHandle, req: LocalIpcRequest) -> LocalIpcResponse {
 
 /// Starts the Windows named-pipe local IPC server inside Tauri's async runtime.
 pub fn start_local_ipc_server(app: AppHandle) {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+        use tokio::io::{
+            AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader as TokioBufReader,
+        };
+        use tokio::net::UnixListener;
+
+        let Some(path) = linux_socket_path() else {
+            log::warn!("XDG_RUNTIME_DIR is not set; local IPC is unavailable");
+            return;
+        };
+        let listener = match UnixListener::bind(&path) {
+            Ok(listener) => listener,
+            Err(err) if err.kind() == std::io::ErrorKind::AddrInUse => {
+                // Only remove a stale socket, never an arbitrary file or a live listener.
+                let stale = std::fs::symlink_metadata(&path)
+                    .is_ok_and(|meta| meta.file_type().is_socket())
+                    && matches!(std::os::unix::net::UnixStream::connect(&path), Err(ref e) if e.kind() == std::io::ErrorKind::ConnectionRefused);
+                if !stale || std::fs::remove_file(&path).is_err() {
+                    log::warn!("Local IPC socket is already in use: {}", path.display());
+                    return;
+                }
+                match UnixListener::bind(&path) {
+                    Ok(listener) => listener,
+                    Err(err) => {
+                        log::warn!("Failed to bind local IPC socket: {err}");
+                        return;
+                    }
+                }
+            }
+            Err(err) => {
+                log::warn!("Failed to bind local IPC socket: {err}");
+                return;
+            }
+        };
+        if let Err(err) = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)) {
+            log::warn!("Failed to secure local IPC socket: {err}");
+            let _ = std::fs::remove_file(&path);
+            return;
+        }
+        tauri::async_runtime::spawn(async move {
+            loop {
+                let (client, _) = match listener.accept().await {
+                    Ok(client) => client,
+                    Err(err) => {
+                        log::warn!("Local IPC accept failed: {err}");
+                        break;
+                    }
+                };
+                let app = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    let (read, mut write) = client.into_split();
+                    let mut reader =
+                        TokioBufReader::new(read.take((MAX_PIPE_FRAME_BYTES + 1) as u64));
+                    let mut line = String::new();
+                    let response = match tokio::time::timeout(
+                        Duration::from_secs(5),
+                        reader.read_line(&mut line),
+                    )
+                    .await
+                    {
+                        Ok(Ok(0)) => return,
+                        Ok(Ok(_)) => match parse_and_validate_request(line.trim()) {
+                            Ok(req) => execute_command(&app, req),
+                            Err(err) => LocalIpcResponse::error(
+                                "invalid".to_string(),
+                                err.code(),
+                                err.message(),
+                            ),
+                        },
+                        Ok(Err(err)) => LocalIpcResponse::error(
+                            "io_error".to_string(),
+                            "IPC_READ_ERROR",
+                            err.to_string(),
+                        ),
+                        Err(_) => LocalIpcResponse::error(
+                            "timeout".to_string(),
+                            "IPC_TIMEOUT",
+                            "Local IPC request timed out after 5 seconds",
+                        ),
+                    };
+                    if let Ok(json) = serde_json::to_string(&response) {
+                        let _ = tokio::time::timeout(
+                            Duration::from_secs(5),
+                            write.write_all(format!("{json}\n").as_bytes()),
+                        )
+                        .await;
+                    }
+                });
+            }
+        });
+    }
     #[cfg(target_os = "windows")]
     {
         use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader as TokioBufReader};

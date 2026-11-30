@@ -1,6 +1,6 @@
 # Project Memory
 
-Fedora support is incomplete and unverified. Linux desktop launches use `xdg-open` and `gnome-terminal`; named-pipe CLI and single-instance handoff remain Windows-only. WSL could not start because its virtual disk was missing.
+Fedora support is incomplete and unverified. Linux desktop launches use `xdg-open` and `gnome-terminal`; the CLI and single-instance handoff use a private Unix socket under `XDG_RUNTIME_DIR`. WSL could not start because its virtual disk was missing.
 
 Persistent working memory of Graphite's current state, environment, conventions, and verified baselines across sessions.
 
