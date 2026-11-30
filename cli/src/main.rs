@@ -143,14 +143,14 @@ struct LocalIpcResponse {
 fn pipe_name_for_current_user() -> String {
     #[cfg(target_os = "linux")]
     {
-        return env::var_os("XDG_RUNTIME_DIR")
+        env::var_os("XDG_RUNTIME_DIR")
             .map(PathBuf::from)
             .map(|path| {
                 path.join("graphite-v01.sock")
                     .to_string_lossy()
                     .into_owned()
             })
-            .unwrap_or_default();
+            .unwrap_or_default()
     }
     #[cfg(not(target_os = "linux"))]
     {
