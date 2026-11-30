@@ -46,8 +46,7 @@ Supported `command.action` values: `status`, `diagnostics`, `open_document`, `vi
 ### PowerShell
 
 ```powershell
-# Send a build report to Graphite's Agent Inbox and open it for review
-graphite-cli --json send .\build-report.md
+# Open a document in Graphite
 graphite-cli open .\docs\architecture.md
 graphite-cli note create --title "Follow-up" --text "Check migration backup" --project proj-123
 ```

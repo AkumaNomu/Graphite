@@ -39,7 +39,7 @@ Measured on Windows x64 release builds (`pnpm tauri build` + `cli` release build
 
 ## Known Limitations
 
-- Linux/macOS targets are not implemented or tested (named-pipe IPC, tray menu, terminal/editor launchers target Windows in V0.1).
+- Linux support is in progress; macOS has not been implemented or tested.
 - Frontend unit tests cover pure TypeScript modules (`src/lib/`, `src/app/*Core.ts`, `windowService.ts`, `*Core.ts`, `renderer.test.ts`), not mounted `.svelte` DOM interaction.
 - `tauri.conf.json` uses identifier `com.graphite.app` (Tauri CLI warns `.app` conflicts with macOS bundle extensions; harmless on Windows, can be updated before macOS support).
 - Interactive GUI interactions (tray context clicks, SmartScreen prompts, global hotkey presses, Explorer file-association double-clicks, visual contrast, and CodeMirror/Mermaid visual rendering) require an interactive Windows desktop session rather than headless terminal execution.

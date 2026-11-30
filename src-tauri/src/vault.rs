@@ -3033,6 +3033,11 @@ fn collect_changed_paths(
     changed: &mut BTreeSet<String>,
 ) {
     if let Ok(event) = result {
+        // Linux inotify reports reads and closes too. Indexing and fingerprinting
+        // must not turn those access notifications into external edits.
+        if matches!(event.kind, notify::EventKind::Access(_)) {
+            return;
+        }
         for path in event.paths {
             if let Ok(relative) = path.strip_prefix(root)
                 && let Some(relative) = relative.to_str()
@@ -9317,6 +9322,19 @@ mod tests {
                 .any(|item| item.name == "External")
         );
         service.close_vault(&opened.handle).unwrap();
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn watcher_ignores_file_access_events() {
+        let root = temp_dir("watch_access");
+        let path = root.join("page.json");
+        fs::write(&path, "{}").unwrap();
+        let event = notify::Event::new(notify::EventKind::Access(notify::event::AccessKind::Read))
+            .add_path(path);
+        let mut changed = BTreeSet::new();
+        collect_changed_paths(Ok(event), &root, &mut changed);
+        assert!(changed.is_empty());
         let _ = fs::remove_dir_all(root);
     }
 
