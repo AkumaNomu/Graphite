@@ -20,4 +20,4 @@ jobs:
         run: pnpm tauri build --debug --bundles rpm
       - run: cargo build --manifest-path cli/Cargo.toml
       - name: Check desktop startup and CLI
-        run: dbus-run-session -- xvfb-run -a sh .github/scripts/fedora-smoke.sh
+        run: xvfb-run -a dbus-run-session -- sh .github/scripts/fedora-smoke.sh

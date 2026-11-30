@@ -255,40 +255,42 @@ pub fn start_local_ipc_server(app: AppHandle) {
         };
         use tokio::net::UnixListener;
 
-        let Some(path) = linux_socket_path() else {
-            log::warn!("XDG_RUNTIME_DIR is not set; local IPC is unavailable");
-            return;
-        };
-        let listener = match UnixListener::bind(&path) {
-            Ok(listener) => listener,
-            Err(err) if err.kind() == std::io::ErrorKind::AddrInUse => {
-                // Only remove a stale socket, never an arbitrary file or a live listener.
-                let stale = std::fs::symlink_metadata(&path)
-                    .is_ok_and(|meta| meta.file_type().is_socket())
-                    && matches!(std::os::unix::net::UnixStream::connect(&path), Err(ref e) if e.kind() == std::io::ErrorKind::ConnectionRefused);
-                if !stale || std::fs::remove_file(&path).is_err() {
-                    log::warn!("Local IPC socket is already in use: {}", path.display());
-                    return;
-                }
-                match UnixListener::bind(&path) {
-                    Ok(listener) => listener,
-                    Err(err) => {
-                        log::warn!("Failed to bind local IPC socket: {err}");
+        tauri::async_runtime::spawn(async move {
+            let Some(path) = linux_socket_path() else {
+                log::warn!("XDG_RUNTIME_DIR is not set; local IPC is unavailable");
+                return;
+            };
+            let listener = match UnixListener::bind(&path) {
+                Ok(listener) => listener,
+                Err(err) if err.kind() == std::io::ErrorKind::AddrInUse => {
+                    // Only remove a stale socket, never an arbitrary file or a live listener.
+                    let stale = std::fs::symlink_metadata(&path)
+                        .is_ok_and(|meta| meta.file_type().is_socket())
+                        && matches!(std::os::unix::net::UnixStream::connect(&path), Err(ref e) if e.kind() == std::io::ErrorKind::ConnectionRefused);
+                    if !stale || std::fs::remove_file(&path).is_err() {
+                        log::warn!("Local IPC socket is already in use: {}", path.display());
                         return;
                     }
+                    match UnixListener::bind(&path) {
+                        Ok(listener) => listener,
+                        Err(err) => {
+                            log::warn!("Failed to bind local IPC socket: {err}");
+                            return;
+                        }
+                    }
                 }
-            }
-            Err(err) => {
-                log::warn!("Failed to bind local IPC socket: {err}");
+                Err(err) => {
+                    log::warn!("Failed to bind local IPC socket: {err}");
+                    return;
+                }
+            };
+            if let Err(err) =
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
+            {
+                log::warn!("Failed to secure local IPC socket: {err}");
+                let _ = std::fs::remove_file(&path);
                 return;
             }
-        };
-        if let Err(err) = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)) {
-            log::warn!("Failed to secure local IPC socket: {err}");
-            let _ = std::fs::remove_file(&path);
-            return;
-        }
-        tauri::async_runtime::spawn(async move {
             loop {
                 let (client, _) = match listener.accept().await {
                     Ok(client) => client,
