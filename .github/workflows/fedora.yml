@@ -9,10 +9,15 @@ jobs:
     container: fedora:latest
     steps:
       - name: Install build dependencies
-        run: dnf install -y git curl gcc gcc-c++ make pkgconf-pkg-config openssl-devel gtk3-devel webkit2gtk4.1-devel libappindicator-gtk3-devel librsvg2-devel patchelf nodejs npm rust cargo rustfmt clippy
+        run: dnf install -y git curl gcc gcc-c++ make pkgconf-pkg-config openssl-devel gtk3-devel webkit2gtk4.1-devel libappindicator-gtk3-devel librsvg2-devel patchelf nodejs npm rust cargo rustfmt clippy rpm-build xorg-x11-server-Xvfb xauth dbus-daemon
       - uses: actions/checkout@v4
       - name: Install pnpm
         run: npm install --global pnpm@10
       - run: pnpm install --frozen-lockfile
       - run: pnpm verify
       - run: pnpm build
+      - name: Build Fedora RPM
+        run: pnpm tauri build --debug --bundles rpm
+      - run: cargo build --manifest-path cli/Cargo.toml
+      - name: Check desktop startup and CLI
+        run: dbus-run-session -- xvfb-run -a sh .github/scripts/fedora-smoke.sh
