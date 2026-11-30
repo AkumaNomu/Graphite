@@ -1,6 +1,6 @@
 # Architectural Decisions
 
-Linux support is incremental: WebView2 dependencies are Windows-only and Linux desktop actions use native launchers. Fedora CI verifies native compilation and tests; desktop runtime remains unverified; local IPC uses a private Unix socket on Linux.
+Linux support is incremental: WebView2 dependencies are Windows-only and Linux desktop actions use native launchers. Fedora CI verifies native compilation, tests, debug RPM packaging, and desktop startup with CLI IPC under Xvfb; interactive desktop behavior remains unverified; local IPC uses a private Unix socket on Linux.
 
 ## ADR-001: Vite + Svelte 5 (without SvelteKit)
 

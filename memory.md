@@ -1,6 +1,6 @@
 # Project Memory
 
-Fedora CI passes `pnpm verify` and `pnpm build`; desktop runtime and packaging remain unverified. Linux desktop launches use `xdg-open` and `gnome-terminal`; the CLI and single-instance handoff use a private Unix socket under `XDG_RUNTIME_DIR`. WSL could not start because its virtual disk was missing.
+Fedora CI passes `pnpm verify`, `pnpm build`, debug RPM packaging, and desktop startup with CLI IPC under Xvfb. Interactive desktop behavior remains unverified. Linux desktop launches use `xdg-open` and `gnome-terminal`; the CLI and single-instance handoff use a private Unix socket under `XDG_RUNTIME_DIR`. WSL could not start because its virtual disk was missing.
 
 Persistent working memory of Graphite's current state, environment, conventions, and verified baselines across sessions.
 

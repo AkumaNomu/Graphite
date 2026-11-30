@@ -33,7 +33,7 @@ pnpm verify
 pnpm tauri dev
 ```
 
-Fedora automated checks and frontend build pass in CI; desktop runtime and packaging still require verification. Linux file and URL opening uses `xdg-open`; the terminal action requires `gnome-terminal`. The CLI bridge and single-instance handoff use a Unix socket in `XDG_RUNTIME_DIR`; this variable must be set. Offline `graphite-cli validate` remains available.
+Fedora CI passes automated checks, builds a debug RPM, and starts the desktop app under Xvfb to exercise CLI status and diagnostics. Interactive desktop behavior remains unverified. Linux file and URL opening uses `xdg-open`; the terminal action requires `gnome-terminal`. The CLI bridge and single-instance handoff use a Unix socket in `XDG_RUNTIME_DIR`; this variable must be set. Offline `graphite-cli validate` remains available.
 
 ## Installation & Verification
 

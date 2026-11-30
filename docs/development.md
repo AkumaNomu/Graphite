@@ -2,7 +2,7 @@
 
 ## Fedora development
 
-See the Fedora prerequisites in the README. Run `pnpm verify` and `pnpm tauri dev` on a Fedora desktop to validate native builds, WebKitGTK rendering, window controls, vault editing, and packaging. Fedora CI passes `pnpm verify` and `pnpm build`; desktop interaction and packaging remain unverified. The local CLI bridge and single-instance handoff use a Unix socket in `XDG_RUNTIME_DIR`; Linux terminal integration requires `gnome-terminal`, and file/URL opening requires `xdg-open`.
+See the Fedora prerequisites in the README. Run `pnpm verify` and `pnpm tauri dev` on a Fedora desktop to validate native builds, WebKitGTK rendering, window controls, vault editing, and packaging. Fedora CI passes `pnpm verify` and `pnpm build`, builds a debug RPM, and exercises desktop startup and CLI IPC under Xvfb. Interactive desktop behavior remains unverified. The local CLI bridge and single-instance handoff use a Unix socket in `XDG_RUNTIME_DIR`; Linux terminal integration requires `gnome-terminal`, and file/URL opening requires `xdg-open`.
 
 ## Daily Workflow
 
