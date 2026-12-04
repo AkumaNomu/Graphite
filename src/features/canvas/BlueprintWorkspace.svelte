@@ -6244,9 +6244,10 @@
   {/if}
   {#if quickCreateOpen && snapshot}
     <div class="quick-create-backdrop" role="presentation">
-      <form
+      <div
         class="quick-create-dialog"
         role="dialog"
+        tabindex="-1"
         aria-modal="true"
         aria-labelledby="quick-create-title"
         onkeydown={(event) => {
@@ -6271,56 +6272,62 @@
             first?.focus();
           }
         }}
-        onsubmit={(event) => {
-          event.preventDefault();
-          void createResource();
-        }}
       >
-        <div class="quick-create-heading">
-          <div>
-            <span class="eyebrow">NEW RESOURCE</span>
-            <h2 id="quick-create-title">Create {controller.newResourceKind}</h2>
+        <form
+          class="quick-create-form"
+          onsubmit={(event) => {
+            event.preventDefault();
+            void createResource();
+          }}
+        >
+          <div class="quick-create-heading">
+            <div>
+              <span class="eyebrow">NEW RESOURCE</span>
+              <h2 id="quick-create-title">
+                Create {controller.newResourceKind}
+              </h2>
+            </div>
+            <button
+              type="button"
+              class="inspector-close"
+              aria-label="Cancel resource creation"
+              onclick={controller.cancelQuickCreate}>×</button
+            >
           </div>
-          <button
-            type="button"
-            class="inspector-close"
-            aria-label="Cancel resource creation"
-            onclick={controller.cancelQuickCreate}>×</button
-          >
-        </div>
-        <label>
-          Name
-          <input
-            bind:this={controller.quickCreateNameInput}
-            bind:value={controller.newResourceName}
-            maxlength="120"
-            placeholder="Give this resource a name"
-          />
-        </label>
-        {#if controller.newResourceKind === "page"}
           <label>
-            Route (optional)
+            Name
             <input
-              bind:value={controller.newResourceRoute}
-              placeholder="/route"
-              maxlength="180"
+              bind:this={controller.quickCreateNameInput}
+              bind:value={controller.newResourceName}
+              maxlength="120"
+              placeholder="Give this resource a name"
             />
           </label>
-        {/if}
-        <div class="quick-create-actions">
-          <button
-            type="button"
-            class="quiet-button"
-            onclick={controller.cancelQuickCreate}>Cancel</button
-          >
-          <button
-            type="submit"
-            class="primary-button compact"
-            disabled={!controller.newResourceName.trim() ||
-              !controller.newResourceId}>Create</button
-          >
-        </div>
-      </form>
+          {#if controller.newResourceKind === "page"}
+            <label>
+              Route (optional)
+              <input
+                bind:value={controller.newResourceRoute}
+                placeholder="/route"
+                maxlength="180"
+              />
+            </label>
+          {/if}
+          <div class="quick-create-actions">
+            <button
+              type="button"
+              class="quiet-button"
+              onclick={controller.cancelQuickCreate}>Cancel</button
+            >
+            <button
+              type="submit"
+              class="primary-button compact"
+              disabled={!controller.newResourceName.trim() ||
+                !controller.newResourceId}>Create</button
+            >
+          </div>
+        </form>
+      </div>
     </div>
   {/if}
   {#if controller.boardElementTarget && !conflictReview && snapshot}
@@ -10433,13 +10440,15 @@
   }
   .quick-create-dialog {
     width: min(440px, 100%);
-    display: grid;
-    gap: 15px;
     padding: 22px;
     border: 1px solid #3a3a3a;
     border-radius: 12px;
     background: #111;
     box-shadow: 0 24px 80px rgb(0 0 0 / 60%);
+  }
+  .quick-create-form {
+    display: grid;
+    gap: 15px;
   }
   .quick-create-heading {
     display: flex;
