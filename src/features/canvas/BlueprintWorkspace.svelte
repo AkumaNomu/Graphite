@@ -1,10 +1,15 @@
 <script lang="ts">
+  import { onDestroy, tick } from "svelte";
   import {
     DESIGN_GROUPS,
     designGroup,
     resolveDesignToken,
   } from "../../lib/atlas-vault/designSystemCore.ts";
   import "../../styles/atlas-utilities.css";
+  import {
+    dependencyWire,
+    wirePath,
+  } from "../../lib/atlas-vault/boardWireCore.ts";
   import { PAGE_FLOW_WIDTH } from "../../lib/atlas-vault/pageFlowCore.ts";
   import {
     BOARD_ELEMENT_KINDS,
@@ -36,10 +41,10 @@
   import { ZOOM_PRESETS } from "../../lib/atlas-vault/boardViewportCore.ts";
   import { createBlueprintWorkspaceController } from "./blueprintWorkspace.svelte.ts";
 
-  const controller = createBlueprintWorkspaceController();
+  let { active = true }: { active?: boolean } = $props();
+  const controller = createBlueprintWorkspaceController(() => active);
   const componentDragType = "application/x-graphite-component";
   let componentDropTarget = $state("");
-  let leftRailSettingsOpen = $state(false);
   let statesJsonHighlight = $state<HTMLPreElement | null>(null);
   let compositionJsonHighlight = $state<HTMLPreElement | null>(null);
   let interactionsJsonHighlight = $state<HTMLPreElement | null>(null);
@@ -59,8 +64,14 @@
     readonly currentY: number;
   } | null = null;
   let componentInspectorTab = $state<
-    "overview" | "relations" | "advanced" | "prompts"
+    "overview" | "relations" | "instructions" | "advanced"
   >("overview");
+  let componentReturnContext = $state<{
+    readonly pageIdentity: string;
+    readonly pageName: string;
+    readonly scrollTop: number;
+    readonly tab: "overview" | "relations" | "advanced" | "instructions";
+  } | null>(null);
   let bulkPageAccess = $state("public");
   let contextMenu = $state<{
     readonly x: number;
@@ -115,14 +126,33 @@
     controller.promptsDraft = items.join("\n");
   }
 
+  let promptSaveTimer: ReturnType<typeof setTimeout> | undefined;
+  function schedulePromptSave(): void {
+    if (promptSaveTimer) clearTimeout(promptSaveTimer);
+    promptSaveTimer = setTimeout(() => {
+      promptSaveTimer = undefined;
+      void controller.savePrompts();
+    }, 600);
+  }
+  function flushPromptSave(): void {
+    if (promptSaveTimer) clearTimeout(promptSaveTimer);
+    promptSaveTimer = undefined;
+    void controller.savePrompts();
+  }
+  onDestroy(() => {
+    if (promptSaveTimer) clearTimeout(promptSaveTimer);
+  });
+
   function addPrompt(): void {
     controller.promptsDraft = `${controller.promptsDraft}\n`;
+    flushPromptSave();
   }
 
   function removePrompt(index: number): void {
     const items = promptItems();
     items.splice(index, 1);
     controller.promptsDraft = items.join("\n");
+    flushPromptSave();
   }
 
   function jsonParseError(value: string): string {
@@ -648,7 +678,7 @@
   let boardLayers = $derived(controller.boardLayers);
   let zoomMenuOpen = $state(false);
   let pageInspectorTab = $state<
-    "overview" | "relations" | "advanced" | "prompts"
+    "overview" | "relations" | "instructions" | "advanced"
   >("overview");
   let pageEditingRoute = $state(false);
   let compositionDragId = $state("");
@@ -805,10 +835,33 @@
     )?.kind;
     if (kind === "component") componentInspectorTab = "overview";
     if (kind === "page") {
+      componentReturnContext = null;
       pageInspectorTab = "overview";
       pageEditingRoute = false;
     }
     controller.navigateResource(identity);
+  }
+  function openCompositionComponent(identity: string): void {
+    if (selected?.kind === "page") {
+      const detail = document.querySelector<HTMLElement>(".resource-detail");
+      componentReturnContext = {
+        pageIdentity: selected.identity,
+        pageName: selected.name,
+        scrollTop: detail?.scrollTop ?? 0,
+        tab: pageInspectorTab,
+      };
+    }
+    navigateResource(identity);
+  }
+  async function returnToComponentParent(): Promise<void> {
+    const context = componentReturnContext;
+    if (!context) return;
+    componentReturnContext = null;
+    controller.navigateResource(context.pageIdentity);
+    pageInspectorTab = context.tab;
+    await tick();
+    const detail = document.querySelector<HTMLElement>(".resource-detail");
+    if (detail) detail.scrollTop = context.scrollTop;
   }
   const openSelectedDirectory = controller.openSelectedDirectory;
   const prepareNewVault = controller.prepareNewVault;
@@ -984,6 +1037,11 @@
 
   let diagnosticsOpen = $state(false);
   let errorDialogElement: HTMLDialogElement | undefined = $state();
+  let arrangeDialog: HTMLDialogElement | undefined = $state();
+  $effect(() => {
+    if (controller.arrangementOpen && arrangeDialog && !arrangeDialog.open)
+      arrangeDialog.showModal();
+  });
   let selectedTheme = $state("");
   let documentScroll = $state<Record<string, number>>({});
 
@@ -1020,6 +1078,7 @@
   }
 
   function dismissTransientOverlays(event: KeyboardEvent): void {
+    if (!active) return;
     if (event.key !== "Escape") return;
     variantEditMenuOpen = false;
     contextMenu = null;
@@ -1095,6 +1154,49 @@
 
 <svelte:window onkeydown={dismissTransientOverlays} />
 
+{#snippet compositionRowMenu(childId: string, index: number, depth: number)}
+  <details class="composition-row-menu" ontoggle={positionCompositionMenu}>
+    <summary
+      aria-label={`More actions for ${childId || "element"}`}
+      title="More actions">…</summary
+    >
+    <div class="composition-row-menu-items">
+      <button
+        type="button"
+        disabled={!childId || index === 0}
+        onclick={() => childId && void changePageComposition(childId, "indent")}
+        >Nest under previous</button
+      >
+      <button
+        type="button"
+        disabled={!childId || depth === 0}
+        onclick={() =>
+          childId && void changePageComposition(childId, "outdent")}
+        >Move out one level</button
+      >
+      <button
+        type="button"
+        disabled={!childId}
+        onclick={() => childId && void addNestedPagePrimitive(childId)}
+        >Add nested element</button
+      >
+      <button
+        type="button"
+        disabled={!childId}
+        onclick={() => childId && void duplicatePagePrimitive(childId)}
+        >Duplicate</button
+      >
+      <button
+        type="button"
+        class="remove-row"
+        disabled={!childId}
+        onclick={() => childId && void changePageComposition(childId, "remove")}
+        >Remove from composition</button
+      >
+    </div>
+  </details>
+{/snippet}
+
 {#snippet editCompositionRows(items: Record<string, unknown>[], depth: number)}
   {#each items as child, index (`${String(child.id ?? index)}-${depth}-${index}-edit`)}
     {@const childId = typeof child.id === "string" ? child.id : ""}
@@ -1117,71 +1219,116 @@
       class:drag-target={Boolean(compositionDragId) &&
         compositionDragId !== childId}
       ondragover={(event) => {
-        if (compositionDragId) event.preventDefault();
+        if (compositionDragId) {
+          event.preventDefault();
+          event.stopPropagation();
+        }
       }}
       ondrop={(event) => {
         event.preventDefault();
+        event.stopPropagation();
         if (compositionDragId && childId && compositionDragId !== childId)
           void reorderPageComposition(compositionDragId, childId);
         compositionDragId = "";
       }}
     >
-      <button
-        type="button"
-        class="composition-drag-handle"
-        draggable="true"
-        aria-label={`Drag to reorder ${childText(child) || childId || "element"}`}
-        title="Drag to reorder"
-        ondragstart={(event) => {
-          compositionDragId = childId;
-          if (event.dataTransfer) {
-            event.dataTransfer.effectAllowed = "move";
-            event.dataTransfer.setData("text/plain", childId);
-          }
-        }}
-        ondragend={() => (compositionDragId = "")}
-        disabled={!childId}>⠿</button
-      >
-      <span class="ordinal">{String(index + 1).padStart(2, "0")}</span>
-      <span class="primitive-kind"
-        >{String(
-          child.type === "section"
-            ? "div"
-            : (child.type ?? (child.component ? "component" : "element")),
-        )}</span
-      >
       {#if componentRef?.kind === "component" && typeof componentRef.id === "string"}
-        <button
-          type="button"
-          class="reference-pill"
-          title={`Open component ${componentRef.id}`}
-          onclick={() => navigateResource(`component:${componentRef.id}`)}
-        >
-          {componentResources.find((item) => item.id === componentRef.id)
-            ?.name ?? componentRef.id}
-        </button>
-        {#if typeof child.variantId === "string" && child.variantId}
-          <span class="spec-badge" title="Active variant"
-            >{child.variantId}</span
-          >
-        {/if}
-        {#if typeof child.visibilityCondition === "string" && child.visibilityCondition}
-          <span
-            class="spec-badge"
-            title={`Visibility: ${child.visibilityCondition}`}
-            >if {child.visibilityCondition}</span
-          >
-        {/if}
-        {#if childId && selected}
+        <div class="component-instance-left">
           <button
             type="button"
-            class="quiet-button"
-            onclick={() =>
-              controller.openVariantEditor(selected.identity, childId)}
-            >Variant</button
+            class="composition-drag-handle"
+            draggable="true"
+            aria-label={`Drag to reorder ${childText(child) || childId || "element"}`}
+            title="Drag to reorder"
+            ondragstart={(event) => {
+              compositionDragId = childId;
+              if (event.dataTransfer) {
+                event.dataTransfer.effectAllowed = "move";
+                event.dataTransfer.setData("text/plain", childId);
+              }
+            }}
+            ondragend={() => (compositionDragId = "")}
+            disabled={!childId}>⠿</button
           >
-        {/if}
+          <span class="ordinal">{String(index + 1).padStart(2, "0")}</span>
+          <button
+            type="button"
+            class="component-instance-name"
+            title={`Open component ${componentRef.id}`}
+            onclick={() =>
+              openCompositionComponent(`component:${componentRef.id}`)}
+          >
+            <Icon name="entity" size={14} />
+            {componentResources.find((item) => item.id === componentRef.id)
+              ?.name ?? componentRef.id}
+          </button>
+        </div>
+        <div class="component-instance-right">
+          {#if typeof child.visibilityCondition === "string" && child.visibilityCondition}
+            <span
+              class="spec-badge"
+              title={`Visibility: ${child.visibilityCondition}`}
+              >if {child.visibilityCondition}</span
+            >
+          {/if}
+          {#if childId && selected}
+            {@const activeVariantId =
+              typeof child.variantId === "string" ? child.variantId : ""}
+            <button
+              type="button"
+              class="component-variant-trigger"
+              class:base={!activeVariantId}
+              title={activeVariantId
+                ? `Variant: ${activeVariantId}`
+                : "Variant: Base"}
+              onclick={() =>
+                controller.openVariantEditor(selected.identity, childId)}
+              >{activeVariantId || "Base"} ▾</button
+            >
+          {/if}
+          <button
+            type="button"
+            class="composition-open-component"
+            aria-label={`Open component ${componentRef.id}`}
+            title="Open component"
+            onclick={() =>
+              openCompositionComponent(`component:${componentRef.id}`)}
+            ><span aria-hidden="true">↗</span></button
+          >
+          <button
+            type="button"
+            class="composition-unlink"
+            aria-label={`Unlink ${componentResources.find((item) => item.id === componentRef.id)?.name ?? componentRef.id} from composition`}
+            title="Unlink component"
+            onclick={() => childId && void changePageComposition(childId, "remove")}
+            >×</button
+          >
+        </div>
       {:else}
+        <button
+          type="button"
+          class="composition-drag-handle"
+          draggable="true"
+          aria-label={`Drag to reorder ${childText(child) || childId || "element"}`}
+          title="Drag to reorder"
+          ondragstart={(event) => {
+            compositionDragId = childId;
+            if (event.dataTransfer) {
+              event.dataTransfer.effectAllowed = "move";
+              event.dataTransfer.setData("text/plain", childId);
+            }
+          }}
+          ondragend={() => (compositionDragId = "")}
+          disabled={!childId}>⠿</button
+        >
+        <span class="ordinal">{String(index + 1).padStart(2, "0")}</span>
+        <span class="primitive-kind"
+          >{String(
+            child.type === "section"
+              ? "div"
+              : (child.type ?? (child.component ? "component" : "element")),
+          )}</span
+        >
         <input
           id={childId
             ? `composition-name-${encodeURIComponent(childId)}`
@@ -1246,57 +1393,9 @@
       {#if child.type === "back"}
         <span class="spec-badge">Back to previous page</span>
       {/if}
-      {#if childDestination(child)}
-        <button
-          type="button"
-          class="composition-open-destination"
-          aria-label={`Open destination ${childDestination(child)}`}
-          title="Open destination"
-          onclick={() => navigateResource(childDestination(child))}>↗</button
-        >
+      {#if !(componentRef?.kind === "component" && typeof componentRef.id === "string")}
+        {@render compositionRowMenu(childId, index, depth)}
       {/if}
-      <details class="composition-row-menu" ontoggle={positionCompositionMenu}>
-        <summary
-          aria-label={`More actions for ${childId || "element"}`}
-          title="More actions">…</summary
-        >
-        <div class="composition-row-menu-items">
-          <button
-            type="button"
-            disabled={!childId || index === 0}
-            onclick={() =>
-              childId && void changePageComposition(childId, "indent")}
-            >Nest under previous</button
-          >
-          <button
-            type="button"
-            disabled={!childId || depth === 0}
-            onclick={() =>
-              childId && void changePageComposition(childId, "outdent")}
-            >Move out one level</button
-          >
-          <button
-            type="button"
-            disabled={!childId}
-            onclick={() => childId && void addNestedPagePrimitive(childId)}
-            >Add nested element</button
-          >
-          <button
-            type="button"
-            disabled={!childId}
-            onclick={() => childId && void duplicatePagePrimitive(childId)}
-            >Duplicate</button
-          >
-          <button
-            type="button"
-            class="remove-element"
-            disabled={!childId}
-            onclick={() =>
-              childId && void changePageComposition(childId, "remove")}
-            >Delete</button
-          >
-        </div>
-      </details>
     </div>
     {#if nestedChildren.length > 0}
       <div class="composition-nested">
@@ -1651,7 +1750,7 @@
                 ><Icon name={view.icon} size={15} />{view.label}</button
               >
             {/each}
-            {#if !["design", "assets", "components", "composition", "skills"].includes(atlasScope)}
+            {#if !["design", "assets", "components", "composition", "skills", "settings"].includes(atlasScope)}
               <span class="scope-divider" aria-hidden="true"></span>
               <div
                 class="board-mode-switch"
@@ -1752,58 +1851,6 @@
             if (!componentDragInProgress) controller.tabsRailOpen = false;
           }}
         >
-          <div class="atlas-rail-tools">
-            <div class="atlas-rail-section-title">Show on board</div>
-            {#each [{ key: "navigation", label: "Navigation" }, { key: "conditions", label: "Conditions" }, { key: "components", label: "Components" }, { key: "assets", label: "Assets" }] as const as layer (layer.key)}
-              <button
-                type="button"
-                class="atlas-rail-toggle"
-                aria-pressed={boardLayers[layer.key]}
-                onclick={() =>
-                  (controller.boardLayers = {
-                    ...boardLayers,
-                    [layer.key]: !boardLayers[layer.key],
-                  })}
-              >
-                <span class="atlas-rail-check" aria-hidden="true"
-                  >{boardLayers[layer.key] ? "✓" : ""}</span
-                >
-                {layer.label}
-              </button>
-            {/each}
-            <details
-              class="atlas-rail-settings"
-              open={leftRailSettingsOpen}
-              ontoggle={(event) =>
-                (leftRailSettingsOpen = event.currentTarget.open)}
-            >
-              <summary><Icon name="settings" size={14} /> Settings</summary>
-              <label>
-                Entry page
-                <select
-                  aria-label="Project entry page"
-                  value={snapshot.entry ?? ""}
-                  onchange={(event) =>
-                    void setEntryPage(event.currentTarget.value)}
-                >
-                  {#each pageResources as page (page.identity)}
-                    <option value={page.identity}
-                      >{page.name} · {String(
-                        page.value.route ?? "No route",
-                      )}</option
-                    >
-                  {/each}
-                </select>
-              </label>
-              <button
-                type="button"
-                class="quiet-button"
-                onclick={() => void openSelectedDirectory()}
-              >
-                <Icon name="folder-open" size={15} /> Change project
-              </button>
-            </details>
-          </div>
           <ul class="atlas-component-list" aria-label="Components">
             {#each componentChoices as choice (choice.key)}
               <li>
@@ -1827,6 +1874,36 @@
               <li class="atlas-component-empty">No components</li>
             {/if}
           </ul>
+          <div class="atlas-rail-tools">
+            <div class="atlas-rail-section-title">Show on board</div>
+            {#each [{ key: "navigation", label: "Navigation" }, { key: "conditions", label: "Conditions" }, { key: "components", label: "Components" }, { key: "assets", label: "Assets" }] as const as layer (layer.key)}
+              <button
+                type="button"
+                class="atlas-rail-toggle"
+                aria-pressed={boardLayers[layer.key]}
+                onclick={() =>
+                  (controller.boardLayers = {
+                    ...boardLayers,
+                    [layer.key]: !boardLayers[layer.key],
+                  })}
+              >
+                <span class="atlas-rail-check" aria-hidden="true"
+                  >{boardLayers[layer.key] ? "✓" : ""}</span
+                >
+                {layer.label}
+              </button>
+            {/each}
+          </div>
+          <div class="atlas-rail-settings">
+            <button
+              type="button"
+              class="atlas-rail-settings-button"
+              aria-current={atlasScope === "settings" ? "page" : undefined}
+              onclick={() => navigateAtlasScope("settings")}
+            >
+              <Icon name="settings" size={14} /> Settings
+            </button>
+          </div>
         </aside>
 
         <div class="overview-heading">
@@ -2001,7 +2078,7 @@
                 onClose={() => (flowOverlayDismissedFor = selected.identity)}
               />
             {/if}
-            {#if !["design", "assets", "components", "composition", "skills"].includes(atlasScope)}
+            {#if !["design", "assets", "components", "composition", "skills", "settings"].includes(atlasScope)}
               <svg
                 viewBox={`0 0 ${graphViewportSize.width} ${graphViewportSize.height}`}
                 preserveAspectRatio="xMinYMin meet"
@@ -2019,6 +2096,17 @@
                     orient="auto-start-reverse"
                   >
                     <path d="M0 0L10 5 0 10Z" fill="#bcb1b1" />
+                  </marker>
+                  <marker
+                    id="page-flow-arrow-highlighted"
+                    viewBox="0 0 10 10"
+                    refX="8"
+                    refY="5"
+                    markerWidth="7"
+                    markerHeight="7"
+                    orient="auto-start-reverse"
+                  >
+                    <path d="M0 0L10 5 0 10Z" fill="#e04455" />
                   </marker>
                 </defs>
                 <g transform={graphTransform}>
@@ -2090,15 +2178,27 @@
                         />
                       {/if}
                     {/each}
+                    {@const hasLinkFocus =
+                      selectedIdentity.startsWith("page:") ||
+                      selectedIdentity.startsWith("component:")}
                     {#each pageFlow.edges.filter((edge) => boardLayers.navigation && (boardLayers.conditions || !edge.conditional) && (!edge.label
                           .toLowerCase()
                           .includes("component") || selectedIdentity === edge.source || selectedIdentity === edge.target)) as edge (edge.id)}
+                      {@const edgeHighlighted =
+                        hasLinkFocus &&
+                        (selectedIdentity === edge.source ||
+                          selectedIdentity === edge.target)}
+                      {@const edgeFaint = hasLinkFocus && !edgeHighlighted}
                       <path
                         class="page-flow-wire"
                         class:overlay={edge.kind === "open"}
                         class:conditional={edge.conditional}
+                        class:highlighted={edgeHighlighted}
+                        class:faint={edgeFaint}
                         d={edge.path}
-                        marker-end="url(#page-flow-arrow)"
+                        marker-end={edgeHighlighted
+                          ? "url(#page-flow-arrow-highlighted)"
+                          : "url(#page-flow-arrow)"}
                       >
                         <title
                           >{edge.label} · {edge.kind === "open"
@@ -2127,15 +2227,16 @@
                             ? dataCard.x
                             : dataCard.x + dataCard.width}
                           {@const y2 = dataCard.y + dataCard.height / 2}
-                          {@const curve = Math.max(
-                            40,
-                            Math.abs(x2 - x1) * 0.45,
-                          )}
                           <path
                             class="page-flow-wire dependency"
                             class:conditional={dep.indirect}
-                            d={`M ${x1} ${y1} C ${pageOnLeft ? x1 + curve : x1 - curve} ${y1}, ${pageOnLeft ? x2 - curve : x2 + curve} ${y2}, ${x2} ${y2}`}
-                            marker-end="url(#page-flow-arrow)"
+                            class:highlighted={hasLinkFocus}
+                            d={wirePath(
+                              dependencyWire(x1, y1, x2, y2, pageOnLeft),
+                            )}
+                            marker-end={hasLinkFocus
+                              ? "url(#page-flow-arrow-highlighted)"
+                              : "url(#page-flow-arrow)"}
                           >
                             <title
                               >{sourceNode.page.name}
@@ -2162,22 +2263,26 @@
                             ? targetCard.x
                             : targetCard.x + targetCard.width}
                           {@const y2 = targetCard.y + targetCard.height / 2}
-                          {@const curve = Math.max(
-                            40,
-                            Math.abs(x2 - x1) * 0.45,
-                          )}
-                          {@const cx1 = pageOnLeft ? x1 + curve : x1 - curve}
-                          {@const cx2 = pageOnLeft ? x2 - curve : x2 + curve}
+                          {@const depHighlighted =
+                            hasLinkFocus &&
+                            (selectedIdentity === sourceNode.page.identity ||
+                              selectedIdentity ===
+                                targetCard.resource.identity)}
+                          {@const depFaint = hasLinkFocus && !depHighlighted}
                           <path
                             class="page-flow-wire dependency"
                             class:component-link={targetCard.resource.kind ===
                               "component"}
+                            class:highlighted={depHighlighted}
+                            class:faint={depFaint}
                             style:display={selectedIdentity ===
                               sourceNode.page.identity ||
                             selectedIdentity === targetCard.resource.identity
                               ? undefined
                               : "none"}
-                            d={`M ${x1} ${y1} C ${cx1} ${y1}, ${cx2} ${y2}, ${x2} ${y2}`}
+                            d={wirePath(
+                              dependencyWire(x1, y1, x2, y2, pageOnLeft),
+                            )}
                           >
                             <title
                               >{targetCard.resource.name} ↔ {sourceNode.page
@@ -2186,12 +2291,16 @@
                           </path>
                           <circle
                             class="dependency-port"
+                            class:highlighted={depHighlighted}
+                            class:faint={depFaint}
                             cx={x1}
                             cy={y1}
                             r="3"
                           />
                           <circle
                             class="dependency-port"
+                            class:highlighted={depHighlighted}
+                            class:faint={depFaint}
                             cx={x2}
                             cy={y2}
                             r="3"
@@ -2962,9 +3071,13 @@
                 use:restoreDocumentScroll={atlasScope}
                 onscroll={(event) => {
                   if (
-                    ["design", "assets", "components", "skills"].includes(
-                      atlasScope,
-                    )
+                    [
+                      "design",
+                      "assets",
+                      "components",
+                      "skills",
+                      "settings",
+                    ].includes(atlasScope)
                   )
                     documentScroll[atlasScope] = event.currentTarget.scrollTop;
                 }}
@@ -2974,12 +3087,14 @@
                   "assets",
                   "components",
                   "skills",
+                  "settings",
                 ].includes(atlasScope)}
                 style:transform={[
                   "design",
                   "assets",
                   "components",
                   "skills",
+                  "settings",
                 ].includes(atlasScope)
                   ? "none"
                   : "translate(" +
@@ -3119,6 +3234,105 @@
                     onCreateSkill={controller.createSkillResource}
                     onSaveSkill={controller.saveSkillResource}
                   />
+                {:else if atlasScope === "settings"}
+                  <div class="settings-document" aria-label="Project settings">
+                    <div class="settings-heading">
+                      <div>
+                        <h1>Settings</h1>
+                        <p>{snapshot.name}</p>
+                      </div>
+                      <button
+                        type="button"
+                        class="quiet-button"
+                        onclick={() => navigateAtlasScope("overview")}
+                        >Back to board</button
+                      >
+                    </div>
+                    <section class="settings-card">
+                      <h2>Project</h2>
+                      <label>
+                        Entry page
+                        <select
+                          aria-label="Project entry page"
+                          value={snapshot.entry ?? ""}
+                          onchange={(event) =>
+                            void setEntryPage(event.currentTarget.value)}
+                        >
+                          {#each pageResources as page (page.identity)}
+                            <option value={page.identity}
+                              >{page.name} · {String(
+                                page.value.route ?? "No route",
+                              )}</option
+                            >
+                          {/each}
+                        </select>
+                      </label>
+                      <div class="settings-actions">
+                        <button
+                          type="button"
+                          class="quiet-button"
+                          onclick={() => void openSelectedDirectory()}
+                        >
+                          <Icon name="folder-open" size={15} /> Change project
+                        </button>
+                      </div>
+                    </section>
+                    <section
+                      class="settings-card"
+                      aria-labelledby="board-settings-title"
+                    >
+                      <div>
+                        <h2 id="board-settings-title">Board display</h2>
+                        <p>Saved for this project on this device.</p>
+                      </div>
+                      <label>
+                        Page detail
+                        <select
+                          value={pageNodeMode}
+                          onchange={(event) => {
+                            const mode = event.currentTarget.value;
+                            if (
+                              mode === "structural" ||
+                              mode === "schematic" ||
+                              mode === "compact"
+                            )
+                              controller.pageNodeMode = mode;
+                          }}
+                        >
+                          <option value="structural">Structure</option>
+                          <option value="schematic">Schematic</option>
+                          <option value="compact">Compact</option>
+                        </select>
+                      </label>
+                      <label class="settings-toggle">
+                        <input
+                          type="checkbox"
+                          checked={minimapOpen}
+                          onchange={(event) =>
+                            (controller.minimapOpen =
+                              event.currentTarget.checked)}
+                        />
+                        <span>Show minimap</span>
+                      </label>
+                      <fieldset class="settings-layers">
+                        <legend>Show connections</legend>
+                        {#each [{ key: "navigation", label: "Navigation" }, { key: "conditions", label: "Conditional navigation" }, { key: "components", label: "Components" }, { key: "assets", label: "Assets and design tokens" }] as const as layer (layer.key)}
+                          <label class="settings-toggle">
+                            <input
+                              type="checkbox"
+                              checked={boardLayers[layer.key]}
+                              onchange={(event) =>
+                                (controller.boardLayers = {
+                                  ...boardLayers,
+                                  [layer.key]: event.currentTarget.checked,
+                                })}
+                            />
+                            <span>{layer.label}</span>
+                          </label>
+                        {/each}
+                      </fieldset>
+                    </section>
+                  </div>
                 {:else if atlasScope === "design"}
                   <div class="design-document" aria-label="Design system">
                     <div class="design-heading">
@@ -3885,31 +4099,42 @@
               ? "Component editor"
               : "Resource inspector"}
           >
+            {#if selected.kind === "component" && componentReturnContext}
+              <button
+                type="button"
+                class="inspector-context-back"
+                onclick={() => void returnToComponentParent()}
+                ><span aria-hidden="true">←</span> Back to {componentReturnContext.pageName}</button
+              >
+            {/if}
             <div class="detail-heading">
               <div class="inspector-title">
-                <span class="atlas-project-icon"
+                <span
+                  class="atlas-project-icon"
+                  class:component-resource-icon={selected.kind === "component"}
+                  class:page-resource-icon={selected.kind === "page"}
                   ><Icon
                     name={selected.kind === "component" ? "entity" : "canvas"}
                     size={17}
                   /></span
                 >
-                {#if selected.kind === "page"}
-                  <input
-                    id="resource-name"
-                    class="inspector-title-input"
-                    aria-label="Page title"
-                    bind:value={controller.draftName}
-                    maxlength="120"
-                    readonly={!selectedEditable}
-                    onblur={() => void saveResourceName()}
-                    onkeydown={(event) => {
-                      if (event.key === "Enter") event.currentTarget.blur();
-                    }}
-                  />
-                {:else if selected.kind === "component"}
-                  <div class="component-title-copy">
-                    <h2>{selected.name}</h2>
-                    <span class="inspector-kind">Component</span>
+                {#if selected.kind === "page" || selected.kind === "component"}
+                  <div class="inspector-title-copy">
+                    <span class="resource-type-badge">{selected.kind === "component" ? "COMPONENT" : "PAGE"}</span>
+                    <input
+                      id="resource-name"
+                      class="inspector-title-input"
+                      aria-label={selected.kind === "component"
+                        ? "Component name"
+                        : "Page title"}
+                      bind:value={controller.draftName}
+                      maxlength="120"
+                      readonly={!selectedEditable}
+                      onblur={() => void saveResourceName()}
+                      onkeydown={(event) => {
+                        if (event.key === "Enter") event.currentTarget.blur();
+                      }}
+                    />
                   </div>
                 {:else}
                   <h2>{selected.name}</h2>
@@ -3942,13 +4167,14 @@
               <p class="source-path">{selected.relativePath}</p>
             {/if}
             {#if selected.kind === "component" || selected.kind === "page"}
-              <nav
-                class="component-inspector-tabs"
+              <div class="component-inspector-tabs"
+                role="tablist"
+                aria-orientation="horizontal"
                 aria-label={selected.kind === "component"
                   ? "Component editor tabs"
                   : "Page editor tabs"}
               >
-                {#each [{ id: "overview", label: "Overview" }, { id: "relations", label: "Relations" }, { id: "prompts", label: "Prompts" }, { id: "advanced", label: "Advanced" }] as const as tab (tab.id)}
+                {#each [{ id: "overview", label: "Overview" }, { id: "relations", label: "Relations" }, { id: "instructions", label: "Instructions" }] as const as tab (tab.id)}
                   {@const activeTab =
                     selected.kind === "component"
                       ? componentInspectorTab
@@ -3957,7 +4183,17 @@
                     type="button"
                     role="tab"
                     aria-selected={activeTab === tab.id}
+                    tabindex={activeTab === tab.id ? 0 : -1}
                     class:active={activeTab === tab.id}
+                    onkeydown={(event) => {
+                      if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+                      event.preventDefault();
+                      const tabs = [...(event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>("[role=tab]") ?? [])];
+                      const index = tabs.indexOf(event.currentTarget);
+                      const nextIndex = event.key === "Home" ? 0 : event.key === "End" ? tabs.length - 1 : (index + (event.key === "ArrowRight" ? 1 : -1) + tabs.length) % tabs.length;
+                      tabs[nextIndex]?.focus();
+                      tabs[nextIndex]?.click();
+                    }}
                     onclick={() => {
                       if (selected.kind === "component")
                         componentInspectorTab = tab.id;
@@ -3965,7 +4201,7 @@
                     }}>{tab.label}</button
                   >
                 {/each}
-              </nav>
+              </div>
             {/if}
             {#if selected.kind !== "component" && selected.kind !== "page"}
               <div class="rename-row">
@@ -3995,20 +4231,6 @@
             {/if}
             {#if selected.kind === "component" && componentInspectorTab === "overview"}
               <section class="component-basics" aria-label="Metadata">
-                <h3 class="component-section-heading">Metadata</h3>
-                <label>
-                  Component name
-                  <input
-                    id="resource-name"
-                    bind:value={controller.draftName}
-                    maxlength="120"
-                    readonly={!selectedEditable}
-                    onblur={() => void saveResourceName()}
-                    onkeydown={(event) => {
-                      if (event.key === "Enter") event.currentTarget.blur();
-                    }}
-                  />
-                </label>
                 <label>
                   Type
                   <input
@@ -4055,12 +4277,6 @@
               >
                 <details open>
                   <summary>Variants <span>{variantItems.length}</span></summary>
-                  {#if variantItems.length === 0}
-                    <p class="component-empty-hint">
-                      No variants yet. Add a variant to define a reusable
-                      component option.
-                    </p>
-                  {/if}
                   {#each variantItems as item, index (index)}
                     {@const variantId =
                       typeof item === "string"
@@ -4094,7 +4310,7 @@
                       >
                       <button
                         type="button"
-                        class="order-button"
+                        class="order-button remove-element"
                         aria-label="Remove variant"
                         onclick={() =>
                           void controller.removeComponentNamedItem(
@@ -4161,7 +4377,7 @@
                             {controller.variantUnresolved.length} variant edit(s)
                             could not be applied. Review or reset them.
                           </p>{/if}
-                        <ul>
+                        <ul class="variant-outline-list">
                           {#each controller.variantEditRows as row (row.id)}<li
                               style:margin-left={`${row.depth * 12}px`}
                             >
@@ -4432,7 +4648,7 @@
                     <input
                       list="page-component-options"
                       bind:value={componentPickerQuery}
-                      placeholder="Search or choose component…"
+                      placeholder="Search or choose component..."
                       aria-label="Search or choose component"
                       oninput={() => {
                         const match = componentChoices.find(
@@ -4452,23 +4668,26 @@
                         >
                       {/each}
                     </datalist>
-                    <button
-                      type="button"
-                      class="quiet-button"
-                      disabled={!componentPickerSelection}
-                      onclick={() =>
-                        controller.addComponentToPage(
-                          selected.identity,
-                          componentPickerSelection,
-                        )}><Icon name="plus" size={15} /> Add component</button
-                    >
-                    <button
-                      type="button"
-                      class="quiet-button"
-                      onclick={() => {
-                        controller.openQuickCreate("component");
-                      }}>Create component</button
-                    >
+                    <div class="component-instance-picker-actions">
+                      <button
+                        type="button"
+                        class="quiet-button"
+                        disabled={!componentPickerSelection}
+                        onclick={() =>
+                          controller.addComponentToPage(
+                            selected.identity,
+                            componentPickerSelection,
+                          )}
+                        ><Icon name="plus" size={14} /> Add component</button
+                      >
+                      <button
+                        type="button"
+                        class="quiet-button"
+                        onclick={() => {
+                          controller.openQuickCreate("component");
+                        }}>Create component</button
+                      >
+                    </div>
                   </div>
                 </details>
 
@@ -4478,20 +4697,21 @@
                   onPatch={(patch) => controller.saveResourcePatch(patch)}
                   onNavigate={navigateResource}
                 />
-              {:else if pageInspectorTab === "prompts"}
+              {:else if pageInspectorTab === "instructions"}
                 <section
                   class="page-spec-section page-spec-panel"
-                  aria-label="Page prompts"
+                  aria-label="Page instructions"
                 >
-                  <h4>Agent and developer prompts</h4>
+                  <h4>Developer instructions</h4>
+                  <p class="instruction-save-hint" role="status">Changes save automatically.</p>
                   {#each promptItems() as prompt, index (`page-prompt-${index}`)}
                     <div class="prompt-item">
                       <div class="prompt-item-heading">
-                        <strong>Prompt {index + 1}</strong><button
+                        <strong>Instruction {index + 1}</strong><button
                           type="button"
                           class="quiet-button"
-                          aria-label={`Remove page prompt ${index + 1}`}
-                          title="Remove prompt"
+                          aria-label={`Remove page instruction ${index + 1}`}
+                          title="Remove instruction"
                           onclick={() => removePrompt(index)}
                           ><Icon name="trash" size={15} /></button
                         >
@@ -4499,11 +4719,11 @@
                       <textarea
                         class="theme-overrides"
                         value={prompt}
-                        aria-label={`Page prompt ${index + 1}`}
-                        placeholder="Prompt for modifying this page"
+                        aria-label={`Page instruction ${index + 1}`}
+                        placeholder="Instructions for implementing this page"
                         rows="3"
-                        oninput={(event) =>
-                          updatePrompt(index, event.currentTarget.value)}
+                        oninput={(event) => { updatePrompt(index, event.currentTarget.value); schedulePromptSave(); }}
+                        onblur={flushPromptSave}
                       ></textarea>
                     </div>
                   {/each}
@@ -4511,15 +4731,7 @@
                     type="button"
                     class="quiet-button prompt-add"
                     onclick={addPrompt}
-                    ><Icon name="plus" size={15} /> Add prompt</button
-                  >
-                  <button
-                    type="button"
-                    class="quiet-button prompt-save"
-                    aria-label="Save prompts"
-                    title="Save prompts"
-                    onclick={() => void controller.savePrompts()}
-                    ><Icon name="save" size={15} /> Save prompts</button
+                    ><Icon name="plus" size={15} /> Add instruction</button
                   >
                 </section>
               {:else if pageInspectorTab === "relations"}
@@ -4892,11 +5104,6 @@
                     <summary
                       >Elements <span>{pageChildren.length}</span></summary
                     >
-                    {#if pageChildren.length === 0}
-                      <p class="component-empty-hint">
-                        Add an element to start building this component.
-                      </p>
-                    {/if}
                     {@render editCompositionRows(pageChildren, 0)}
                     <button
                       type="button"
@@ -4935,11 +5142,7 @@
                   </details>
                   <details class="component-interactions" open>
                     <summary>Interactions <span>{events.length}</span></summary>
-                    {#if events.length === 0}
-                      <p class="component-empty-hint">
-                        No direct interactions.
-                      </p>
-                    {:else}
+                    {#if events.length > 0}
                       {#each events as event, index (`${index}-${String((event as Record<string, unknown>)?.id ?? event)}`)}
                         <div class="component-event-row">
                           <Icon name="connect" size={15} />
@@ -4957,20 +5160,21 @@
                     {/if}
                   </details>
                 </section>
-              {:else if componentInspectorTab === "prompts"}
+              {:else if componentInspectorTab === "instructions"}
                 <section
                   class="page-spec-section page-spec-panel"
-                  aria-label="Component prompts"
+                  aria-label="Component instructions"
                 >
-                  <h4>Agent and developer prompts</h4>
+                  <h4>Developer instructions</h4>
+                  <p class="instruction-save-hint" role="status">Changes save automatically.</p>
                   {#each promptItems() as prompt, index (`component-prompt-${index}`)}
                     <div class="prompt-item">
                       <div class="prompt-item-heading">
-                        <strong>Prompt {index + 1}</strong><button
+                        <strong>Instruction {index + 1}</strong><button
                           type="button"
                           class="quiet-button"
-                          aria-label={`Remove component prompt ${index + 1}`}
-                          title="Remove prompt"
+                          aria-label={`Remove component instruction ${index + 1}`}
+                          title="Remove instruction"
                           onclick={() => removePrompt(index)}
                           ><Icon name="trash" size={15} /></button
                         >
@@ -4978,11 +5182,11 @@
                       <textarea
                         class="theme-overrides"
                         value={prompt}
-                        aria-label={`Component prompt ${index + 1}`}
-                        placeholder="Prompt for modifying this component"
+                        aria-label={`Component instruction ${index + 1}`}
+                        placeholder="Instructions for implementing this component"
                         rows="3"
-                        oninput={(event) =>
-                          updatePrompt(index, event.currentTarget.value)}
+                        oninput={(event) => { updatePrompt(index, event.currentTarget.value); schedulePromptSave(); }}
+                        onblur={flushPromptSave}
                       ></textarea>
                     </div>
                   {/each}
@@ -4990,15 +5194,7 @@
                     type="button"
                     class="quiet-button prompt-add"
                     onclick={addPrompt}
-                    ><Icon name="plus" size={15} /> Add prompt</button
-                  >
-                  <button
-                    type="button"
-                    class="quiet-button prompt-save"
-                    aria-label="Save prompts"
-                    title="Save prompts"
-                    onclick={() => void controller.savePrompts()}
-                    ><Icon name="save" size={15} /> Save prompts</button
+                    ><Icon name="plus" size={15} /> Add instruction</button
                   >
                 </section>
               {:else if componentInspectorTab === "advanced"}
@@ -5115,7 +5311,7 @@
                                 {controller.variantUnresolved.length} variant edit(s)
                                 could not be applied. Review or reset them.
                               </p>{/if}
-                            <ul>
+                            <ul class="variant-outline-list">
                               {#each controller.variantEditRows as row (row.id)}<li
                                   style:margin-left={`${row.depth * 12}px`}
                                 >
@@ -5360,10 +5556,6 @@
                     <h3>Connection</h3>
                   </div>
                 </div>
-                <p class="muted">
-                  This resource stores the relationship once; Atlas derives its
-                  graph edge from these endpoints.
-                </p>
                 <label>
                   From
                   <select
@@ -5571,10 +5763,6 @@
                     <h3>{selected.kind} specification</h3>
                   </div>
                 </div>
-                <p class="muted">
-                  Edit kind-specific fields as JSON. Identity and name stay
-                  above; fields omitted here are preserved on save.
-                </p>
                 <label>
                   Resource fields JSON
                   <textarea
@@ -5652,62 +5840,49 @@
   {:else}
     <main class="start-page">
       <div class="start-card">
-        <span class="hero-mark">G</span>
-        <p class="eyebrow">ATLAS · BLUEPRINT WORKSPACE</p>
-        <h1>Open a project vault</h1>
-        <p class="intro">
-          Choose any project folder. Graphite discovers its blueprint resources
-          from ordinary files and keeps the semantic graph rebuildable from the
-          vault.
-        </p>
+        <h1>Graphite</h1>
         <button
           type="button"
           class="primary-button"
           onclick={() => void openSelectedDirectory()}
-          ><Icon name="folder-open" size={16} />Open existing vault</button
+          ><Icon name="folder-open" size={16} />Open project</button
         >
-        <div class="divider"><span>or initialize a vault</span></div>
-        <label class="form-label"
-          >Project name<input
-            bind:value={controller.name}
-            maxlength="120"
-            placeholder="Polebook"
-          /></label
-        >
-        <label class="form-label"
-          >Vault ID<input value={id} readonly placeholder="polebook" /></label
-        >
-        <button
-          type="button"
-          class="secondary-button"
-          disabled={!name.trim() || !id}
-          onclick={() => void prepareNewVault()}
-          >Choose folder and preview files</button
-        >
-        {#if preview}
-          <div class="preview-card">
-            <strong>Files to create</strong><code
-              >{preview.filesToCreate.join("\n")}</code
-            ><small>{preview.rootPath}</small>
-            {#if preview.existingFiles.length > 0}
-              <p class="blocked">
-                Cannot initialize: target already exists: {preview.existingFiles.join(
-                  ", ",
-                )}
-              </p>
-            {:else}
-              <button
-                type="button"
-                class="primary-button compact"
-                onclick={() => void createVault()}>Create vault</button
-              >
-            {/if}
-          </div>
-        {/if}
-        <p class="privacy-note">
-          Files stay on your device. Atlas reads structured project files; it
-          does not execute project code or call endpoints.
-        </p>
+        <details class="start-create">
+          <summary>Create project</summary>
+          <label class="form-label"
+            >Project name<input
+              bind:value={controller.name}
+              maxlength="120"
+              placeholder="Polebook"
+            /></label
+          >
+          <button
+            type="button"
+            class="secondary-button"
+            disabled={!name.trim() || !id}
+            onclick={() => void prepareNewVault()}>Choose folder</button
+          >
+          {#if preview}
+            <div class="preview-card">
+              <strong>Files to create</strong><code
+                >{preview.filesToCreate.join("\n")}</code
+              ><small>{preview.rootPath}</small>
+              {#if preview.existingFiles.length > 0}
+                <p class="blocked">
+                  Cannot initialize: target already exists: {preview.existingFiles.join(
+                    ", ",
+                  )}
+                </p>
+              {:else}
+                <button
+                  type="button"
+                  class="primary-button compact"
+                  onclick={() => void createVault()}>Create vault</button
+                >
+              {/if}
+            </div>
+          {/if}
+        </details>
       </div>
     </main>
   {/if}
@@ -5960,6 +6135,17 @@
           >
         {/if}
       {:else}
+        {#if atlasScope === "overview"}
+          <button
+            type="button"
+            role="menuitem"
+            disabled={!controller.canArrangeBoard}
+            onclick={() => {
+              contextMenu = null;
+              void controller.previewBoardArrangement();
+            }}>Auto Arrange</button
+          >
+        {/if}
         <button
           type="button"
           role="menuitem"
@@ -5989,6 +6175,37 @@
         >
       {/if}
     </div>
+  {/if}
+  {#if controller.arrangementOpen}
+    <dialog
+      class="quick-create-dialog arrange-preview"
+      aria-labelledby="arrange-title"
+      bind:this={arrangeDialog}
+      oncancel={(event) => {
+        event.preventDefault();
+        controller.cancelBoardArrangement();
+      }}
+    >
+      <div class="quick-create-heading">
+        <h2 id="arrange-title">Auto Arrange preview</h2>
+      </div>
+      <div class="quick-create-actions">
+        <button
+          type="button"
+          class="secondary-button"
+          disabled={controller.arrangingBoard}
+          onclick={controller.cancelBoardArrangement}>Cancel</button
+        >
+        <button
+          type="button"
+          class="primary-button compact"
+          disabled={controller.arrangingBoard}
+          onclick={() => void controller.applyBoardArrangement()}
+        >
+          {controller.arrangingBoard ? "Applying…" : "Apply layout"}
+        </button>
+      </div>
+    </dialog>
   {/if}
   {#if quickCreateOpen && snapshot}
     <div class="quick-create-backdrop" role="presentation">
@@ -6321,8 +6538,21 @@
             onclick={controller.closeVariantEditor}>×</button
           >
         </div>
-        <label
-          >Variant<select
+        <div class="variant-field-group">
+          <div class="variant-field-header">
+            <label for="variant-editor-select">Variant</label>
+            <button
+              type="button"
+              class="variant-open-component"
+              onclick={() => {
+                const target = editor.component;
+                controller.closeVariantEditor();
+                navigateResource(target);
+              }}>Open component ↗</button
+            >
+          </div>
+          <select
+            id="variant-editor-select"
             bind:value={editor.variantId}
             disabled={controller.variantSaving}
           >
@@ -6334,8 +6564,8 @@
             {#each controller.variantOptions as variant (variant.id)}<option
                 value={variant.id}>{variant.name}</option
               >{/each}
-          </select></label
-        >
+          </select>
+        </div>
         {#if controller.variantOptions.find((item) => item.id === editor.variantId)?.description}
           <p class="muted">
             {controller.variantOptions.find(
@@ -6351,15 +6581,6 @@
           /></label
         >
         <div class="quick-create-actions">
-          <button
-            type="button"
-            class="quiet-button"
-            onclick={() => {
-              const target = editor.component;
-              controller.closeVariantEditor();
-              navigateResource(target);
-            }}>Open component</button
-          >
           <button
             type="button"
             class="quiet-button"
@@ -6924,7 +7145,6 @@
     font-weight: 650;
   }
   .brand-mark,
-  .hero-mark,
   .empty-mark {
     display: grid;
     place-items: center;
@@ -7247,8 +7467,7 @@
     letter-spacing: -0.035em;
     margin: 0 0 8px;
   }
-  .muted,
-  .intro {
+  .muted {
     color: #909090;
   }
   .muted {
@@ -7807,7 +8026,7 @@
     font-size: 11px;
   }
   .component-empty-hint {
-    margin: 10px 0;
+    margin: 4px 0 6px;
     color: var(--color-text-secondary);
     font-size: 12px;
   }
@@ -7815,9 +8034,9 @@
   .semantic-add {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: 6px;
     min-width: 0;
-    padding: 6px 0;
+    padding: 4px 0;
   }
   .semantic-add:not(.variant-edit-form) {
     display: grid;
@@ -7830,29 +8049,77 @@
     flex: 1;
     min-width: 0;
   }
-  .semantic-add input {
-    padding: 7px;
+  .semantic-item input,
+  .semantic-add input,
+  .variant-edit-value-row input {
+    box-sizing: border-box;
+    min-height: 30px;
+    padding: 5px 8px;
     border: 1px solid var(--color-border-strong-raw);
     border-radius: 6px;
     background: var(--color-bg-elevated);
     color: var(--color-text-primary);
+    font: inherit;
+    font-size: 12px;
+  }
+  .semantic-add > button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    min-height: 30px;
+    padding: 5px 10px;
+    white-space: nowrap;
   }
   .variant-use-sites {
     display: flex;
     flex-wrap: wrap;
     gap: 6px;
-    margin: 8px 0 14px;
+    margin: 4px 0 8px;
     padding-left: 2px;
   }
   .variant-outline-label {
-    margin-top: 10px;
+    display: grid;
+    gap: 5px;
+    margin-top: 8px;
+    color: var(--color-text-secondary);
+    font-size: 11px;
+  }
+  .variant-outline-label select {
+    box-sizing: border-box;
+    min-width: 0;
+    min-height: 32px;
+    width: 100%;
+    border: 1px solid #27272a;
+    border-radius: 6px;
+    background: #18181b;
+    color: #e4e4e7;
+    padding: 5px 8px;
+    font: inherit;
+    font-size: 11px;
+  }
+  .variant-outline-list {
+    list-style: none;
+    margin: 6px 0;
+    padding: 6px 8px;
+    border: 1px solid var(--board-edge);
+    border-radius: 6px;
+    background: #101010;
+    display: grid;
+    gap: 3px;
+    color: var(--color-text-secondary);
+    font-size: 11px;
   }
   .variant-edit-form {
     display: grid;
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
     align-items: stretch;
-    gap: 8px;
-    padding-top: 8px;
+    gap: 6px;
+    padding: 10px;
+    margin-top: 6px;
+    background: #141414;
+    border: 1px solid rgba(255, 255, 255, 0.06);
+    border-radius: 6px;
   }
   .variant-edit-form > .variant-edit-target,
   .variant-edit-kind-picker {
@@ -7864,15 +8131,15 @@
   .variant-edit-kind-trigger {
     box-sizing: border-box;
     min-width: 0;
-    min-height: 34px;
+    height: 30px;
     width: 100%;
-    border: 1px solid #27272a;
+    border: 1px solid rgba(255, 255, 255, 0.12);
     border-radius: 6px;
-    background: #18181b;
+    background: #222222;
     color: #e4e4e7;
-    padding: 6px 9px;
+    padding: 0 9px;
     font: inherit;
-    font-size: 11px;
+    font-size: 12px;
     text-align: left;
   }
   .variant-edit-kind-picker {
@@ -7920,14 +8187,14 @@
     display: grid;
     grid-template-columns: minmax(0, 1fr) auto;
     align-items: center;
-    gap: 8px;
+    gap: 6px;
     min-width: 0;
   }
   .variant-edit-value-row input,
   .variant-edit-value-row select {
     min-width: 0;
     width: 100%;
-    min-height: 34px;
+    height: 30px;
     box-sizing: border-box;
   }
   .variant-edit-value-row > button {
@@ -7935,7 +8202,11 @@
     align-items: center;
     justify-content: center;
     gap: 4px;
-    min-height: 34px;
+    height: 30px;
+    padding: 0 12px;
+    border-radius: 6px;
+    background: #222222;
+    font-size: 12px;
     white-space: nowrap;
   }
   .variant-edit-hint {
@@ -7960,6 +8231,7 @@
     flex: 0 0 auto;
     width: 27px;
     height: 27px;
+    padding: 0;
     place-items: center;
     border: 1px solid var(--board-edge);
     border-radius: 6px;
@@ -7967,11 +8239,15 @@
     color: var(--color-text-secondary);
     cursor: pointer;
   }
+  .component-delete-button {
+    border-color: #4f262c;
+    color: var(--color-status-error);
+  }
   .variant-override-remove:hover,
   .component-delete-button:hover {
     border-color: #69454b;
     background: #25191b;
-    color: var(--color-text-primary);
+    color: var(--color-status-error);
   }
   .variant-override-remove {
     font-size: 17px;
@@ -8145,27 +8421,22 @@
     padding: 38px 18px;
   }
   .start-card {
-    width: min(100%, 430px);
-    padding: 32px;
-    border: 1px solid #282828;
-    border-radius: 13px;
-    background: #0b0b0b;
-    box-shadow: 0 20px 60px #0008;
-  }
-  .hero-mark {
-    width: 40px;
-    height: 40px;
-    border-radius: 12px;
-    font-size: 20px;
-    margin-bottom: 22px;
+    width: min(100%, 320px);
   }
   .start-card h1 {
-    font-size: 25px;
+    font-size: 24px;
+    margin: 0 0 24px;
   }
-  .intro {
-    font-size: 13px;
-    line-height: 1.65;
-    margin: 0 0 23px;
+  .start-create {
+    margin-top: 16px;
+  }
+  .start-create summary {
+    color: var(--color-text-secondary);
+    cursor: pointer;
+    font-size: 12px;
+  }
+  .start-create summary:hover {
+    color: var(--color-text-primary);
   }
   .primary-button {
     width: 100%;
@@ -8189,21 +8460,6 @@
     opacity: 0.45;
     cursor: not-allowed;
   }
-  .divider {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    color: #707070;
-    font-size: 10px;
-    margin: 19px 0;
-  }
-  .divider:before,
-  .divider:after {
-    content: "";
-    height: 1px;
-    background: #252525;
-    flex: 1;
-  }
   .form-label {
     display: block;
     color: #a1a1a1;
@@ -8220,9 +8476,6 @@
     padding: 0 10px;
     background: #101010;
     font-size: 12px;
-  }
-  .form-label input[readonly] {
-    color: #777;
   }
   .secondary-button {
     width: 100%;
@@ -8251,12 +8504,6 @@
     margin: 0;
     color: #e5a453;
     line-height: 1.5;
-  }
-  .privacy-note {
-    color: #696969;
-    font-size: 10px;
-    line-height: 1.5;
-    margin: 18px 0 0;
   }
   .loading-state {
     flex: 1;
@@ -8498,9 +8745,7 @@
   .composition-row {
     position: relative;
     display: grid;
-    grid-template-columns:
-      20px 20px 48px minmax(35px, 1fr) minmax(48px, 100px)
-      22px;
+    grid-template-columns: 20px 20px 48px minmax(35px, 1fr) minmax(48px, 100px);
     align-items: center;
     gap: 3px;
     min-height: 34px;
@@ -8542,17 +8787,6 @@
     grid-column: 5;
     width: 100%;
   }
-  .composition-open-destination {
-    grid-column: 6;
-    width: 24px;
-    height: 29px;
-    border: 1px solid var(--board-edge);
-    border-radius: 5px;
-    background: var(--color-bg-elevated);
-    color: var(--color-text-secondary);
-    font: 15px var(--font-sans);
-    cursor: pointer;
-  }
   .composition-row-menu {
     position: absolute;
     top: 3px;
@@ -8561,27 +8795,81 @@
     flex-shrink: 0;
   }
   .component-instance-row {
-    grid-template-rows: 30px auto;
-    min-height: 56px;
-    padding-top: 3px;
-    padding-bottom: 3px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    min-height: 36px;
+    padding: 8px 10px;
+    border: 1px solid rgba(255, 255, 255, 0.06);
+    border-radius: 6px;
+    background: #181818;
+    margin-bottom: 4px;
+  }
+  .component-instance-left {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    flex: 1;
+  }
+  .component-instance-left .composition-drag-handle {
+    flex: 0 0 auto;
+    width: 18px;
+    height: 22px;
+  }
+  .component-instance-left .ordinal {
+    flex: 0 0 auto;
+    color: var(--color-text-muted);
+    font: 11px var(--font-mono);
+  }
+  .component-instance-name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    border: 0;
+    padding: 0;
+    background: transparent;
+    color: var(--color-text-primary);
+    font: 600 12px var(--font-sans);
+    text-align: left;
+    cursor: pointer;
+  }
+  .component-instance-name:hover {
+    text-decoration: underline;
+  }
+  .component-instance-right {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+  .component-variant-trigger {
+    padding: 2px 8px;
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    border-radius: 4px;
+    background: #222222;
+    color: var(--color-text-secondary);
+    font: 11px var(--font-sans);
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .component-variant-trigger.base {
+    color: #888888;
+  }
+  .component-variant-trigger:hover {
+    border-color: rgba(255, 255, 255, 0.2);
+    color: var(--color-text-primary);
   }
   .component-instance-row .composition-row-menu {
-    grid-row: 1;
+    position: static;
+    flex-shrink: 0;
   }
-  .component-instance-row .composition-drag-handle,
-  .component-instance-row .ordinal,
-  .component-instance-row .primitive-kind,
-  .component-instance-row > .reference-pill {
-    grid-row: 1;
-  }
-  .component-instance-row > .quiet-button:not(.composition-row-menu *) {
-    grid-row: 2;
-    grid-column: 4;
-    justify-self: start;
-  }
-  .component-instance-row > .spec-badge {
-    grid-row: 2;
+  .component-instance-row .composition-row-menu > summary {
+    width: 24px;
+    height: 24px;
+    font-size: 16px;
   }
   .composition-row-menu > summary {
     display: grid;
@@ -8667,7 +8955,10 @@
     color: #888;
   }
   .order-button {
-    min-width: 23px;
+    display: inline-grid;
+    place-items: center;
+    padding: 0;
+    min-width: 25px;
     height: 25px;
     border: 1px solid #303030;
     border-radius: 5px;
@@ -8680,7 +8971,12 @@
     cursor: default;
   }
   .order-button.remove-element {
-    color: #dd8790;
+    border-color: #4f262c;
+    color: var(--color-status-error);
+  }
+  .order-button.remove-element:hover {
+    border-color: #69454b;
+    background: #25191b;
   }
   .composition-empty {
     color: #777;
@@ -8688,9 +8984,30 @@
   }
   .add-button-form {
     display: grid;
-    grid-template-columns: minmax(90px, 1fr) minmax(100px, 170px) auto;
-    gap: 7px;
-    margin-top: 11px;
+    grid-template-columns: 1fr auto;
+    gap: 6px;
+    height: 32px;
+    margin-top: 8px;
+    align-items: stretch;
+  }
+  .add-button-form select,
+  .add-button-form button {
+    box-sizing: border-box;
+    height: 32px;
+    padding: 0 10px;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    border-radius: 6px;
+    background: #222222;
+    color: var(--color-text-primary);
+    font: inherit;
+    font-size: 12px;
+  }
+  .add-button-form select {
+    min-width: 0;
+    width: 100%;
+  }
+  .add-button-form button {
+    white-space: nowrap;
   }
   @media (max-width: 850px) {
     .page-meta-form {
@@ -8825,6 +9142,11 @@
     width: 100%;
     justify-content: flex-start;
     margin-top: 10px;
+  }
+  .instruction-save-hint {
+    margin: 0 0 8px;
+    color: var(--color-text-muted);
+    font-size: 12px;
   }
   .prompt-item {
     display: grid;
@@ -9129,8 +9451,8 @@
   }
   .atlas-rail-tools {
     flex: none;
-    padding: 11px 10px 9px;
-    border-bottom: 1px solid #292323;
+    padding: 9px 10px 9px;
+    border-top: 1px solid #292323;
   }
   .atlas-rail-section-title {
     padding: 0 7px 6px;
@@ -9173,44 +9495,120 @@
     font-size: 10px;
   }
   .atlas-rail-settings {
-    margin-top: 7px;
-    padding-top: 7px;
+    flex: none;
+    padding: 8px 10px;
     border-top: 1px solid #292323;
-    color: #bbb;
-    font-size: 11px;
   }
-  .atlas-rail-settings summary {
+  .atlas-rail-settings-button {
     display: flex;
-    min-height: 29px;
+    width: 100%;
+    min-height: 30px;
     align-items: center;
     gap: 8px;
     padding: 0 7px;
+    border: 1px solid transparent;
     border-radius: 5px;
+    background: transparent;
+    color: #bbb;
+    font: inherit;
+    font-size: 11px;
     cursor: pointer;
-    list-style: none;
   }
-  .atlas-rail-settings summary::-webkit-details-marker {
-    display: none;
-  }
-  .atlas-rail-settings summary:hover,
-  .atlas-rail-settings[open] summary {
+  .atlas-rail-settings-button:hover,
+  .atlas-rail-settings-button[aria-current="page"] {
+    border-color: #382326;
     background: #1a1113;
     color: #eee;
   }
-  .atlas-rail-settings label {
+  .settings-document {
+    max-width: 680px;
+    margin: 0 auto;
+    padding: 28px 24px;
     display: grid;
-    gap: 5px;
-    padding: 8px 7px;
+    gap: 18px;
   }
-  .atlas-rail-settings select {
-    width: 100%;
-    min-width: 0;
-  }
-  .atlas-rail-settings .quiet-button {
+  .settings-heading {
     display: flex;
-    gap: 6px;
     align-items: center;
-    margin: 0 7px 5px;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  .settings-heading h1 {
+    margin: 0;
+    font-size: 20px;
+    color: var(--color-text-primary);
+  }
+  .settings-heading p {
+    margin: 4px 0 0;
+    color: var(--color-text-secondary);
+    font-size: 12px;
+  }
+  .settings-card {
+    display: grid;
+    gap: 16px;
+    padding: 18px;
+    border: 1px solid var(--board-edge);
+    border-radius: 10px;
+    background: #0d0d0d;
+  }
+  .settings-card label {
+    display: grid;
+    gap: 6px;
+    color: var(--color-text-secondary);
+    font-size: 12px;
+  }
+  .settings-card h2 {
+    margin: 0;
+    font-size: 14px;
+    color: var(--color-text-primary);
+  }
+  .settings-card p {
+    margin: 5px 0 0;
+    font-size: 12px;
+    color: var(--color-text-secondary);
+  }
+  .settings-card .settings-toggle {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    color: var(--color-text-primary);
+  }
+  .settings-toggle input {
+    accent-color: var(--color-accent);
+  }
+  .settings-layers {
+    display: grid;
+    gap: 12px;
+    padding: 0;
+    border: 0;
+    margin: 0;
+  }
+  .settings-layers legend {
+    margin-bottom: 12px;
+    color: var(--color-text-secondary);
+    font-size: 12px;
+  }
+  .settings-card select {
+    box-sizing: border-box;
+    width: 100%;
+    min-height: 34px;
+    padding: 6px 10px;
+    border: 1px solid var(--board-edge);
+    border-radius: 6px;
+    background: var(--color-bg-elevated);
+    color: var(--color-text-primary);
+    font: inherit;
+    font-size: 12px;
+  }
+  .settings-actions {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .settings-actions .quiet-button {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
   }
   .atlas-component-list li + li {
     margin-top: 3px;
@@ -9990,6 +10388,19 @@
   .quick-create-heading h2 {
     font-size: 19px;
   }
+  .arrange-preview {
+    position: fixed;
+    inset: auto 0 1rem;
+    margin: 0 auto;
+    width: max-content;
+    max-width: calc(100vw - 2rem);
+    color: var(--color-text-primary);
+  }
+
+  .arrange-preview::backdrop {
+    background: transparent;
+  }
+
   .quick-create-dialog label {
     display: grid;
     gap: 6px;
@@ -10008,6 +10419,36 @@
     font: inherit;
     font-size: 13px;
   }
+  .quick-create-dialog input:focus-visible,
+  .quick-create-dialog select:focus-visible {
+    outline: 2px solid var(--color-accent-hover);
+    outline-offset: -1px;
+    border-radius: 6px;
+  }
+  .variant-field-group {
+    display: grid;
+    gap: 6px;
+  }
+  .variant-field-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .variant-open-component {
+    border: 0;
+    padding: 0;
+    background: transparent;
+    color: var(--color-text-secondary);
+    font: inherit;
+    font-size: 11px;
+    white-space: nowrap;
+    cursor: pointer;
+  }
+  .variant-open-component:hover {
+    color: var(--color-text-primary);
+    text-decoration: underline;
+  }
   .quick-create-path {
     color: #777;
     font: 11px var(--font-mono);
@@ -10016,6 +10457,14 @@
     display: flex;
     justify-content: flex-end;
     gap: 8px;
+  }
+  .quick-create-actions button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    height: 36px;
+    padding: 0 14px;
+    white-space: nowrap;
   }
   .atlas-empty-scope {
     position: absolute;
@@ -10374,33 +10823,38 @@
     top: 0;
     right: 0;
     bottom: 0;
-    width: min(340px, calc(100% - 24px));
+    width: min(360px, calc(100% - 24px));
+    min-width: min(300px, calc(100% - 24px));
+    max-width: min(600px, calc(100vw - 24px));
+    resize: horizontal;
     overflow-y: auto;
     overflow-x: hidden;
     border-color: var(--board-edge);
     border-radius: 0;
-    background: var(--board-surface);
+    background: #111111;
     box-shadow: none;
   }
   .component-inspector-tabs {
-    display: flex;
-    gap: 2px;
-    overflow-x: auto;
-    scrollbar-width: thin;
-    white-space: nowrap;
-    margin: 0 -18px 14px;
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    margin: 4px -18px 8px;
     padding: 0 12px;
     border-bottom: 1px solid var(--board-edge);
   }
   .component-inspector-tabs [role="tab"] {
-    flex: 0 0 auto;
-    min-height: 40px;
-    padding: 0 9px;
+    padding: 10px 4px;
+    font-size: 12px;
+    text-align: center;
     border: 0;
     border-bottom: 2px solid transparent;
     background: transparent;
     color: var(--color-text-secondary);
     cursor: pointer;
+  }
+  .component-inspector-tabs [role="tab"]:focus-visible {
+    outline: 2px solid var(--color-accent-hover);
+    outline-offset: -2px;
+    border-radius: 4px;
   }
   .component-inspector-tabs [role="tab"].active {
     border-bottom-color: var(--color-accent-hover);
@@ -10408,39 +10862,34 @@
   }
   .component-basics {
     display: grid;
-    gap: 12px;
-    padding: 12px 0 16px;
-    border-bottom: 1px solid var(--board-edge);
+    gap: 8px;
+    padding: 8px 0 0;
     margin-bottom: 0;
   }
   .component-basics label {
     display: grid;
-    gap: 6px;
-    color: var(--color-text-secondary);
-    font-size: 12px;
-  }
-  .component-section-heading {
-    margin: 0;
-    color: var(--color-text-primary);
-    font-size: 13px;
-    font-weight: 600;
+    gap: 4px;
+    color: #888888;
+    font-size: 11px;
+    font-weight: 500;
   }
   .component-basics input,
   .component-basics textarea {
     width: 100%;
     min-width: 0;
-    padding: 8px 10px;
-    border: 1px solid var(--board-edge);
-    border-radius: 7px;
-    background: var(--color-bg-elevated);
+    padding: 6px 9px;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    border-radius: 6px;
+    background: #222222;
     color: var(--color-text-primary);
     font: inherit;
+    font-size: 12px;
     resize: vertical;
   }
   .component-basics textarea {
     box-sizing: border-box;
-    height: 36px;
-    min-height: 36px;
+    height: 32px;
+    min-height: 32px;
     overflow: hidden;
     resize: none;
     transition:
@@ -10453,35 +10902,49 @@
     overflow: auto;
     resize: vertical;
   }
+  .component-variants,
   .component-elements {
-    margin: 0;
-    padding: 14px 0;
+    margin: 14px 0 0;
+    padding: 14px 0 0;
     border: 0;
-    border-bottom: 1px solid var(--board-edge);
+    border-top: 1px solid rgba(255, 255, 255, 0.08);
     border-radius: 0;
     background: transparent;
   }
+  .component-variants > details > summary,
   .component-elements > details > summary {
     display: flex;
     align-items: center;
-    gap: 8px;
+    justify-content: space-between;
     padding: 0 0 8px;
-    color: var(--color-text-primary);
-    font-size: 13px;
+    color: #e5e5e5;
+    font-size: 12px;
+    font-weight: 600;
     cursor: pointer;
+    list-style: none;
   }
+  .component-variants > details > summary::-webkit-details-marker,
+  .component-elements > details > summary::-webkit-details-marker,
+  .component-interactions summary::-webkit-details-marker {
+    display: none;
+  }
+  .component-variants > details > summary span,
   .component-elements > details > summary span,
   .component-interactions summary span {
+    background: rgba(255, 255, 255, 0.08);
+    padding: 1px 6px;
+    border-radius: 99px;
     color: var(--color-text-secondary);
     font-size: 11px;
+    font-weight: 500;
   }
   .component-add-element {
     display: inline-flex;
     align-items: center;
     justify-content: center;
     gap: 7px;
-    min-height: 34px;
-    margin-top: 10px;
+    min-height: 32px;
+    margin-top: 8px;
     padding: 0 12px;
     border: 1px solid var(--color-accent);
     border-radius: 6px;
@@ -10498,26 +10961,30 @@
     border-color: var(--color-accent-hover);
   }
   .component-interactions {
-    margin: 0;
-    padding: 14px 0;
+    margin: 14px 0 0;
+    padding: 14px 0 0;
     border: 0;
-    border-bottom: 1px solid var(--board-edge);
+    border-top: 1px solid rgba(255, 255, 255, 0.08);
   }
   .component-interactions summary {
     display: flex;
+    align-items: center;
     justify-content: space-between;
     padding: 0 0 8px;
-    color: var(--color-text-primary);
-    font-size: 13px;
+    color: #e5e5e5;
+    font-size: 12px;
+    font-weight: 600;
     cursor: pointer;
+    list-style: none;
   }
   .component-event-row {
     display: flex;
     align-items: center;
     gap: 9px;
     padding: 8px;
-    border: 1px solid var(--board-edge);
-    border-radius: 7px;
+    border: 1px solid rgba(255, 255, 255, 0.06);
+    border-radius: 6px;
+    background: #181818;
     color: var(--color-text-secondary);
     font-size: 12px;
   }
@@ -10937,6 +11404,18 @@
   }
   .page-flow-wire {
     stroke: #d2c9ca;
+    transition:
+      opacity 120ms ease,
+      stroke 120ms ease,
+      stroke-width 120ms ease;
+  }
+  .page-flow-wire.highlighted {
+    stroke: #e04455;
+    stroke-width: 2.3;
+    opacity: 1;
+  }
+  .page-flow-wire.faint {
+    opacity: 0.08;
   }
   .page-flow-wire.dependency {
     stroke: #6e8fa3;
@@ -10947,11 +11426,27 @@
     stroke: #7b9ec4;
     opacity: 0.42;
   }
+  .page-flow-wire.dependency.highlighted {
+    stroke: #e04455;
+    stroke-width: 2.1;
+    opacity: 1;
+  }
+  .page-flow-wire.dependency.faint {
+    opacity: 0.06;
+  }
   .dependency-port {
     fill: #151b22;
     stroke: #7b9ec4;
     stroke-width: 1.25;
     opacity: 0.72;
+  }
+  .dependency-port.highlighted {
+    fill: #211014;
+    stroke: #e04455;
+    opacity: 1;
+  }
+  .dependency-port.faint {
+    opacity: 0.08;
   }
   .scope-divider {
     width: 1px;
@@ -11020,7 +11515,6 @@
     flex-direction: column;
     gap: 10px;
     padding: 10px 0;
-    border-bottom: 1px solid var(--board-edge);
   }
   .page-spec-meta-grid {
     display: flex;
@@ -11031,10 +11525,9 @@
   }
   .spec-label {
     display: block;
-    color: var(--color-text-secondary);
-    font-size: 10px;
-    text-transform: uppercase;
-    letter-spacing: 0.05em;
+    color: #888888;
+    font-size: 11px;
+    font-weight: 500;
   }
   .spec-value {
     font: 12px var(--font-mono);
@@ -11043,10 +11536,10 @@
   .spec-badge {
     display: inline-block;
     padding: 2px 6px;
-    border-radius: 5px;
-    background: var(--color-bg-elevated);
+    border-radius: 4px;
+    background: #222222;
     color: var(--color-text-secondary);
-    font-size: 10px;
+    font-size: 11px;
   }
   .page-purpose-copy {
     margin: 0;
@@ -11058,8 +11551,9 @@
     display: flex;
     flex-direction: column;
     gap: 8px;
-    padding: 10px 0;
-    border-bottom: 1px solid var(--board-edge);
+    border-top: 1px solid rgba(255, 255, 255, 0.08);
+    padding-top: 14px;
+    margin-top: 14px;
   }
   .page-spec-section summary {
     display: flex;
@@ -11067,8 +11561,54 @@
     justify-content: space-between;
     cursor: pointer;
     font-size: 12px;
-    font-weight: var(--weight-semibold);
+    font-weight: 600;
+    color: #e5e5e5;
+  }
+  .page-spec-section summary .count {
+    background: rgba(255, 255, 255, 0.08);
+    padding: 1px 6px;
+    border-radius: 99px;
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--color-text-secondary);
+  }
+  .component-instance-picker {
+    display: flex;
+    flex-direction: column;
+    width: 100%;
+    margin-top: 4px;
+  }
+  .component-instance-picker input {
+    box-sizing: border-box;
+    width: 100%;
+    height: 32px;
+    padding: 0 10px;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    border-radius: 6px;
+    background: #141414;
     color: var(--color-text-primary);
+    font: inherit;
+    font-size: 12px;
+  }
+  .component-instance-picker-actions {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+    margin-top: 8px;
+    width: 100%;
+  }
+  .component-instance-picker-actions .quiet-button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    width: 100%;
+    min-height: 32px;
+    padding: 0 8px;
+    border-radius: 6px;
+    background: #222222;
+    font-size: 12px;
+    white-space: nowrap;
   }
   .page-spec-list {
     display: flex;
@@ -11085,7 +11625,7 @@
     gap: 8px;
     padding: 6px 8px;
     border-radius: 6px;
-    background: var(--color-bg-elevated);
+    background: #181818;
     font-size: 12px;
   }
   .page-spec-list li small {
