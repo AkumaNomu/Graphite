@@ -6246,6 +6246,28 @@
         role="dialog"
         aria-modal="true"
         aria-labelledby="quick-create-title"
+        onkeydown={(event) => {
+          if (event.key === "Escape") {
+            event.preventDefault();
+            controller.quickCreateOpen = false;
+            return;
+          }
+          if (event.key !== "Tab") return;
+          const focusable = [
+            ...event.currentTarget.querySelectorAll<HTMLElement>(
+              "button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex='-1'])",
+            ),
+          ];
+          const first = focusable[0];
+          const last = focusable.at(-1);
+          if (event.shiftKey && document.activeElement === first) {
+            event.preventDefault();
+            last?.focus();
+          } else if (!event.shiftKey && document.activeElement === last) {
+            event.preventDefault();
+            first?.focus();
+          }
+        }}
         onsubmit={(event) => {
           event.preventDefault();
           void createResource();
