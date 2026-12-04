@@ -1300,7 +1300,8 @@
             class="composition-unlink"
             aria-label={`Unlink ${componentResources.find((item) => item.id === componentRef.id)?.name ?? componentRef.id} from composition`}
             title="Unlink component"
-            onclick={() => childId && void changePageComposition(childId, "remove")}
+            onclick={() =>
+              childId && void changePageComposition(childId, "remove")}
             >×</button
           >
         </div>
@@ -4120,7 +4121,11 @@
                 >
                 {#if selected.kind === "page" || selected.kind === "component"}
                   <div class="inspector-title-copy">
-                    <span class="resource-type-badge">{selected.kind === "component" ? "COMPONENT" : "PAGE"}</span>
+                    <span class="resource-type-badge"
+                      >{selected.kind === "component"
+                        ? "COMPONENT"
+                        : "PAGE"}</span
+                    >
                     <input
                       id="resource-name"
                       class="inspector-title-input"
@@ -4167,7 +4172,8 @@
               <p class="source-path">{selected.relativePath}</p>
             {/if}
             {#if selected.kind === "component" || selected.kind === "page"}
-              <div class="component-inspector-tabs"
+              <div
+                class="component-inspector-tabs"
                 role="tablist"
                 aria-orientation="horizontal"
                 aria-label={selected.kind === "component"
@@ -4186,11 +4192,28 @@
                     tabindex={activeTab === tab.id ? 0 : -1}
                     class:active={activeTab === tab.id}
                     onkeydown={(event) => {
-                      if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+                      if (
+                        !["ArrowLeft", "ArrowRight", "Home", "End"].includes(
+                          event.key,
+                        )
+                      )
+                        return;
                       event.preventDefault();
-                      const tabs = [...(event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>("[role=tab]") ?? [])];
+                      const tabs = [
+                        ...(event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>(
+                          "[role=tab]",
+                        ) ?? []),
+                      ];
                       const index = tabs.indexOf(event.currentTarget);
-                      const nextIndex = event.key === "Home" ? 0 : event.key === "End" ? tabs.length - 1 : (index + (event.key === "ArrowRight" ? 1 : -1) + tabs.length) % tabs.length;
+                      const nextIndex =
+                        event.key === "Home"
+                          ? 0
+                          : event.key === "End"
+                            ? tabs.length - 1
+                            : (index +
+                                (event.key === "ArrowRight" ? 1 : -1) +
+                                tabs.length) %
+                              tabs.length;
                       tabs[nextIndex]?.focus();
                       tabs[nextIndex]?.click();
                     }}
@@ -4703,7 +4726,9 @@
                   aria-label="Page instructions"
                 >
                   <h4>Developer instructions</h4>
-                  <p class="instruction-save-hint" role="status">Changes save automatically.</p>
+                  <p class="instruction-save-hint" role="status">
+                    Changes save automatically.
+                  </p>
                   {#each promptItems() as prompt, index (`page-prompt-${index}`)}
                     <div class="prompt-item">
                       <div class="prompt-item-heading">
@@ -4722,7 +4747,10 @@
                         aria-label={`Page instruction ${index + 1}`}
                         placeholder="Instructions for implementing this page"
                         rows="3"
-                        oninput={(event) => { updatePrompt(index, event.currentTarget.value); schedulePromptSave(); }}
+                        oninput={(event) => {
+                          updatePrompt(index, event.currentTarget.value);
+                          schedulePromptSave();
+                        }}
                         onblur={flushPromptSave}
                       ></textarea>
                     </div>
@@ -5166,7 +5194,9 @@
                   aria-label="Component instructions"
                 >
                   <h4>Developer instructions</h4>
-                  <p class="instruction-save-hint" role="status">Changes save automatically.</p>
+                  <p class="instruction-save-hint" role="status">
+                    Changes save automatically.
+                  </p>
                   {#each promptItems() as prompt, index (`component-prompt-${index}`)}
                     <div class="prompt-item">
                       <div class="prompt-item-heading">
@@ -5185,7 +5215,10 @@
                         aria-label={`Component instruction ${index + 1}`}
                         placeholder="Instructions for implementing this component"
                         rows="3"
-                        oninput={(event) => { updatePrompt(index, event.currentTarget.value); schedulePromptSave(); }}
+                        oninput={(event) => {
+                          updatePrompt(index, event.currentTarget.value);
+                          schedulePromptSave();
+                        }}
                         onblur={flushPromptSave}
                       ></textarea>
                     </div>
