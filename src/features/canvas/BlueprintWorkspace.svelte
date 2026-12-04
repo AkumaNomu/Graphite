@@ -4168,7 +4168,10 @@
               </p>
             {/if}
             {#if selected.kind !== "component" && selected.kind !== "page"}
-              <p class="source-path">{selected.relativePath}</p>
+              <details class="source-details">
+                <summary>Source details</summary>
+                <p class="source-path">{selected.relativePath}</p>
+              </details>
             {/if}
             {#if selected.kind === "component" || selected.kind === "page"}
               <div
@@ -8389,6 +8392,15 @@
   .detail-heading h2 {
     margin: 0;
     font-size: 22px;
+  }
+  .source-details summary {
+    color: var(--color-text-muted);
+    font-size: 11px;
+    cursor: pointer;
+  }
+  .source-details .source-path {
+    overflow-wrap: anywhere;
+    margin-bottom: 10px;
   }
   .source-path {
     color: #777;
