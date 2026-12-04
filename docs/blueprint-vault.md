@@ -171,7 +171,7 @@ Collection row menus can extract the named item-template root into a component w
 
 Collection template previews now include contained component occurrences and their inherited or page-owned navigation wires. Collapsed collections aggregate those wires; occurrence ports edit the template-contained instance without changing its envelope. Multi-row extraction and Windows interaction review remain outstanding.
 
-Board rows support multi-selection with Control-click or Space. Contiguous siblings can be extracted together; selection resets when changing vaults. A Windows walkthrough remains outstanding.
+Board rows and collection-template preview rows support multi-selection with Control-click or Space. Contiguous siblings can be extracted into a reusable component with scoped page interactions and state bindings preserved; selection resets when changing vaults. A Windows walkthrough remains outstanding.
 
 Collection rows in component Base outlines can use the collection editor, including legacy `composition` storage and component-declared state filters. Windows walkthrough and instance-level state-binding editing remain outstanding.
 

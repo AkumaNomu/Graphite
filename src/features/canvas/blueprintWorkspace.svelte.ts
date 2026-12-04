@@ -67,6 +67,7 @@ import {
   findCompositionIncludingTemplates,
   extractCompositionRange,
   extractCollectionTemplate,
+  extractCollectionTemplateRange,
   extractionStateBindings,
   componentVariantOptions,
   replaceComponentVariantReferences,
@@ -393,7 +394,7 @@ export function createBlueprintWorkspaceController(isActive: () => boolean) {
     name: string;
     fingerprint: string;
     value: Readonly<Record<string, unknown>>;
-    mode: "row" | "template";
+    mode: "row" | "template" | "templateRows";
     rowIds: readonly string[];
   } | null>(null);
   let extractionSaving = $state(false);
@@ -2279,16 +2280,33 @@ export function createBlueprintWorkspaceController(isActive: () => boolean) {
     identity: string,
     rowId: string,
     label: string,
-    mode: "row" | "template" = "row",
+    mode: "row" | "template" | "templateRows" = "row",
     rowIds: readonly string[] = [rowId],
   ): void {
     const source = snapshot?.resources.find(
       (item) => item.identity === identity && item.kind === "page",
     );
     const base = draftBase?.identity === identity ? draftBase : source;
+    let templateCollectionId: string | null = null;
+    if (mode === "templateRows") {
+      try {
+        const parsed: unknown = JSON.parse(rowId);
+        if (
+          Array.isArray(parsed) &&
+          parsed[0] === "template-preview" &&
+          typeof parsed[1] === "string"
+        )
+          templateCollectionId = parsed[1];
+      } catch {
+        templateCollectionId = null;
+      }
+    }
     const row =
       base && isBlueprintCompositionTree(base.value.children)
-        ? compositionElementById(base.value.children, rowId)
+        ? compositionElementById(
+            base.value.children,
+            mode === "templateRows" ? (templateCollectionId ?? "") : rowId,
+          )
         : null;
     if (
       !base ||
@@ -2296,7 +2314,25 @@ export function createBlueprintWorkspaceController(isActive: () => boolean) {
       (mode === "row"
         ? rowIds.length === 1 &&
           !["div", "section", "group"].includes(String(row.type))
-        : row.type !== "collection" || !readCollectionDraft(row))
+        : mode === "templateRows"
+          ? row.type !== "collection" ||
+            !isBlueprintCompositionTree(
+              (row.itemTemplate as Record<string, unknown> | undefined)
+                ?.children ?? [],
+            ) ||
+            rowIds.some((id) => {
+              try {
+                const parsed: unknown = JSON.parse(id);
+                return (
+                  !Array.isArray(parsed) ||
+                  parsed[0] !== "template-preview" ||
+                  parsed[1] !== templateCollectionId
+                );
+              } catch {
+                return true;
+              }
+            })
+          : row.type !== "collection" || !readCollectionDraft(row))
     )
       return;
     extraction = {
@@ -2357,7 +2393,22 @@ export function createBlueprintWorkspaceController(isActive: () => boolean) {
       string,
       unknown
     >[];
-    const row = compositionElementById(sourceRows, draft.rowId);
+    let templateCollectionId: string | null = null;
+    if (draft.mode === "templateRows") {
+      try {
+        const parsed: unknown = JSON.parse(draft.rowId);
+        if (Array.isArray(parsed) && typeof parsed[1] === "string")
+          templateCollectionId = parsed[1];
+      } catch {
+        templateCollectionId = null;
+      }
+    }
+    const row = compositionElementById(
+      sourceRows,
+      draft.mode === "templateRows"
+        ? (templateCollectionId ?? "")
+        : draft.rowId,
+    );
     if (!row) return;
     primitiveCounter++;
     const instanceId = `instance-${Date.now().toString(36)}-${primitiveCounter.toString(36)}`;
@@ -2387,14 +2438,26 @@ export function createBlueprintWorkspaceController(isActive: () => boolean) {
             instanceId,
             name,
           )
-        : extractCompositionRange(
-            sourceRows,
-            interactions,
-            draft.rowIds,
-            id,
-            instanceId,
-            name,
-          );
+        : draft.mode === "templateRows"
+          ? templateCollectionId
+            ? extractCollectionTemplateRange(
+                sourceRows,
+                interactions,
+                templateCollectionId,
+                draft.rowIds,
+                id,
+                instanceId,
+                name,
+              )
+            : null
+          : extractCompositionRange(
+              sourceRows,
+              interactions,
+              draft.rowIds,
+              id,
+              instanceId,
+              name,
+            );
     if (!plan) {
       error = classifyError(
         new ApplicationError(
@@ -2417,10 +2480,12 @@ export function createBlueprintWorkspaceController(isActive: () => boolean) {
       return;
     }
     const extractedChildren = statePlan.states.length
-      ? draft.mode === "template"
+      ? draft.mode === "template" || draft.mode === "templateRows"
         ? updateBlueprintCompositionElement(
             plan.children,
-            draft.rowId,
+            draft.mode === "templateRows"
+              ? (templateCollectionId ?? "")
+              : draft.rowId,
             (item) => {
               const template = item.itemTemplate as Record<string, unknown>;
               const children = template.children as Record<string, unknown>[];

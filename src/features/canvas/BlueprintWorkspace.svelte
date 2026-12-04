@@ -40,8 +40,9 @@
   } from "../../lib/atlas-vault/pageSpecCore.ts";
   import { ZOOM_PRESETS } from "../../lib/atlas-vault/boardViewportCore.ts";
   import { createBlueprintWorkspaceController } from "./blueprintWorkspace.svelte.ts";
+  import type { FeatureViewProps } from "../../app/featureTypes.ts";
 
-  let { active = true }: { active?: boolean } = $props();
+  let { active = true, setTopBarActions }: FeatureViewProps = $props();
   const controller = createBlueprintWorkspaceController(() => active);
   const componentDragType = "application/x-graphite-component";
   let componentDropTarget = $state("");
@@ -84,10 +85,11 @@
     rowId: string;
     label: string;
     kind: string;
+    templateOwner?: string;
     x: number;
     y: number;
   } | null>(null);
-  let selectedBoardRows = $state<{ identity: string; ids: string[] } | null>(
+  let selectedBoardRows = $state<{ identity: string; ids: string[]; templateOwner?: string } | null>(
     null,
   );
 
@@ -490,15 +492,25 @@
     identity: string,
     rowId: string,
     additive: boolean,
+    templateOwner?: string,
   ): void {
     const previous =
-      selectedBoardRows?.identity === identity ? selectedBoardRows.ids : [];
+      selectedBoardRows?.identity === identity &&
+      selectedBoardRows.templateOwner === templateOwner
+        ? selectedBoardRows.ids
+        : [];
     const ids = additive
       ? previous.includes(rowId)
         ? previous.filter((id) => id !== rowId)
         : [...previous, rowId]
       : [rowId];
-    selectedBoardRows = ids.length ? { identity, ids } : null;
+    selectedBoardRows = ids.length
+      ? {
+          identity,
+          ids,
+          ...(templateOwner ? { templateOwner } : {}),
+        }
+      : null;
   }
 
   function openBoardRowMenu(
@@ -507,6 +519,7 @@
     rowId: string,
     label: string,
     kind: string,
+    templateOwner?: string,
   ): void {
     event.stopPropagation();
     showBoardRowMenu(
@@ -515,6 +528,7 @@
       rowId,
       label,
       kind,
+      templateOwner,
     );
   }
 
@@ -524,6 +538,7 @@
     rowId: string,
     label: string,
     kind: string,
+    templateOwner?: string,
   ): void {
     const bounds = anchor.getBoundingClientRect();
     boardRowMenu = {
@@ -531,6 +546,7 @@
       rowId,
       label,
       kind,
+      ...(templateOwner ? { templateOwner } : {}),
       x: bounds.left,
       y: bounds.bottom,
     };
@@ -566,10 +582,10 @@
       void controller.pasteBoardCompositionRow();
       return;
     }
-    if (!row.templateOwner && !row.instanceOwner && event.key === " ") {
+    if (!row.instanceOwner && event.key === " ") {
       event.preventDefault();
       event.stopPropagation();
-      selectBoardRow(identity, row.id, true);
+      selectBoardRow(identity, row.id, true, row.templateOwner);
       return;
     }
     if (row.templateOwner && event.key === "Enter") {
@@ -604,6 +620,7 @@
         row.id,
         row.label,
         row.kind,
+        row.templateOwner,
       );
       return;
     }
@@ -828,6 +845,11 @@
   const navigateBack = controller.navigateBack;
   const navigateForward = controller.navigateForward;
   const navigateAtlasScope = controller.navigateAtlasScope;
+  $effect(() => {
+    if (!active || !setTopBarActions) return;
+    setTopBarActions(atlasSettingsAction);
+    return () => setTopBarActions(null);
+  });
   function navigateResource(identity: string): void {
     const kind = snapshot?.resources.find(
       (resource) => resource.identity === identity,
@@ -1152,6 +1174,19 @@
 </script>
 
 <svelte:window onkeydown={dismissTransientOverlays} />
+
+{#snippet atlasSettingsAction()}
+  <button
+    type="button"
+    class="atlas-topbar-settings"
+    aria-label="Atlas settings"
+    aria-current={atlasScope === "settings" ? "page" : undefined}
+    title="Atlas settings"
+    onclick={() => navigateAtlasScope("settings")}
+  >
+    <Icon name="settings" size={16} />
+  </button>
+{/snippet}
 
 {#snippet compositionRowMenu(childId: string, index: number, depth: number)}
   <details class="composition-row-menu" ontoggle={positionCompositionMenu}>
@@ -1894,16 +1929,6 @@
               </button>
             {/each}
           </div>
-          <div class="atlas-rail-settings">
-            <button
-              type="button"
-              class="atlas-rail-settings-button"
-              aria-current={atlasScope === "settings" ? "page" : undefined}
-              onclick={() => navigateAtlasScope("settings")}
-            >
-              <Icon name="settings" size={14} /> Settings
-            </button>
-          </div>
         </aside>
 
         <div class="overview-heading">
@@ -2560,13 +2585,13 @@
                                     );
                                 }}
                                 onclick={(event) => {
-                                  if (row.templateOwner || row.instanceOwner)
-                                    return;
+                                  if (row.instanceOwner) return;
                                   event.stopPropagation();
                                   selectBoardRow(
                                     node.page.identity,
                                     row.id,
                                     event.ctrlKey || event.metaKey,
+                                    row.templateOwner,
                                   );
                                 }}
                               >
@@ -2765,12 +2790,6 @@
                                           node.page.identity,
                                           row.instanceOwner,
                                         );
-                                      } else if (row.templateOwner) {
-                                        event.stopPropagation();
-                                        controller.openCollectionEditor(
-                                          node.page.identity,
-                                          row.templateOwner,
-                                        );
                                       } else {
                                         openBoardRowMenu(
                                           event,
@@ -2778,6 +2797,7 @@
                                           row.id,
                                           row.label,
                                           row.kind,
+                                          row.templateOwner,
                                         );
                                       }
                                     }}>⋯</button
@@ -5974,22 +5994,24 @@
       style:top={`${Math.max(8, Math.min(rowMenu.y, window.innerHeight - 310))}px`}
       onkeydown={handleBoardRowMenuKey}
     >
-      <button
+      {#if !rowMenu.templateOwner}<button
         id="board-row-menu-first"
         type="button"
         role="menuitem"
         onclick={() => {
           boardRowMenu = null;
           navigateResource(rowMenu.identity);
-        }}>Edit details</button
-      >
+        }}>Edit details</button>{/if}
       {#if rowMenu.kind === "collection"}
         <button
           type="button"
           role="menuitem"
           onclick={() => {
             boardRowMenu = null;
-            controller.openCollectionEditor(rowMenu.identity, rowMenu.rowId);
+            controller.openCollectionEditor(
+              rowMenu.identity,
+              rowMenu.rowId,
+            );
           }}>Edit collection</button
         >
         <button
@@ -6005,8 +6027,17 @@
             );
           }}>Extract item template</button
         >
+      {:else if rowMenu.templateOwner}
+        <button
+          type="button"
+          role="menuitem"
+          onclick={() => {
+            boardRowMenu = null;
+            controller.openCollectionEditor(rowMenu.identity, rowMenu.templateOwner!);
+          }}>Edit collection</button
+        >
       {/if}
-      {#if ["div", "section", "group"].includes(rowMenu.kind)}
+      {#if !rowMenu.templateOwner && ["div", "section", "group"].includes(rowMenu.kind)}
         <button
           type="button"
           role="menuitem"
@@ -6020,7 +6051,7 @@
           }}>Extract component</button
         >
       {/if}
-      {#if selectedBoardRows?.identity === rowMenu.identity && selectedBoardRows.ids.length > 1 && selectedBoardRows.ids.includes(rowMenu.rowId)}
+      {#if selectedBoardRows?.identity === rowMenu.identity && selectedBoardRows.templateOwner === rowMenu.templateOwner && selectedBoardRows.ids.length > 1 && selectedBoardRows.ids.includes(rowMenu.rowId)}
         <button
           type="button"
           role="menuitem"
@@ -6031,7 +6062,7 @@
               rowMenu.identity,
               rowMenu.rowId,
               `${ids.length} selected rows`,
-              "row",
+              rowMenu.templateOwner ? "templateRows" : "row",
               ids,
             );
           }}>Extract selected rows</button
@@ -9565,28 +9596,19 @@
     color: #f1a0aa;
     font-size: 10px;
   }
-  .atlas-rail-settings {
-    flex: none;
-    padding: 8px 10px;
-    border-top: 1px solid #292323;
-  }
-  .atlas-rail-settings-button {
-    display: flex;
-    width: 100%;
-    min-height: 30px;
-    align-items: center;
-    gap: 8px;
-    padding: 0 7px;
+  .atlas-topbar-settings {
+    display: grid;
+    width: 30px;
+    height: 30px;
+    place-items: center;
     border: 1px solid transparent;
     border-radius: 5px;
     background: transparent;
-    color: #bbb;
-    font: inherit;
-    font-size: 11px;
+    color: #a1a1aa;
     cursor: pointer;
   }
-  .atlas-rail-settings-button:hover,
-  .atlas-rail-settings-button[aria-current="page"] {
+  .atlas-topbar-settings:hover,
+  .atlas-topbar-settings[aria-current="page"] {
     border-color: #382326;
     background: #1a1113;
     color: #eee;

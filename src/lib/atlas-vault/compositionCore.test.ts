@@ -11,6 +11,7 @@ import {
   resolveComponentVariant,
   extractCompositionRange,
   extractCollectionTemplate,
+  extractCollectionTemplateRange,
   hasPageStateDependencies,
   extractionStateBindings,
   componentPropOptions,
@@ -231,6 +232,76 @@ test("extraction replaces contiguous siblings and remaps local interaction paths
   );
   assert.equal(
     extractCompositionRange(rows, rules, ["title"], "header", "tail", "Header"),
+    null,
+  );
+});
+
+test("extracts contiguous collection template rows and keeps scoped interactions", () => {
+  const rows = [
+    {
+      id: "feed",
+      type: "collection",
+      itemTemplate: {
+        id: "feed-template",
+        name: "Feed item",
+        children: [
+          { id: "title", type: "text" },
+          { id: "open", type: "button" },
+          { id: "tail", type: "text" },
+        ],
+      },
+    },
+  ];
+  const interaction = {
+    id: "open-feed-item",
+    sourcePath: ["feed", "open"],
+    event: "click",
+    action: { type: "navigate", target: { kind: "page", id: "detail" } },
+  };
+  const plan = extractCollectionTemplateRange(
+    rows,
+    [interaction],
+    "feed",
+    [
+      JSON.stringify(["template-preview", "feed", "root.0"]),
+      JSON.stringify(["template-preview", "feed", "root.1"]),
+    ],
+    "feed-header",
+    "feed-instance",
+    "Feed header",
+  )!;
+  assert.deepEqual(plan.moved, [
+    { id: "title", type: "text" },
+    { id: "open", type: "button" },
+  ]);
+  assert.deepEqual(
+    (plan.children[0]!.itemTemplate as { children: unknown[] }).children,
+    [
+      {
+        id: "feed-instance",
+        name: "Feed header",
+        component: { kind: "component", id: "feed-header" },
+        props: {},
+      },
+      { id: "tail", type: "text" },
+    ],
+  );
+  assert.deepEqual(plan.interactions, [
+    { ...interaction, sourcePath: ["feed", "feed-instance", "open"] },
+  ]);
+  assert.equal(
+    extractCollectionTemplateRange(
+      rows,
+      [],
+      "feed",
+      [
+        JSON.stringify(["template-preview", "feed", "root.0"]),
+        JSON.stringify(["template-preview", "feed", "root.2"]),
+      ],
+      "feed-header",
+      "bad-instance",
+      "Feed header",
+    ),
     null,
   );
 });

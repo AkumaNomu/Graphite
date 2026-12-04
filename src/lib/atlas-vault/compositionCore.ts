@@ -604,6 +604,129 @@ export function extractCollectionTemplate(
   return { children: updated, moved, interactions: extracted.interactions };
 }
 
+/** Extract contiguous preview rows from a collection template. */
+export function extractCollectionTemplateRange(
+  children: readonly BlueprintCompositionElement[],
+  interactions: readonly unknown[],
+  collectionId: string,
+  rowIds: readonly string[],
+  componentId: string,
+  instanceId: string,
+  instanceName: string,
+): {
+  children: BlueprintCompositionElement[];
+  moved: BlueprintCompositionElement[];
+  interactions: unknown[];
+} | null {
+  if (!isBlueprintCompositionTree(children) || !rowIds.length) return null;
+  const collectionPath = findPath(children, collectionId);
+  const collectionList =
+    collectionPath && listAtPath(children, collectionPath.slice(0, -1));
+  const collection = collectionPath && collectionList?.[collectionPath.at(-1)!];
+  const template =
+    collection && isElement(collection.itemTemplate)
+      ? collection.itemTemplate
+      : null;
+  if (
+    !collection ||
+    collection.type !== "collection" ||
+    !template ||
+    !isBlueprintCompositionTree(template.children)
+  )
+    return null;
+
+  const parsed = rowIds.map((id) => {
+    try {
+      const value: unknown = JSON.parse(id);
+      if (
+        !Array.isArray(value) ||
+        value.length !== 3 ||
+        value[0] !== "template-preview" ||
+        value[1] !== collectionId ||
+        typeof value[2] !== "string" ||
+        !value[2].startsWith("root.")
+      )
+        return null;
+      const path = value[2].slice(5).split(".").map(Number);
+      return path.length && path.every(Number.isInteger) ? path : null;
+    } catch {
+      return null;
+    }
+  });
+  if (parsed.some((path) => !path)) return null;
+  const indexes = parsed as number[][];
+  const getAt = (
+    path: readonly number[],
+  ): BlueprintCompositionElement | null => {
+    let list = template.children as BlueprintCompositionElement[];
+    let item: BlueprintCompositionElement | undefined;
+    for (let i = 0; i < path.length; i += 1) {
+      item = list[path[i]!];
+      if (!item) return null;
+      if (i < path.length - 1) list = childrenOf(item);
+    }
+    return item ?? null;
+  };
+  const localIds = indexes.map((path) => {
+    const id = getAt(path)?.id;
+    return typeof id === "string" ? id : "";
+  });
+  if (localIds.some((id) => !id)) return null;
+  const extracted = extractCompositionRange(
+    template.children,
+    [],
+    localIds,
+    componentId,
+    instanceId,
+    instanceName,
+  );
+  if (!extracted) return null;
+
+  const movedIds = new Set<string>();
+  const collectMoved = (rows: readonly BlueprintCompositionElement[]): void => {
+    for (const row of rows) {
+      if (typeof row.id === "string") movedIds.add(row.id);
+      collectMoved(childrenOf(row));
+    }
+  };
+  collectMoved(extracted.moved);
+  const nextInteractions = interactions.map((value) => {
+    if (!isElement(value)) return value;
+    if (typeof value.source === "string" && movedIds.has(value.source)) {
+      const { source, ...rest } = value;
+      return { ...rest, sourcePath: [collectionId, instanceId, source] };
+    }
+    if (Array.isArray(value.sourcePath)) {
+      const path = value.sourcePath;
+      const at = path.findIndex(
+        (part, index) =>
+          part === collectionId &&
+          typeof path[index + 1] === "string" &&
+          movedIds.has(path[index + 1] as string),
+      );
+      if (at >= 0) {
+        const next = [...path];
+        next.splice(at + 1, 0, instanceId);
+        return { ...value, sourcePath: next };
+      }
+    }
+    return value;
+  });
+  const updated = updateBlueprintCompositionElement(
+    children,
+    collectionId,
+    (row) => ({
+      ...row,
+      itemTemplate: { ...template, children: extracted.children },
+    }),
+  );
+  return {
+    children: updated,
+    moved: extracted.moved,
+    interactions: nextInteractions,
+  };
+}
+
 /** Identify page-state references that extraction cannot yet migrate safely. */
 export function hasPageStateDependencies(
   value: unknown,
