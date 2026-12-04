@@ -6,6 +6,7 @@
     uniqueLocalId,
     type FlowOutcomeKind,
   } from "../../../lib/atlas-vault/behaviorCore.ts";
+  import ResourcePicker from "./ResourcePicker.svelte";
 
   interface Props {
     selected: BlueprintResource;
@@ -73,8 +74,8 @@
     const id = uniqueLocalId(label, ids, "step");
     const entry: Record<string, unknown> = { id, label };
     if (newStepPage) {
-      const [, pid] = newStepPage.split(":");
-      if (pid) entry.page = { kind: "page", id: pid };
+      const page = pages.find((item) => item.identity === newStepPage);
+      if (page) entry.page = { kind: page.kind, id: page.id };
     }
     if (newStepOutcome) entry.outcome = newStepOutcome;
     const patch: Record<string, unknown> = { steps: [...rawSteps(), entry] };
@@ -261,26 +262,27 @@
             </label>
             <label class="mini-field">
               <span>Page</span>
-              <select
+              <ResourcePicker
+                id={`flow-step-page-${idx}`}
+                label={`Page for step ${step.id}`}
+                options={pages}
                 value={step.page ? `${step.page.kind}:${step.page.id}` : ""}
-                aria-label={`Page for step ${step.id}`}
-                onchange={(e) => {
-                  const val = e.currentTarget.value;
-                  if (!val)
+                placeholder="No page linked"
+                allowClear
+                onChange={(identity) => {
+                  if (!identity)
                     void updateStep(idx, { page: undefined, rowId: undefined });
                   else {
-                    const [kind, ...rest] = val.split(":");
-                    void updateStep(idx, {
-                      page: { kind, id: rest.join(":") },
-                    });
+                    const page = pages.find(
+                      (item) => item.identity === identity,
+                    );
+                    if (page)
+                      void updateStep(idx, {
+                        page: { kind: page.kind, id: page.id },
+                      });
                   }
                 }}
-              >
-                <option value="">(none)</option>
-                {#each pages as p (p.identity)}
-                  <option value={p.identity}>{p.name}</option>
-                {/each}
-              </select>
+              />
             </label>
             {#if step.page}
               <label class="mini-field">
@@ -421,12 +423,15 @@
       placeholder="Step label"
       aria-label="New flow step label"
     />
-    <select bind:value={newStepPage} aria-label="New flow step page">
-      <option value="">Page (optional)</option>
-      {#each pages as p (p.identity)}
-        <option value={p.identity}>{p.name}</option>
-      {/each}
-    </select>
+    <ResourcePicker
+      id="flow-step-page-new"
+      label="New flow step page"
+      options={pages}
+      value={newStepPage}
+      placeholder="Page (optional)"
+      allowClear
+      onChange={(identity) => (newStepPage = identity)}
+    />
     <select bind:value={newStepOutcome} aria-label="New flow step outcome">
       <option value="">Intermediate</option>
       <option value="success">success</option>
