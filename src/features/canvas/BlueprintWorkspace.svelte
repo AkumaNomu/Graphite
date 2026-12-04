@@ -2079,6 +2079,7 @@
             class:pan-dragging={controller.isPanning}
             class:connect-active={canvasTool === "connect"}
             role="region"
+            tabindex="-1"
             aria-label={atlasScope === "overview"
               ? "Application flow"
               : atlasScope === "composition"
@@ -3650,6 +3651,7 @@
                 onclick={(event) => {
                   event.stopPropagation();
                   controller.setCanvasTool(tool.id);
+                  controller.graphViewportElement?.focus({ preventScroll: true });
                 }}
               >
                 <Icon name={tool.icon} size={17} />
