@@ -356,8 +356,16 @@ struct VaultEditHistory {
 }
 
 #[derive(Clone)]
+struct VaultDeleteHistory {
+    identity: String,
+    relative_path: String,
+    before: Vec<u8>,
+}
+
+#[derive(Clone)]
 enum VaultHistory {
     Single(VaultEditHistory),
+    Deleted(VaultDeleteHistory),
     Staged(String),
 }
 
@@ -2058,10 +2066,17 @@ impl VaultService {
                 conflict: result.conflict,
             });
         }
-        let VaultHistory::Single(single) = &entry else {
-            return Err(AppError::internal("unexpected undo history entry"));
+        let mut result = match &entry {
+            VaultHistory::Single(single) => {
+                apply_history_entry(vault, &self.sequence, single, true)?
+            }
+            VaultHistory::Deleted(deleted) => {
+                apply_deleted_history_entry(vault, &self.sequence, deleted, true)?
+            }
+            VaultHistory::Staged(_) => {
+                return Err(AppError::internal("unexpected staged undo history entry"));
+            }
         };
-        let mut result = apply_history_entry(vault, &self.sequence, single, true)?;
         if result.conflict.is_none() {
             vault.undo_history.pop();
             vault.redo_history.push(entry);
@@ -2103,10 +2118,17 @@ impl VaultService {
                 conflict: result.conflict,
             });
         }
-        let VaultHistory::Single(single) = &entry else {
-            return Err(AppError::internal("unexpected redo history entry"));
+        let mut result = match &entry {
+            VaultHistory::Single(single) => {
+                apply_history_entry(vault, &self.sequence, single, false)?
+            }
+            VaultHistory::Deleted(deleted) => {
+                apply_deleted_history_entry(vault, &self.sequence, deleted, false)?
+            }
+            VaultHistory::Staged(_) => {
+                return Err(AppError::internal("unexpected staged redo history entry"));
+            }
         };
-        let mut result = apply_history_entry(vault, &self.sequence, single, false)?;
         if result.conflict.is_none() {
             vault.redo_history.pop();
             vault.undo_history.push(entry);
@@ -2141,8 +2163,7 @@ impl VaultService {
         })
     }
 
-    /// Deletes a standalone resource file after rechecking its indexed fingerprint.
-    /// Collection members are intentionally rejected until they can participate in a staged batch.
+    /// Deletes an editable resource after rechecking its indexed fingerprint.
     pub fn delete_resource(
         &self,
         handle: &str,
@@ -2277,13 +2298,35 @@ impl VaultService {
             vault
                 .self_writes
                 .insert(relative.clone(), stable_fingerprint(&after));
+            vault
+                .undo_history
+                .push(VaultHistory::Single(VaultEditHistory {
+                    identity: identity.into(),
+                    relative_path: relative.clone(),
+                    created: false,
+                    before: bytes.clone(),
+                    after,
+                }));
         } else {
             fs::remove_file(&path).map_err(|err| AppError::Infrastructure {
                 code: "VAULT_DELETE_ERROR",
                 message: format!("failed to delete resource source: {err}"),
             })?;
-            vault.self_writes.insert(relative.clone(), "absent".into());
+            vault
+                .self_writes
+                .insert(relative.clone(), "<deleted>".into());
+            vault
+                .undo_history
+                .push(VaultHistory::Deleted(VaultDeleteHistory {
+                    identity: identity.into(),
+                    relative_path: relative.clone(),
+                    before: bytes,
+                }));
         }
+        if vault.undo_history.len() > 50 {
+            vault.undo_history.remove(0);
+        }
+        vault.redo_history.clear();
         let changed = BTreeSet::from([relative]);
         let (resources, diagnostics) =
             scan_changed_files(&vault.root, &changed, &vault.resources, &vault.diagnostics)?;
@@ -3124,6 +3167,171 @@ fn prepare_history_operation(
     }
     write_staged_operation_record(&directory, &record)?;
     Ok(id)
+}
+
+fn apply_deleted_history_entry(
+    vault: &mut OpenVault,
+    sequence: &AtomicU64,
+    entry: &VaultDeleteHistory,
+    undo: bool,
+) -> Result<VaultMutationResult, AppError> {
+    if !is_safe_relative_path(&entry.relative_path) || !is_spec_path(&entry.relative_path) {
+        return Err(AppError::Application {
+            code: "RESOURCE_PATH_INVALID",
+            message: "deleted resource path is no longer safe".into(),
+        });
+    }
+    let source_path = vault.root.join(&entry.relative_path);
+    let current = read_optional_spec_file(&vault.root, &source_path)?;
+    let matches = if undo {
+        current.is_none()
+    } else {
+        current
+            .as_deref()
+            .is_some_and(|bytes| stable_fingerprint(bytes) == stable_fingerprint(&entry.before))
+    };
+    if !matches {
+        return deleted_history_conflict(vault, sequence, entry, undo, current.as_deref());
+    }
+
+    let rechecked = read_optional_spec_file(&vault.root, &source_path)?;
+    let still_matches = if undo {
+        rechecked.is_none()
+    } else {
+        rechecked
+            .as_deref()
+            .is_some_and(|bytes| stable_fingerprint(bytes) == stable_fingerprint(&entry.before))
+    };
+    if !still_matches {
+        return deleted_history_conflict(vault, sequence, entry, undo, rechecked.as_deref());
+    }
+
+    if undo {
+        use std::io::Write;
+        let parent = source_path.parent().ok_or_else(|| AppError::Application {
+            code: "RESOURCE_PATH_INVALID",
+            message: "deleted resource has no parent directory".into(),
+        })?;
+        let canonical_parent = parent
+            .canonicalize()
+            .map_err(|err| AppError::Infrastructure {
+                code: "VAULT_CREATE_ERROR",
+                message: format!("failed to resolve deleted resource directory: {err}"),
+            })?;
+        if !canonical_parent.starts_with(&vault.root) {
+            return Err(AppError::Application {
+                code: "PATH_TRAVERSAL_BLOCKED",
+                message: "deleted resource directory escapes the selected vault".into(),
+            });
+        }
+        let file_name = source_path
+            .file_name()
+            .ok_or_else(|| AppError::Application {
+                code: "RESOURCE_PATH_INVALID",
+                message: "deleted resource has no file name".into(),
+            })?;
+        let restore_path = canonical_parent.join(file_name);
+        let mut file = match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&restore_path)
+        {
+            Ok(file) => file,
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+                let external = read_optional_spec_file(&vault.root, &restore_path)?;
+                return deleted_history_conflict(vault, sequence, entry, true, external.as_deref());
+            }
+            Err(err) => {
+                return Err(AppError::Infrastructure {
+                    code: "VAULT_CREATE_ERROR",
+                    message: format!("failed to restore deleted resource: {err}"),
+                });
+            }
+        };
+        if let Err(err) = file.write_all(&entry.before).and_then(|_| file.sync_all()) {
+            drop(file);
+            let _ = fs::remove_file(&restore_path);
+            return Err(AppError::Infrastructure {
+                code: "VAULT_CREATE_ERROR",
+                message: format!("failed to restore deleted resource: {err}"),
+            });
+        }
+        vault.self_writes.insert(
+            entry.relative_path.clone(),
+            stable_fingerprint(&entry.before),
+        );
+    } else {
+        fs::remove_file(&source_path).map_err(|err| AppError::Infrastructure {
+            code: "VAULT_DELETE_ERROR",
+            message: format!("failed to redo resource deletion: {err}"),
+        })?;
+        vault
+            .self_writes
+            .insert(entry.relative_path.clone(), "<deleted>".into());
+    }
+
+    let changed = BTreeSet::from([entry.relative_path.clone()]);
+    let (resources, diagnostics) =
+        scan_changed_files(&vault.root, &changed, &vault.resources, &vault.diagnostics)?;
+    vault.resources = resources;
+    vault.reverse_references = build_reverse_index(&vault.resources);
+    vault.diagnostics = diagnostics;
+    vault
+        .diagnostics
+        .extend(vault.conflicts.iter().map(conflict_diagnostic));
+    vault.revision = vault.revision.saturating_add(1);
+    Ok(VaultMutationResult {
+        snapshot: snapshot_of(vault),
+        conflict: None,
+    })
+}
+
+fn deleted_history_conflict(
+    vault: &mut OpenVault,
+    sequence: &AtomicU64,
+    entry: &VaultDeleteHistory,
+    undo: bool,
+    external: Option<&[u8]>,
+) -> Result<VaultMutationResult, AppError> {
+    let expected_fingerprint = if undo {
+        "absent".to_owned()
+    } else {
+        stable_fingerprint(&entry.before)
+    };
+    let observed_fingerprint = external
+        .map(stable_fingerprint)
+        .unwrap_or_else(|| "absent".into());
+    let intended = if undo {
+        String::from_utf8_lossy(&entry.before).into_owned()
+    } else {
+        "<delete resource>".into()
+    };
+    let conflict = persist_conflict(
+        &vault.root,
+        sequence,
+        ConflictFiles {
+            identity: &entry.identity,
+            relative_path: &entry.relative_path,
+            resource_location: &entry.relative_path,
+            expected_fingerprint: &expected_fingerprint,
+            observed_fingerprint: &observed_fingerprint,
+            external: external.unwrap_or_default(),
+            intended: &intended,
+            base_resource: None,
+        },
+    )?;
+    vault.diagnostics.push(VaultDiagnostic {
+        code: "EXTERNAL_CONFLICT".into(),
+        message: "The deleted resource changed during undo or redo; both versions were preserved for review.".into(),
+        relative_path: entry.relative_path.clone(),
+        resource_identity: Some(entry.identity.clone()),
+        recovery_id: None,
+    });
+    vault.conflicts.push(conflict.clone());
+    Ok(VaultMutationResult {
+        snapshot: snapshot_of(vault),
+        conflict: Some(conflict),
+    })
 }
 
 fn apply_history_entry(
@@ -8433,6 +8641,75 @@ mod tests {
         assert_eq!(collection["extension"], true);
         assert_eq!(collection["resources"].as_array().unwrap().len(), 1);
         assert_eq!(collection["resources"][0]["id"], "keep-me");
+
+        let restored = service.undo_resource_edit(&opened.handle).unwrap();
+        assert!(restored.conflict.is_none());
+        let collection: Value = serde_json::from_slice(
+            &fs::read(root.join("components/components.collection.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(collection["resources"].as_array().unwrap().len(), 2);
+        assert_eq!(collection["resources"][0]["id"], "remove-me");
+
+        let removed = service.redo_resource_edit(&opened.handle).unwrap();
+        assert!(removed.conflict.is_none());
+        let collection: Value = serde_json::from_slice(
+            &fs::read(root.join("components/components.collection.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(collection["resources"].as_array().unwrap().len(), 1);
+        assert_eq!(collection["resources"][0]["id"], "keep-me");
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn standalone_resource_deletion_supports_safe_undo_redo_and_conflict_review() {
+        let root = temp_dir("delete_resource_history");
+        let service = VaultService::default();
+        let opened = service.initialize_vault(&root, manifest()).unwrap();
+        let created = service
+            .create_resource(
+                &opened.handle,
+                serde_json::json!({
+                    "kind": "component", "id": "undo-me", "name": "Undo me", "children": []
+                }),
+            )
+            .unwrap();
+        let resource = service
+            .read_resource(&opened.handle, &created.identity)
+            .unwrap();
+        let path = root.join(&resource.relative_path);
+        let original = fs::read(&path).unwrap();
+
+        let deleted = service
+            .delete_resource(&opened.handle, &resource.identity, &resource.fingerprint)
+            .unwrap();
+        assert!(deleted.can_undo);
+        assert!(!path.exists());
+
+        let undone = service.undo_resource_edit(&opened.handle).unwrap();
+        assert!(undone.conflict.is_none());
+        assert_eq!(fs::read(&path).unwrap(), original);
+        assert!(undone.snapshot.can_redo);
+
+        let redone = service.redo_resource_edit(&opened.handle).unwrap();
+        assert!(redone.conflict.is_none());
+        assert!(!path.exists());
+        assert!(redone.snapshot.can_undo);
+
+        let external = br#"{"kind":"component","id":"undo-me","name":"External"}"#;
+        fs::write(&path, external).unwrap();
+        let conflict = service.undo_resource_edit(&opened.handle).unwrap();
+        assert!(conflict.conflict.is_some());
+        assert_eq!(fs::read(&path).unwrap(), external);
+        assert!(
+            !conflict
+                .snapshot
+                .resources
+                .iter()
+                .any(|item| { item.identity == "component:undo-me" && item.name == "Undo me" })
+        );
+
         let _ = fs::remove_dir_all(root);
     }
 

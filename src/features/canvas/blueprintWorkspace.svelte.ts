@@ -3536,7 +3536,7 @@ export function createBlueprintWorkspaceController(isActive: () => boolean) {
       : "";
     if (
       !window.confirm(
-        `Permanently delete ${target.kind} “${target.name}”?${warning}`,
+        `Delete ${target.kind} “${target.name}”? Undo is available until this vault is closed.${warning}`,
       )
     )
       return;

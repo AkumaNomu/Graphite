@@ -286,7 +286,7 @@ The resource rail now includes closable vertical tabs for open resources. Asset 
 
 Replacement must retain the asset path's image format so metadata continues to resolve the correct MIME type. Other raster/SVG formats are rejected rather than writing bytes under a misleading extension.
 
-The local session now persists up to 16 open resource tabs and an individual graph viewport for each tab; Rust validates identities, tab uniqueness/count, and finite viewport bounds on both reads and writes. Resource-file patches and resource creation have a 50-entry in-process undo/redo stack. Patch inverses compare fingerprints and use atomic writes; creation undo checks the exact created bytes before removal, and redo uses exclusive file creation. Unexpected changes or path collisions create recovery records and do not overwrite external files. This edit history is scoped to the open session and is not persisted across restart; general resource deletion is not exposed.
+The local session now persists up to 16 open resource tabs and an individual graph viewport for each tab; Rust validates identities, tab uniqueness/count, and finite viewport bounds on both reads and writes. Resource-file patches, creation, and deletion have a 50-entry in-process undo/redo stack. Patch inverses compare fingerprints and use atomic writes; creation and deletion replay checks expected bytes and uses exclusive file creation when restoring. Unexpected changes or path collisions create recovery records and do not overwrite external files. This edit history is scoped to the open session and is not persisted across restart.
 
 In an open vault, `Ctrl+K` / `Cmd+K` now opens a keyboard-searchable palette for resources, graph lenses, focus toggling, and patch undo/redo. Resource navigation still uses the existing per-tab viewport and session persistence.
 
@@ -431,6 +431,6 @@ Collection rows in component Base outlines can use the collection editor, includ
 
 Page component instances can bind or reset a declared component state to a declared page state. Component collections can edit filters against their owning component states. Windows interaction review remains outstanding.
 
-Resource deletion uses a dedicated vault command. It rechecks the indexed fingerprint and vault containment immediately before removal, removes collection members while preserving their siblings and envelope fields, blocks deleting the manifest entry page, and preserves inbound references so they surface as missing-reference diagnostics. This initial deletion path is permanent and outside undo history.
+Resource deletion uses a dedicated vault command. It rechecks the indexed fingerprint and vault containment immediately before removal, removes collection members while preserving their siblings and envelope fields, blocks deleting the manifest entry page, and preserves inbound references so they surface as missing-reference diagnostics. Deletion now joins the open-session undo/redo history; file identity and expected content are checked during replay, and unexpected external content is preserved in conflict recovery.
 
 The canvas left component rail owns board-layer visibility controls and the project settings disclosure; presentation state remains local to the current workspace session.
