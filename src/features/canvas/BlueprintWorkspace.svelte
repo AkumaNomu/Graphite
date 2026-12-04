@@ -1083,7 +1083,7 @@
     contextMenu = null;
     boardRowMenu = null;
     zoomMenuOpen = false;
-    if (quickCreateOpen) controller.quickCreateOpen = false;
+    if (quickCreateOpen) controller.cancelQuickCreate();
     if (
       controller.connectionPicker &&
       !conflictReview &&
@@ -6249,7 +6249,7 @@
         onkeydown={(event) => {
           if (event.key === "Escape") {
             event.preventDefault();
-            controller.quickCreateOpen = false;
+            controller.cancelQuickCreate();
             return;
           }
           if (event.key !== "Tab") return;
@@ -6282,7 +6282,7 @@
             type="button"
             class="inspector-close"
             aria-label="Cancel resource creation"
-            onclick={() => (controller.quickCreateOpen = false)}>×</button
+            onclick={controller.cancelQuickCreate}>×</button
           >
         </div>
         <label>
@@ -6308,7 +6308,7 @@
           <button
             type="button"
             class="quiet-button"
-            onclick={() => (controller.quickCreateOpen = false)}>Cancel</button
+            onclick={controller.cancelQuickCreate}>Cancel</button
           >
           <button
             type="submit"

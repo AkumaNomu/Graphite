@@ -3,6 +3,10 @@ import {
   projectPageFlow,
 } from "../../lib/atlas-vault/pageFlowCore.ts";
 import {
+  arrangeAtlasBoard,
+  projectArrangementInputs,
+} from "../../lib/atlas-vault/boardArrangeCore.ts";
+import {
   containingBoardFrame,
   collapsedAncestor,
   fitFrameToContents,
@@ -141,10 +145,12 @@ import {
   redoBlueprintResourceEdit,
   saveBlueprintLayout,
   saveBlueprintBoard,
+  commitBlueprintBoardArrangement,
   setBlueprintEntryPage,
   saveBlueprintSession,
   type BlueprintConflictReview,
   type BlueprintBoardRead,
+  type BlueprintBoard,
   type BlueprintResource,
   type BlueprintStagedOperationReview,
   type BlueprintSavedView,
@@ -154,7 +160,7 @@ import {
   type BlueprintVaultSnapshot,
 } from "../../lib/ipc/vault.ts";
 
-export function createBlueprintWorkspaceController() {
+export function createBlueprintWorkspaceController(isActive: () => boolean) {
   type AtlasLocation = {
     readonly scope: AtlasScope;
     readonly identity: string;
@@ -276,6 +282,7 @@ export function createBlueprintWorkspaceController() {
   let newResourceName = $state("");
   let newResourceRoute = $state("");
   let quickCreateNameInput: HTMLInputElement | undefined = $state();
+  let quickCreateReturnFocus: HTMLElement | null = null;
   let newComponentCategory = $state("navigation");
   let newComponentPurpose = $state("");
   let newResourceKind = $state("page");
@@ -329,7 +336,9 @@ export function createBlueprintWorkspaceController() {
     deriveAtlasCollections(snapshot?.resources ?? []),
   );
   const currentCollectionResources = $derived(
-    atlasScope !== "overview" && atlasScope !== "composition"
+    atlasScope !== "overview" &&
+      atlasScope !== "composition" &&
+      atlasScope !== "settings"
       ? resourcesInAtlasCollection(snapshot?.resources ?? [], atlasScope)
       : [],
   );
@@ -487,7 +496,20 @@ export function createBlueprintWorkspaceController() {
   let layoutSaveTimer: ReturnType<typeof setTimeout> | null = null;
   let boardSaveTimer: ReturnType<typeof setTimeout> | null = null;
   let boardRead = $state<BlueprintBoardRead | null>(null);
-  const boardFrames = $derived(boardRead?.board.frames ?? []);
+  let arrangement = $state.raw<{
+    board: BlueprintBoard;
+    handle: string;
+    revision: number;
+    fingerprint: string | null;
+    camera: { zoom: number; panX: number; panY: number };
+  } | null>(null);
+  let arrangingBoard = $state(false);
+  const boardFrames = $derived(
+    arrangement?.board.frames ?? boardRead?.board.frames ?? [],
+  );
+  const displayedBoardPositions = $derived(
+    arrangement?.board.positions ?? layoutPositions,
+  );
   let boardDirty = false;
   let boardBlocked = false;
   let boardSavePromise: Promise<boolean> | null = null;
@@ -620,8 +642,10 @@ export function createBlueprintWorkspaceController() {
             {
               identity: `scope:${atlasScope}`,
               name:
-                ATLAS_COLLECTIONS.find((item) => item.id === atlasScope)
-                  ?.name ?? atlasScope,
+                atlasScope === "settings"
+                  ? "Settings"
+                  : (ATLAS_COLLECTIONS.find((item) => item.id === atlasScope)
+                      ?.name ?? atlasScope),
             },
             ...(selected ? [selected] : []),
           ],
@@ -824,7 +848,7 @@ export function createBlueprintWorkspaceController() {
       ? projectPageFlow(
           snapshot?.resources ?? [],
           snapshot?.entry ?? undefined,
-          { ...autoBoardPositions, ...layoutPositions },
+          { ...autoBoardPositions, ...displayedBoardPositions },
           expandedBoardRows,
           pageNodeMode,
         )
@@ -835,12 +859,13 @@ export function createBlueprintWorkspaceController() {
       snapshot?.resources ?? [],
       pageFlow?.nodes ?? [],
       boardFrames,
-      layoutPositions,
+      displayedBoardPositions,
       autoBoardPositions,
     ),
   );
   $effect(() => {
-    if (!boardPresentationReady || !snapshot || !pageFlow) return;
+    if (arrangement || !boardPresentationReady || !snapshot || !pageFlow)
+      return;
     const next = { ...supplementaryProjection.remembered };
     for (const node of pageFlow.nodes) {
       if (!layoutPositions[node.page.identity] && !next[node.page.identity])
@@ -859,7 +884,9 @@ export function createBlueprintWorkspaceController() {
               boardRead?.board.positions[card.resource.identity]?.parentFrameId,
               collapsedFrames,
             ) &&
-            (!graphFocus || card.resource.identity === selectedIdentity) &&
+            (arrangement ||
+              !graphFocus ||
+              card.resource.identity === selectedIdentity) &&
             (card.resource.identity === selectedIdentity ||
               (card.x * graphZoom + graphPanX < graphViewportSize.width + 100 &&
                 (card.x + card.width) * graphZoom + graphPanX > -100 &&
@@ -874,7 +901,9 @@ export function createBlueprintWorkspaceController() {
   const visiblePageFlow = $derived.by(() => {
     if (!pageFlow) return null;
     const neighborhood =
-      graphFocus && selectedIdentity ? new Set([selectedIdentity]) : null;
+      !arrangement && graphFocus && selectedIdentity
+        ? new Set([selectedIdentity])
+        : null;
     if (neighborhood) {
       for (const edge of pageFlow.edges) {
         if (edge.source === selectedIdentity) neighborhood.add(edge.target);
@@ -1289,6 +1318,7 @@ export function createBlueprintWorkspaceController() {
 
   onMount(() => {
     const handleShortcut = (event: KeyboardEvent) => {
+      if (!isActive() || arrangement) return;
       if (
         event.key === "Escape" &&
         (graphNodeDrag || frameDrag || frameResize)
@@ -1371,7 +1401,9 @@ export function createBlueprintWorkspaceController() {
         !boardElementTarget &&
         !connectionPicker &&
         !conflictReview &&
-        !["design", "assets", "components", "composition"].includes(atlasScope)
+        !["design", "assets", "components", "composition", "settings"].includes(
+          atlasScope,
+        )
       ) {
         const target = event.target as HTMLElement | null;
         if (
@@ -1438,6 +1470,7 @@ export function createBlueprintWorkspaceController() {
           if (event.key.toLowerCase() === "m") {
             event.preventDefault();
             minimapOpen = !minimapOpen;
+            scheduleSessionSave();
             return;
           }
         }
@@ -1469,7 +1502,12 @@ export function createBlueprintWorkspaceController() {
           n: "note",
         };
         const tool = toolKeys[event.key.toLowerCase()];
-        if (tool && snapshot && atlasScope !== "components") {
+        if (
+          tool &&
+          snapshot &&
+          atlasScope !== "components" &&
+          atlasScope !== "settings"
+        ) {
           event.preventDefault();
           setCanvasTool(tool);
         }
@@ -1542,6 +1580,10 @@ export function createBlueprintWorkspaceController() {
     boardPoint?: { readonly x: number; readonly y: number },
   ): void {
     if (!snapshot) return;
+    quickCreateReturnFocus =
+      document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : null;
     newResourceKind =
       requestedKind === "overlay" || requestedKind === "component"
         ? requestedKind
@@ -1552,6 +1594,13 @@ export function createBlueprintWorkspaceController() {
     error = null;
     quickCreateOpen = true;
     void tick().then(() => quickCreateNameInput?.focus());
+  }
+
+  function cancelQuickCreate(): void {
+    quickCreateOpen = false;
+    const returnFocus = quickCreateReturnFocus;
+    quickCreateReturnFocus = null;
+    void tick().then(() => returnFocus?.focus());
   }
 
   function scopeForResourceKind(kind: string): AtlasScope {
@@ -1582,13 +1631,13 @@ export function createBlueprintWorkspaceController() {
     selectedIdentity = location.identity;
     inspectorOpen = Boolean(location.identity);
     selectedCollectionId =
-      location.scope === "overview"
+      location.scope === "overview" || location.scope === "settings"
         ? ""
         : location.scope === "composition"
           ? "pages"
           : location.scope;
     graphLens =
-      location.scope === "overview"
+      location.scope === "overview" || location.scope === "settings"
         ? "overview"
         : location.scope === "composition" || location.scope === "layouts"
           ? "composition"
@@ -1599,7 +1648,11 @@ export function createBlueprintWorkspaceController() {
     graphZoom = viewport?.zoom ?? 1;
     graphPanX = viewport?.panX ?? 0;
     graphPanY = viewport?.panY ?? 0;
-    if (location.scope !== "overview" && location.scope !== "composition") {
+    if (
+      location.scope !== "overview" &&
+      location.scope !== "composition" &&
+      location.scope !== "settings"
+    ) {
       selectedCollectionId = location.scope;
       if (!atlasScopeTabs.includes(location.scope)) {
         atlasScopeTabs = [...atlasScopeTabs, location.scope].slice(-12);
@@ -1630,9 +1683,24 @@ export function createBlueprintWorkspaceController() {
       scope !== "overview" &&
       scope !== "pages" &&
       scope !== "composition" &&
-      scope !== "components"
+      scope !== "components" &&
+      scope !== "settings"
     )
       return;
+    if (scope === "settings") {
+      if (atlasScope === "settings") return;
+      rememberAtlasLocation();
+      atlasBackHistory = [
+        ...atlasBackHistory,
+        { scope: atlasScope, identity: selectedIdentity },
+      ].slice(-40);
+      atlasForwardHistory = [];
+      restoreAtlasLocation({ scope: "settings", identity: "" });
+      selectedCollectionId = "";
+      graphFocus = false;
+      inspectorOpen = false;
+      return;
+    }
     if (scope === "overview") {
       if (atlasScope === "overview" && !selectedIdentity) return;
       rememberAtlasLocation();
@@ -3129,13 +3197,21 @@ export function createBlueprintWorkspaceController() {
     atlasForwardHistory = [];
     atlasScope = scope;
     selectedCollectionId =
-      scope === "overview" ? "" : scope === "composition" ? "pages" : scope;
+      scope === "overview" || scope === "settings"
+        ? ""
+        : scope === "composition"
+          ? "pages"
+          : scope;
     const tabScope = scope === "composition" ? "pages" : scope;
-    if (tabScope !== "overview" && !atlasScopeTabs.includes(tabScope)) {
+    if (
+      tabScope !== "overview" &&
+      tabScope !== "settings" &&
+      !atlasScopeTabs.includes(tabScope)
+    ) {
       atlasScopeTabs = [...atlasScopeTabs, tabScope].slice(-12);
     }
     graphLens =
-      scope === "overview"
+      scope === "overview" || scope === "settings"
         ? "overview"
         : scope === "composition" || scope === "layouts"
           ? "composition"
@@ -4423,6 +4499,7 @@ export function createBlueprintWorkspaceController() {
 
   function fitPageNodes(
     nodes: readonly { x: number; y: number; height: number; width?: number }[],
+    persist = true,
   ): void {
     if (nodes.length) {
       let left = Infinity;
@@ -4447,13 +4524,13 @@ export function createBlueprintWorkspaceController() {
         60 + (width - (right - left) * graphZoom) / 2 - left * graphZoom;
       graphPanY =
         110 + (height - (bottom - top) * graphZoom) / 2 - top * graphZoom;
-      scheduleSessionSave();
+      if (persist) scheduleSessionSave();
       return;
     }
     graphZoom = 1;
     graphPanX = 0;
     graphPanY = 0;
-    scheduleSessionSave();
+    if (persist) scheduleSessionSave();
   }
 
   function fitGraphSelection(): void {
@@ -4507,6 +4584,158 @@ export function createBlueprintWorkspaceController() {
     await tick();
     await addPagePrimitive();
     canvasTool = "select";
+  }
+
+  const canArrangeBoard = $derived(
+    atlasScope === "overview" &&
+      !!boardRead &&
+      !boardBlocked &&
+      !arrangingBoard &&
+      !graphNodeDrag &&
+      !frameDrag &&
+      !frameResize &&
+      (pageFlow?.nodes.length ?? 0) +
+        supplementaryProjection.cards.length +
+        boardFrames.length >
+        1,
+  );
+
+  async function previewBoardArrangement(): Promise<boolean> {
+    if (!canArrangeBoard || arrangement || !snapshot) return false;
+    const handle = snapshot.handle;
+    arrangingBoard = true;
+    try {
+      if (
+        !(await flushBoardSave()) ||
+        !boardRead ||
+        snapshot?.handle !== handle ||
+        atlasScope !== "overview" ||
+        !pageFlow ||
+        graphNodeDrag ||
+        frameDrag ||
+        frameResize
+      )
+        return false;
+      const source = currentBoardDraft();
+      const flow = pageFlow;
+      const { cards, wires } = projectArrangementInputs(
+        flow,
+        supplementaryProjection.cards,
+        snapshot.resources,
+      );
+      const board = arrangeAtlasBoard(
+        source,
+        cards,
+        wires,
+        flow.entry,
+        graphViewportSize.width / Math.max(1, graphViewportSize.height),
+      );
+      if (!board) {
+        refreshNotice =
+          "The arranged board would exceed the canvas size limit.";
+        return false;
+      }
+      arrangement = {
+        board,
+        handle,
+        revision: snapshot.revision,
+        fingerprint: boardRead.fingerprint,
+        camera: { zoom: graphZoom, panX: graphPanX, panY: graphPanY },
+      };
+      fitPageNodes(
+        [
+          ...cards
+            .filter(
+              (card) =>
+                !collapsedAncestor(
+                  board.frames,
+                  board.positions[card.identity]?.parentFrameId,
+                  collapsedFrames,
+                ),
+            )
+            .map((card) => ({ ...card, ...board.positions[card.identity] })),
+          ...board.frames.filter(
+            (frame) =>
+              !collapsedAncestor(
+                board.frames,
+                frame.parentFrameId,
+                collapsedFrames,
+              ),
+          ),
+        ],
+        false,
+      );
+      return true;
+    } catch (cause) {
+      error = classifyError(cause, { source: "vault:preview-auto-arrange" });
+      return false;
+    } finally {
+      arrangingBoard = false;
+    }
+  }
+
+  function cancelBoardArrangement(): void {
+    if (!arrangement || arrangingBoard) return;
+    const camera = arrangement.camera;
+    arrangement = null;
+    graphZoom = camera.zoom;
+    graphPanX = camera.panX;
+    graphPanY = camera.panY;
+  }
+
+  async function applyBoardArrangement(): Promise<void> {
+    const preview = arrangement;
+    if (!preview || arrangingBoard) return;
+    if (
+      snapshot?.handle !== preview.handle ||
+      snapshot.revision !== preview.revision ||
+      boardRead?.fingerprint !== preview.fingerprint ||
+      boardDirty ||
+      boardBlocked
+    ) {
+      cancelBoardArrangement();
+      refreshNotice = "The vault changed. Preview Auto Arrange again.";
+      return;
+    }
+    arrangingBoard = true;
+    error = null;
+    try {
+      const result = await commitBlueprintBoardArrangement(
+        preview.handle,
+        preview.board,
+        preview.fingerprint,
+      );
+      if (snapshot?.handle !== preview.handle) return;
+      if (result.snapshot.revision >= snapshot.revision)
+        snapshot = result.snapshot;
+      if (result.stagedOperation?.status === "complete") {
+        await refreshBoard(preview.handle);
+        arrangement = null;
+        scheduleSessionSave();
+        refreshNotice =
+          "Board arranged. Use Undo to restore the previous layout.";
+      } else {
+        arrangement = null;
+        graphZoom = preview.camera.zoom;
+        graphPanX = preview.camera.panX;
+        graphPanY = preview.camera.panY;
+        if (result.conflict) {
+          boardBlocked = true;
+          await compareConflict(result.conflict.id);
+        } else if (result.stagedOperation) {
+          await inspectStagedOperation(result.stagedOperation.id, 0);
+        }
+      }
+    } catch (cause) {
+      error = classifyError(cause, { source: "vault:auto-arrange" });
+      arrangement = null;
+      graphZoom = preview.camera.zoom;
+      graphPanX = preview.camera.panX;
+      graphPanY = preview.camera.panY;
+      await refreshBoard(preview.handle);
+    } finally {
+      arrangingBoard = false;
+    }
   }
 
   function arrangeSelection(): void {
@@ -5747,7 +5976,11 @@ export function createBlueprintWorkspaceController() {
         const nextTargetIndex = result.findIndex(
           (item) => item.id === targetId,
         );
-        result.splice(nextTargetIndex, 0, source);
+        result.splice(
+          nextTargetIndex + (sourceIndex < targetIndex ? 1 : 0),
+          0,
+          source,
+        );
         return result;
       }
       for (let index = 0; index < items.length; index += 1) {
@@ -6075,6 +6308,14 @@ export function createBlueprintWorkspaceController() {
       resourceViewports = { ...session.resourceViewports };
       expandedBoardRows = { ...session.expandedRows };
       collapsedFrames = { ...session.collapsedFrames };
+      pageNodeMode = session.boardPreferences?.pageMode ?? "structural";
+      minimapOpen = session.boardPreferences?.minimap ?? false;
+      boardLayers = {
+        navigation: session.boardPreferences?.navigation ?? true,
+        conditions: session.boardPreferences?.conditions ?? true,
+        components: session.boardPreferences?.components ?? true,
+        assets: session.boardPreferences?.assets ?? false,
+      };
       openResourceTabs = session.openTabs.filter((identity) =>
         snapshot?.resources.some((resource) => resource.identity === identity),
       );
@@ -6133,17 +6374,25 @@ export function createBlueprintWorkspaceController() {
       const tabs = openResourceTabs
         .filter((identity) => available.has(identity))
         .slice(-16);
-      void saveBlueprintSession(snapshot.handle, {
-        version: 1,
+      const camera = arrangement?.camera ?? {
         zoom: graphZoom,
         panX: graphPanX,
         panY: graphPanY,
+      };
+      void saveBlueprintSession(snapshot.handle, {
+        version: 1,
+        ...camera,
         selectedIdentity: available.has(selectedIdentity)
           ? selectedIdentity
           : null,
         openTabs: tabs,
         expandedRows: expandedBoardRows,
         collapsedFrames,
+        boardPreferences: {
+          pageMode: pageNodeMode,
+          minimap: minimapOpen,
+          ...boardLayers,
+        },
         resourceViewports: Object.fromEntries(
           tabs.flatMap((identity) => {
             const viewport = resourceViewports[identity];
@@ -7218,6 +7467,7 @@ export function createBlueprintWorkspaceController() {
     set newResourceRoute(value: string) {
       newResourceRoute = value;
     },
+    cancelQuickCreate,
     get quickCreateNameInput() {
       return quickCreateNameInput;
     },
@@ -7304,18 +7554,21 @@ export function createBlueprintWorkspaceController() {
     },
     set minimapOpen(value: typeof minimapOpen) {
       minimapOpen = value;
+      scheduleSessionSave();
     },
     get pageNodeMode() {
       return pageNodeMode;
     },
     set pageNodeMode(value: typeof pageNodeMode) {
       pageNodeMode = value;
+      scheduleSessionSave();
     },
     get boardLayers() {
       return boardLayers;
     },
     set boardLayers(value: typeof boardLayers) {
       boardLayers = value;
+      scheduleSessionSave();
     },
     get graphZoom() {
       return graphZoom;
@@ -7942,6 +8195,18 @@ export function createBlueprintWorkspaceController() {
     alignPageSelection,
     distributePageSelection,
     arrangeSelection,
+    get canArrangeBoard() {
+      return canArrangeBoard;
+    },
+    get arrangementOpen() {
+      return arrangement !== null;
+    },
+    get arrangingBoard() {
+      return arrangingBoard;
+    },
+    previewBoardArrangement,
+    cancelBoardArrangement,
+    applyBoardArrangement,
     toggleGraphFocus,
     toggleGroupSelectionMode,
     activateGraphNode,
