@@ -732,8 +732,7 @@
   let newInteractionAction = $derived(controller.newInteractionAction);
   let newInteractionSource = $derived(controller.newInteractionSource);
   let newInteractionTarget = $derived(controller.newInteractionTarget);
-  let newResourceId = $derived(controller.newResourceId);
-  let newResourceName = $derived(controller.newResourceName);
+
   let newSavedViewName = $derived(controller.newSavedViewName);
   let newVisualGroupName = $derived(controller.newVisualGroupName);
   let openTabs = $derived(controller.openTabs);
@@ -6244,7 +6243,9 @@
     <div class="quick-create-backdrop" role="presentation">
       <form
         class="quick-create-dialog"
-        aria-label="Create blueprint resource"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="quick-create-title"
         onsubmit={(event) => {
           event.preventDefault();
           void createResource();
@@ -6253,9 +6254,7 @@
         <div class="quick-create-heading">
           <div>
             <span class="eyebrow">NEW RESOURCE</span>
-            <h2>
-              Create {controller.newResourceKind}
-            </h2>
+            <h2 id="quick-create-title">Create {controller.newResourceKind}</h2>
           </div>
           <button
             type="button"
@@ -6283,9 +6282,6 @@
             />
           </label>
         {/if}
-        <p class="quick-create-path">
-          ID · {newResourceId || "created from name"}
-        </p>
         <div class="quick-create-actions">
           <button
             type="button"
@@ -6295,7 +6291,8 @@
           <button
             type="submit"
             class="primary-button compact"
-            disabled={!newResourceName.trim() || !newResourceId}>Create</button
+            disabled={!controller.newResourceName.trim() ||
+              !controller.newResourceId}>Create</button
           >
         </div>
       </form>
