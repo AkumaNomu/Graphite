@@ -1,6 +1,7 @@
 pub mod diagnostics;
 pub mod diagrams;
 pub mod documents;
+pub mod fonts;
 pub mod notes;
 pub mod projects;
 pub mod search;

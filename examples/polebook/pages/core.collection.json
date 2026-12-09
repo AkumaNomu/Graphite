@@ -8,15 +8,6 @@
       "children": [
         {
           "component": {
-            "id": "nav-bar",
-            "kind": "component"
-          },
-          "id": "instance-mx0ygkyg-1",
-          "name": "Nav Bar",
-          "props": {}
-        },
-        {
-          "component": {
             "id": "top-bar",
             "kind": "component"
           },
@@ -26,12 +17,41 @@
         },
         {
           "component": {
-            "id": "profile",
+            "id": "feed-filter-tabs",
             "kind": "component"
           },
-          "id": "instance-mx0yzbcu-1",
-          "name": "Profile",
+          "id": "instance-feed-filters",
+          "name": "Feed Filter Tabs",
+          "props": {},
+          "variantId": "all"
+        },
+        {
+          "component": {
+            "id": "feed-event-card",
+            "kind": "component"
+          },
+          "id": "instance-feed-event",
+          "name": "Event Feed Card",
           "props": {}
+        },
+        {
+          "component": {
+            "id": "feed-post-card",
+            "kind": "component"
+          },
+          "id": "instance-feed-post",
+          "name": "Post Feed Card",
+          "props": {}
+        },
+        {
+          "component": {
+            "id": "nav-bar",
+            "kind": "component"
+          },
+          "id": "instance-mx0ygkyg-1",
+          "name": "Nav Bar",
+          "props": {},
+          "variantId": "home"
         }
       ],
       "compositionMode": "components-only",
@@ -55,6 +75,10 @@
       "id": "home",
       "kind": "page",
       "name": "Home",
+      "prompts": [
+        "sadsa",
+        "sadsa"
+      ],
       "purpose": "Campus home feed showing announcements, upcoming events, and quick discovery links.",
       "route": "/",
       "sourcePath": "components/pages/home.tsx",
@@ -64,7 +88,36 @@
           "name": "Home feed",
           "summary": "Displays campus updates, featured events, and recent posts."
         }
-      ]
+      ],
+      "presentation": "page"
+    },
+    {
+      "access": "public",
+      "children": [
+        {
+          "component": {
+            "id": "top-bar",
+            "kind": "component"
+          },
+          "id": "instance-discover-top",
+          "name": "Top Bar",
+          "props": {}
+        },
+        {
+          "component": {
+            "id": "nav-bar",
+            "kind": "component"
+          },
+          "id": "instance-discover-nav",
+          "name": "Nav Bar",
+          "props": {}
+        }
+      ],
+      "id": "discover",
+      "kind": "page",
+      "name": "Discover",
+      "purpose": "Explore campus clubs, businesses, and community listings.",
+      "route": "/discover"
     }
   ]
 }

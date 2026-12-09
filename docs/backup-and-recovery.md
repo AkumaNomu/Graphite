@@ -13,7 +13,7 @@ Graphite separates configuration, SQLite metadata, app-owned files, caches, and 
 1. Open **Settings** -> **Storage & Index**.
 2. Click **Export Backup…** and choose a `.json` destination.
 3. Graphite writes an atomic schema-versioned bundle (`schemaVersion: 1`) containing:
-   - `settings.json` preferences (`appearance`, `layout`, `shortcuts`, integrations).
+   - `settings.json` preferences (`layout`, `shortcuts`, integrations). Legacy `appearance` fields are ignored on restore.
    - Projects, directories, resources, tasks, sticky notes, and recent document entries.
    - Full text contents of app-owned Markdown/text documents in `documents/` (`<= 5 MiB` per file).
    - `externalLinkedPaths`: an explicit manifest of external file/directory paths referenced by your projects that were **not** copied into the bundle.

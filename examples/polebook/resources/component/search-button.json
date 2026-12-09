@@ -1,5 +1,21 @@
 {
-  "children": [],
+  "children": [
+    {
+      "action": {
+        "target": {
+          "id": "search",
+          "kind": "page"
+        },
+        "type": "navigate"
+      },
+      "id": "search-trigger",
+      "props": {
+        "icon": "search",
+        "label": "Search"
+      },
+      "type": "iconButton"
+    }
+  ],
   "id": "search-button",
   "kind": "component",
   "name": "Search Button"

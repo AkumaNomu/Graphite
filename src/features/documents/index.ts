@@ -3,12 +3,11 @@ import DocumentsView from "./DocumentsView.svelte";
 
 export const documentsFeature: FeatureDefinition<"documents"> = {
   id: "documents",
-  name: "Documents",
-  description: "Open, view, edit, and organize Markdown and text files",
+  name: "Typeset",
+  description: "Read Markdown, text, and PDF files",
   nav: {
-    label: "Documents",
-    order: 15,
-    shortcutHint: "Alt+3",
+    label: "Typeset",
+    order: 2,
   },
   view: DocumentsView,
 };

@@ -5,12 +5,12 @@ import {
 import {
   checkDocumentFileStatus,
   deleteRecoveryDraft,
-  listRecentDocuments,
   listRecoveryDrafts,
   listenFileDrops,
   loadWorkspaceSession,
   openDocumentExternally,
   openDocumentFile,
+  openPdfDocument,
   openRelativeDocumentFile,
   openStandaloneViewer,
   pickOpenDocumentPaths,
@@ -22,20 +22,20 @@ import {
   saveRecoveryDraft,
   saveWorkspaceSession,
 } from "../../lib/ipc/documents.ts";
+import { openProjectUrl } from "../../lib/ipc/projects.ts";
 import type {
   DocumentFileData,
-  RecentDocumentEntry,
   RecoveryDraftRecord,
 } from "../../lib/ipc/types.ts";
-import type { OutlineHeading } from "../../lib/renderer/types.ts";
 import {
   closeTabById,
   createUntitledTab,
+  duplicateTab as duplicateDocumentTab,
   insertOrActivateTab,
   markTabSaved,
   reorderTabs,
+  setTabPinned,
   updateTabContent,
-  updateTabMode,
   type ClosedTabSnapshot,
   type DocumentTab,
   type DocumentViewMode,
@@ -48,50 +48,25 @@ function nextTabId(): string {
   return `doc_tab_${Date.now().toString(36)}_${tabIdCounter++}`;
 }
 
-export function createDocumentsController() {
+export function createDocumentsController(isActive: () => boolean) {
   let tabs = $state<DocumentTab[]>([]);
   let activeId = $state<string | null>(null);
-  let recentDocuments = $state<RecentDocumentEntry[]>([]);
   let recentlyClosed = $state<ClosedTabSnapshot[]>([]);
-  let outline = $state<readonly OutlineHeading[]>([]);
-  let previewContent = $state<string>("");
   let error = $state<StructuredError | null>(null);
   let statusMessage = $state<string | null>(null);
   let loading = $state(false);
   let initialized = $state(false);
+  let savingTabId = $state<string | null>(null);
 
-  let readingWidth = $state<"narrow" | "comfortable" | "wide">("comfortable");
-  let showOutline = $state(true);
-  let distractionFree = $state(false);
-  let wordWrap = $state(true);
-  let editorFontSize = $state(14);
   let pendingCloseTabId = $state<string | null>(null);
+  let pendingCloseTabIds = $state<string[] | null>(null);
 
-  let previewDebounce: ReturnType<typeof setTimeout> | null = null;
-  let recoveryDebounce: ReturnType<typeof setTimeout> | null = null;
+  const recoveryTimers = new Map<string, ReturnType<typeof setTimeout>>();
   let sessionDebounce: ReturnType<typeof setTimeout> | null = null;
   let unlistenDrops: (() => void) | null = null;
 
   const activeTab = $derived(tabs.find((t) => t.id === activeId) ?? null);
   const hasDirtyTabs = $derived(tabs.some((t) => t.dirty));
-
-  function syncPreviewImmediate(content: string): void {
-    if (previewDebounce !== null) {
-      clearTimeout(previewDebounce);
-      previewDebounce = null;
-    }
-    previewContent = content;
-  }
-
-  function schedulePreview(content: string): void {
-    if (previewDebounce !== null) {
-      clearTimeout(previewDebounce);
-    }
-    previewDebounce = setTimeout(() => {
-      previewDebounce = null;
-      previewContent = content;
-    }, 180);
-  }
 
   function scheduleSessionSave(): void {
     if (sessionDebounce !== null) {
@@ -104,32 +79,42 @@ export function createDocumentsController() {
         path: tab.path,
         title: tab.title,
         mode: tab.mode,
+        pinned: tab.pinned,
         sortOrder: index,
         isActive: tab.id === activeId,
       }));
-      void saveWorkspaceSession(records).catch(() => {});
+      void saveWorkspaceSession(records).catch((err) => {
+        error = classifyError(err, { source: "feature:documents:session" });
+      });
     }, 250);
   }
 
   function scheduleRecoverySave(tab: DocumentTab): void {
-    if (recoveryDebounce !== null) {
-      clearTimeout(recoveryDebounce);
-    }
-    recoveryDebounce = setTimeout(() => {
-      recoveryDebounce = null;
-      if (!tab.dirty) {
-        void deleteRecoveryDraft(tab.id).catch(() => {});
-        return;
-      }
-      void saveRecoveryDraft({
-        tabId: tab.id,
-        path: tab.path,
-        title: tab.title,
-        content: tab.content,
-        lineEnding: tab.lineEnding,
-        hasBom: tab.hasBom,
-      }).catch(() => {});
-    }, 600);
+    clearRecoveryTimer(tab.id);
+    recoveryTimers.set(
+      tab.id,
+      setTimeout(() => {
+        recoveryTimers.delete(tab.id);
+        const write = tab.dirty
+          ? saveRecoveryDraft({
+              tabId: tab.id,
+              path: tab.path,
+              title: tab.title,
+              content: tab.content,
+              lineEnding: tab.lineEnding,
+              hasBom: tab.hasBom,
+            })
+          : deleteRecoveryDraft(tab.id);
+        void write.catch((err) => {
+          error = classifyError(err, { source: "feature:documents:recovery" });
+        });
+      }, 600),
+    );
+  }
+
+  function clearRecoveryTimer(id: string): void {
+    clearTimeout(recoveryTimers.get(id));
+    recoveryTimers.delete(id);
   }
 
   function fileToTab(
@@ -151,18 +136,41 @@ export function createDocumentsController() {
       readOnly: file.readOnly || file.isLarge,
       isLarge: file.isLarge,
       mode: file.isLarge ? "reading" : mode,
+      pinned: false,
       dirty: content !== file.content,
       externalConflict: false,
       missingOnDisk: false,
     };
   }
 
-  async function refreshRecent(): Promise<void> {
-    try {
-      recentDocuments = await listRecentDocuments(15);
-    } catch {
-      recentDocuments = [];
+  async function loadDocumentTab(
+    path: string,
+    id = nextTabId(),
+    mode: DocumentViewMode = "reading",
+    recovery?: RecoveryDraftRecord,
+  ): Promise<DocumentTab> {
+    if (/\.pdf$/i.test(path)) {
+      const pdf = await openPdfDocument(path);
+      return {
+        id,
+        path: pdf.path,
+        title: pdf.title,
+        content: "",
+        savedContent: "",
+        lineEnding: "lf",
+        hasBom: false,
+        fingerprint: pdf.fingerprint,
+        readOnly: true,
+        isLarge: true,
+        mode: "reading",
+        pinned: false,
+        dirty: false,
+        externalConflict: false,
+        missingOnDisk: false,
+        pdfDataUrl: pdf.dataUri,
+      };
     }
+    return fileToTab(await openDocumentFile(path), id, mode, recovery);
   }
 
   async function initialize(): Promise<void> {
@@ -186,8 +194,16 @@ export function createDocumentsController() {
 
         if (rec.path) {
           try {
-            const file = await openDocumentFile(rec.path);
-            restored.push(fileToTab(file, rec.id, mode, draft));
+            const restoredTab = await loadDocumentTab(
+              rec.path,
+              rec.id,
+              mode,
+              draft,
+            );
+            restored.push({
+              ...restoredTab,
+              pinned: rec.pinned,
+            });
             if (rec.isActive) restoredActive = rec.id;
           } catch {
             if (draft) {
@@ -203,6 +219,7 @@ export function createDocumentsController() {
                 readOnly: false,
                 isLarge: false,
                 mode,
+                pinned: rec.pinned,
                 dirty: true,
                 externalConflict: false,
                 missingOnDisk: true,
@@ -223,6 +240,7 @@ export function createDocumentsController() {
             readOnly: false,
             isLarge: false,
             mode,
+            pinned: false,
             dirty: true,
             externalConflict: false,
             missingOnDisk: false,
@@ -246,6 +264,7 @@ export function createDocumentsController() {
             readOnly: false,
             isLarge: false,
             mode: "split",
+            pinned: false,
             dirty: true,
             externalConflict: false,
             missingOnDisk: Boolean(draft.path),
@@ -255,15 +274,9 @@ export function createDocumentsController() {
 
       tabs = restored;
       activeId = restoredActive ?? restored[0]?.id ?? null;
-      if (activeTab) {
-        syncPreviewImmediate(activeTab.content);
-      }
 
-      await refreshRecent();
       unlistenDrops = await listenFileDrops((paths) => {
-        for (const p of paths) {
-          void openPath(p);
-        }
+        if (isActive()) for (const path of paths) void openPath(path);
       });
       initialized = true;
     } catch (err) {
@@ -279,7 +292,6 @@ export function createDocumentsController() {
     const result = insertOrActivateTab(tabs, tab);
     tabs = result.tabs;
     activeId = result.activeId;
-    syncPreviewImmediate(tab.content);
     scheduleSessionSave();
   }
 
@@ -289,7 +301,7 @@ export function createDocumentsController() {
     const cleanTitle = title.trim() || baseTab.title;
     const populated: DocumentTab = {
       ...baseTab,
-      title: cleanTitle.endsWith(".md") ? cleanTitle : `${cleanTitle}.md`,
+      title: /\.mdx?$/i.test(cleanTitle) ? cleanTitle : `${cleanTitle}.mdx`,
       content,
       savedContent: "",
       dirty: content.length > 0,
@@ -298,7 +310,7 @@ export function createDocumentsController() {
     const result = insertOrActivateTab(tabs, populated);
     tabs = result.tabs;
     activeId = result.activeId;
-    syncPreviewImmediate(content);
+    scheduleRecoverySave(populated);
     scheduleSessionSave();
   }
 
@@ -306,16 +318,10 @@ export function createDocumentsController() {
     error = null;
     loading = true;
     try {
-      const file = await openDocumentFile(path);
-      const tab = fileToTab(file);
+      const tab = await loadDocumentTab(path);
       const result = insertOrActivateTab(tabs, tab);
       tabs = result.tabs;
       activeId = result.activeId;
-      const current = tabs.find((t) => t.id === activeId);
-      if (current) {
-        syncPreviewImmediate(current.content);
-      }
-      await refreshRecent();
       scheduleSessionSave();
     } catch (err) {
       error = classifyError(err, { source: "feature:documents:open" });
@@ -345,9 +351,6 @@ export function createDocumentsController() {
       const result = insertOrActivateTab(tabs, tab);
       tabs = result.tabs;
       activeId = result.activeId;
-      const current = tabs.find((t) => t.id === activeId);
-      if (current) syncPreviewImmediate(current.content);
-      await refreshRecent();
       scheduleSessionSave();
     } catch (err) {
       error = classifyError(err, { source: "feature:documents:link" });
@@ -359,22 +362,52 @@ export function createDocumentsController() {
     if (!target) return;
     activeId = id;
     pendingCloseTabId = null;
-    syncPreviewImmediate(target.content);
     scheduleSessionSave();
     void checkExternalChange(target);
   }
 
-  function setMode(mode: DocumentViewMode): void {
-    if (!activeTab) return;
-    tabs = updateTabMode(tabs, activeTab.id, mode);
-    syncPreviewImmediate(activeTab.content);
+  function moveTab(fromId: string, toId: string): void {
+    const from = tabs.findIndex((tab) => tab.id === fromId);
+    const to = tabs.findIndex((tab) => tab.id === toId);
+    if (from < 0 || to < 0 || tabs[from]?.pinned !== tabs[to]?.pinned) return;
+    tabs = reorderTabs(tabs, from, to);
     scheduleSessionSave();
+  }
+
+  function pinTab(id: string): void {
+    const target = tabs.find((tab) => tab.id === id);
+    if (!target) return;
+    tabs = setTabPinned(tabs, id, !target.pinned);
+    scheduleSessionSave();
+  }
+
+  function duplicateActive(): void {
+    const source = activeTab;
+    if (!source) return;
+    const copy = duplicateDocumentTab(
+      source,
+      nextTabId(),
+      `Copy of ${source.title}`,
+    );
+    const result = insertOrActivateTab(tabs, copy);
+    tabs = result.tabs;
+    activeId = result.activeId;
+    scheduleRecoverySave(copy);
+    scheduleSessionSave();
+  }
+
+  function closeTabs(ids: readonly string[], force = false): void {
+    if (ids.some((id) => tabs.find((tab) => tab.id === id)?.dirty) && !force) {
+      pendingCloseTabIds = [...ids];
+      return;
+    }
+    for (const id of ids) requestCloseTab(id, true);
+    pendingCloseTabIds = null;
   }
 
   function editContent(nextContent: string): void {
     if (!activeTab || activeTab.readOnly) return;
     tabs = updateTabContent(tabs, activeTab.id, nextContent);
-    schedulePreview(nextContent);
     const updated = tabs.find((t) => t.id === activeTab.id);
     if (updated) {
       scheduleRecoverySave(updated);
@@ -386,7 +419,12 @@ export function createDocumentsController() {
     try {
       const st = await checkDocumentFileStatus(tab.path);
       tabs = tabs.map((t) => {
-        if (t.id !== tab.id) return t;
+        if (
+          t.id !== tab.id ||
+          t.path !== tab.path ||
+          t.fingerprint !== tab.fingerprint
+        )
+          return t;
         return {
           ...t,
           missingOnDisk: !st.exists,
@@ -402,98 +440,85 @@ export function createDocumentsController() {
   }
 
   async function saveActive(overwriteConflict = false): Promise<void> {
-    if (!activeTab) return;
+    if (!activeTab || activeTab.readOnly) return;
+    await saveTab(activeTab, false, overwriteConflict);
+  }
+
+  async function saveActiveAs(): Promise<void> {
+    if (!activeTab || activeTab.isLarge) return;
+    await saveTab(activeTab, true, false);
+  }
+
+  async function saveTab(
+    tab: DocumentTab,
+    saveAs: boolean,
+    overwriteConflict: boolean,
+  ): Promise<void> {
+    if (savingTabId) return;
+    savingTabId = tab.id;
     error = null;
     statusMessage = null;
-
-    let targetPath = activeTab.path;
-    if (!targetPath) {
-      try {
-        targetPath = await pickSaveDocumentPath(activeTab.title);
-      } catch (err) {
-        error = classifyError(err, { source: "feature:documents:saveDialog" });
-        return;
-      }
-      if (!targetPath) return;
-    }
-
     try {
+      const targetPath = saveAs
+        ? await pickSaveDocumentPath(tab.path ?? tab.title)
+        : (tab.path ?? (await pickSaveDocumentPath(tab.title)));
+      if (!targetPath) return;
+
       const saved = await saveDocumentFile({
         path: targetPath,
-        content: activeTab.content,
-        lineEnding: activeTab.lineEnding,
-        hasBom: activeTab.hasBom,
-        expectedFingerprint: activeTab.fingerprint,
-        overwriteConflict,
+        content: tab.content,
+        lineEnding: tab.lineEnding,
+        hasBom: tab.hasBom,
+        expectedFingerprint: saveAs ? null : tab.fingerprint,
+        overwriteConflict: saveAs || overwriteConflict,
       });
-
-      tabs = markTabSaved(tabs, activeTab.id, {
-        path: saved.path,
-        title: saved.title,
-        fingerprint: saved.fingerprint,
-        lineEnding: saved.lineEnding,
-        hasBom: saved.hasBom,
-      });
-      await deleteRecoveryDraft(activeTab.id).catch(() => {});
-      await refreshRecent();
+      tabs = markTabSaved(tabs, tab.id, saved, tab.content);
+      const updated = tabs.find((item) => item.id === tab.id);
+      if (updated?.dirty) scheduleRecoverySave(updated);
+      else {
+        clearRecoveryTimer(tab.id);
+        void deleteRecoveryDraft(tab.id).catch((err) => {
+          error = classifyError(err, { source: "feature:documents:recovery" });
+        });
+      }
       scheduleSessionSave();
-      statusMessage = `Saved ${saved.title}`;
+      statusMessage = saveAs
+        ? `Saved as ${saved.title}`
+        : `Saved ${saved.title}`;
     } catch (err) {
       const classified = classifyError(err, {
         source: "feature:documents:save",
       });
       if (classified.code === "EXTERNAL_CONFLICT") {
-        tabs = tabs.map((t) =>
-          t.id === activeTab.id ? { ...t, externalConflict: true } : t,
+        tabs = tabs.map((item) =>
+          item.id === tab.id ? { ...item, externalConflict: true } : item,
         );
       }
       error = classified;
-    }
-  }
-
-  async function saveActiveAs(): Promise<void> {
-    if (!activeTab) return;
-    error = null;
-    try {
-      const targetPath = await pickSaveDocumentPath(
-        activeTab.path ?? activeTab.title,
-      );
-      if (!targetPath) return;
-
-      const saved = await saveDocumentFile({
-        path: targetPath,
-        content: activeTab.content,
-        lineEnding: activeTab.lineEnding,
-        hasBom: activeTab.hasBom,
-        expectedFingerprint: null,
-        overwriteConflict: true,
-      });
-      tabs = markTabSaved(tabs, activeTab.id, {
-        path: saved.path,
-        title: saved.title,
-        fingerprint: saved.fingerprint,
-        lineEnding: saved.lineEnding,
-        hasBom: saved.hasBom,
-      });
-      await deleteRecoveryDraft(activeTab.id).catch(() => {});
-      await refreshRecent();
-      scheduleSessionSave();
-      statusMessage = `Saved as ${saved.title}`;
-    } catch (err) {
-      error = classifyError(err, { source: "feature:documents:saveAs" });
+    } finally {
+      savingTabId = null;
     }
   }
 
   async function reloadActiveFromDisk(): Promise<void> {
-    if (!activeTab?.path) return;
+    const tab = activeTab;
+    if (!tab?.path || savingTabId) return;
     error = null;
     try {
-      const file = await openDocumentFile(activeTab.path);
+      const file = await openDocumentFile(tab.path);
+      const current = tabs.find((item) => item.id === tab.id);
+      if (
+        current?.path !== tab.path ||
+        current.content !== tab.content ||
+        current.fingerprint !== tab.fingerprint ||
+        savingTabId === tab.id
+      )
+        return;
       tabs = tabs.map((t) =>
-        t.id === activeTab.id ? fileToTab(file, t.id, t.mode) : t,
+        t.id === tab.id ? fileToTab(file, t.id, t.mode) : t,
       );
-      await deleteRecoveryDraft(activeTab.id).catch(() => {});
-      syncPreviewImmediate(file.content);
+      clearRecoveryTimer(tab.id);
+      await deleteRecoveryDraft(tab.id);
       statusMessage = `Reloaded ${file.title} from disk`;
     } catch (err) {
       error = classifyError(err, { source: "feature:documents:reload" });
@@ -501,9 +526,18 @@ export function createDocumentsController() {
   }
 
   async function renameActive(newNameOrPath: string): Promise<void> {
-    if (!activeTab?.path) return;
+    if (!activeTab) return;
     const trimmed = newNameOrPath.trim();
     if (!trimmed) return;
+
+    if (!activeTab.path) {
+      const nextTitle = /\.mdx?$/i.test(trimmed) ? trimmed : `${trimmed}.mdx`;
+      tabs = tabs.map((tab) =>
+        tab.id === activeTab.id ? { ...tab, title: nextTitle } : tab,
+      );
+      scheduleSessionSave();
+      return;
+    }
 
     const sep = activeTab.path.includes("\\") ? "\\" : "/";
     const parent = activeTab.path.slice(0, activeTab.path.lastIndexOf(sep));
@@ -521,7 +555,6 @@ export function createDocumentsController() {
           ? { ...t, path: updatedPath, title: nextTitle }
           : t,
       );
-      await refreshRecent();
       scheduleSessionSave();
     } catch (err) {
       error = classifyError(err, { source: "feature:documents:rename" });
@@ -529,6 +562,7 @@ export function createDocumentsController() {
   }
 
   function requestCloseTab(id: string, force = false): void {
+    if (id === savingTabId) return;
     const res = closeTabById(tabs, activeId, id, force);
     if (res.blockedByDirty) {
       pendingCloseTabId = id;
@@ -536,14 +570,14 @@ export function createDocumentsController() {
     }
 
     pendingCloseTabId = null;
+    pendingCloseTabIds = null;
     tabs = res.tabs;
     activeId = res.activeId;
     if (res.closed) {
       recentlyClosed = [res.closed, ...recentlyClosed].slice(0, 10);
+      clearRecoveryTimer(id);
       void deleteRecoveryDraft(res.closed.id).catch(() => {});
     }
-    const next = tabs.find((t) => t.id === activeId);
-    syncPreviewImmediate(next?.content ?? "");
     scheduleSessionSave();
   }
 
@@ -562,14 +596,8 @@ export function createDocumentsController() {
       const res = insertOrActivateTab(tabs, tab);
       tabs = res.tabs;
       activeId = res.activeId;
-      syncPreviewImmediate(tab.content);
       scheduleSessionSave();
     }
-  }
-
-  function moveTab(fromIndex: number, toIndex: number): void {
-    tabs = reorderTabs(tabs, fromIndex, toIndex);
-    scheduleSessionSave();
   }
 
   async function revealActiveInExplorer(): Promise<void> {
@@ -590,6 +618,14 @@ export function createDocumentsController() {
     }
   }
 
+  async function openWebLink(url: string): Promise<void> {
+    try {
+      await openProjectUrl(url);
+    } catch (err) {
+      error = classifyError(err, { source: "feature:documents:webLink" });
+    }
+  }
+
   async function popOutActiveStandalone(): Promise<void> {
     if (!activeTab?.path) return;
     try {
@@ -601,8 +637,15 @@ export function createDocumentsController() {
 
   async function copyActivePath(): Promise<void> {
     if (!activeTab?.path) return;
-    await navigator.clipboard?.writeText(activeTab.path).catch(() => {});
-    statusMessage = "Copied file path";
+    try {
+      if (!navigator.clipboard?.writeText) {
+        throw new Error("Clipboard access is unavailable in this window.");
+      }
+      await navigator.clipboard.writeText(activeTab.path);
+      statusMessage = "Copied file path";
+    } catch (err) {
+      error = classifyError(err, { source: "feature:documents:clipboard" });
+    }
   }
 
   async function resolveAsset(relativePath: string): Promise<string | null> {
@@ -641,17 +684,8 @@ export function createDocumentsController() {
     get activeTab() {
       return activeTab;
     },
-    get recentDocuments() {
-      return recentDocuments;
-    },
     get recentlyClosed() {
       return recentlyClosed;
-    },
-    get outline() {
-      return outline;
-    },
-    get previewContent() {
-      return previewContent;
     },
     get error() {
       return error;
@@ -662,50 +696,24 @@ export function createDocumentsController() {
     get loading() {
       return loading;
     },
+    get saving() {
+      return savingTabId !== null;
+    },
     get hasDirtyTabs() {
       return hasDirtyTabs;
-    },
-    get readingWidth() {
-      return readingWidth;
-    },
-    set readingWidth(v: "narrow" | "comfortable" | "wide") {
-      readingWidth = v;
-    },
-    get showOutline() {
-      return showOutline;
-    },
-    set showOutline(v: boolean) {
-      showOutline = v;
-    },
-    get distractionFree() {
-      return distractionFree;
-    },
-    set distractionFree(v: boolean) {
-      distractionFree = v;
-    },
-    get wordWrap() {
-      return wordWrap;
-    },
-    set wordWrap(v: boolean) {
-      wordWrap = v;
-    },
-    get editorFontSize() {
-      return editorFontSize;
-    },
-    set editorFontSize(v: number) {
-      editorFontSize = Math.min(24, Math.max(11, v));
     },
     get pendingCloseTabId() {
       return pendingCloseTabId;
     },
-    setOutline: (next: readonly OutlineHeading[]) => {
-      outline = next;
+    get pendingCloseTabIds() {
+      return pendingCloseTabIds;
     },
     clearError: () => {
       error = null;
     },
     clearPendingClose: () => {
       pendingCloseTabId = null;
+      pendingCloseTabIds = null;
     },
     initialize,
     newDocument,
@@ -714,7 +722,10 @@ export function createDocumentsController() {
     openWithDialog,
     openRelativeLink,
     selectTab,
-    setMode,
+    moveTab,
+    pinTab,
+    duplicateActive,
+    closeTabs,
     editContent,
     saveActive,
     saveActiveAs,
@@ -722,9 +733,9 @@ export function createDocumentsController() {
     renameActive,
     requestCloseTab,
     reopenLastClosed,
-    moveTab,
     revealActiveInExplorer,
     openActiveExternally,
+    openWebLink,
     popOutActiveStandalone,
     copyActivePath,
     resolveAsset,

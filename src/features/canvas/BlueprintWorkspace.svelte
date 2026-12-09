@@ -40,9 +40,9 @@
   } from "../../lib/atlas-vault/pageSpecCore.ts";
   import { ZOOM_PRESETS } from "../../lib/atlas-vault/boardViewportCore.ts";
   import { createBlueprintWorkspaceController } from "./blueprintWorkspace.svelte.ts";
-  import type { FeatureViewProps } from "../../app/featureTypes.ts";
 
-  let { active = true, setTopBarActions }: FeatureViewProps = $props();
+  interface Props { active?: boolean }
+  let { active = true }: Props = $props();
   const controller = createBlueprintWorkspaceController(() => active);
   const componentDragType = "application/x-graphite-component";
   let componentDropTarget = $state("");
@@ -89,9 +89,11 @@
     x: number;
     y: number;
   } | null>(null);
-  let selectedBoardRows = $state<{ identity: string; ids: string[]; templateOwner?: string } | null>(
-    null,
-  );
+  let selectedBoardRows = $state<{
+    identity: string;
+    ids: string[];
+    templateOwner?: string;
+  } | null>(null);
 
   function componentDropKey(pageIdentity: string, parentId?: string): string {
     return parentId ? `${pageIdentity}::${parentId}` : pageIdentity;
@@ -513,25 +515,6 @@
       : null;
   }
 
-  function openBoardRowMenu(
-    event: MouseEvent,
-    identity: string,
-    rowId: string,
-    label: string,
-    kind: string,
-    templateOwner?: string,
-  ): void {
-    event.stopPropagation();
-    showBoardRowMenu(
-      event.currentTarget as Element,
-      identity,
-      rowId,
-      label,
-      kind,
-      templateOwner,
-    );
-  }
-
   function showBoardRowMenu(
     anchor: Element,
     identity: string,
@@ -614,6 +597,10 @@
     if (event.key === "Enter") {
       event.preventDefault();
       event.stopPropagation();
+      if (row.instanceOwner) {
+        controller.openBoardComponentDefinition(identity, row.instanceOwner);
+        return;
+      }
       showBoardRowMenu(
         event.currentTarget as Element,
         identity,
@@ -650,7 +637,7 @@
         requestAnimationFrame(() =>
           document
             .getElementById(
-              `board-row-menu-${encodeURIComponent(menu.identity)}-${encodeURIComponent(menu.rowId)}`,
+              `board-row-${encodeURIComponent(menu.identity)}-${encodeURIComponent(menu.rowId)}`,
             )
             ?.focus(),
         );
@@ -845,11 +832,6 @@
   const navigateBack = controller.navigateBack;
   const navigateForward = controller.navigateForward;
   const navigateAtlasScope = controller.navigateAtlasScope;
-  $effect(() => {
-    if (!active || !setTopBarActions) return;
-    setTopBarActions(atlasSettingsAction);
-    return () => setTopBarActions(null);
-  });
   function navigateResource(identity: string): void {
     const kind = snapshot?.resources.find(
       (resource) => resource.identity === identity,
@@ -1174,19 +1156,6 @@
 </script>
 
 <svelte:window onkeydown={dismissTransientOverlays} />
-
-{#snippet atlasSettingsAction()}
-  <button
-    type="button"
-    class="atlas-topbar-settings"
-    aria-label="Atlas settings"
-    aria-current={atlasScope === "settings" ? "page" : undefined}
-    title="Atlas settings"
-    onclick={() => navigateAtlasScope("settings")}
-  >
-    <Icon name="settings" size={16} />
-  </button>
-{/snippet}
 
 {#snippet compositionRowMenu(childId: string, index: number, depth: number)}
   <details class="composition-row-menu" ontoggle={positionCompositionMenu}>
@@ -2547,6 +2516,24 @@
                                     row,
                                     node.rows,
                                   )}
+                                oncontextmenu={(event) => {
+                                  event.preventDefault();
+                                  if (row.instanceOwner) {
+                                    controller.openBoardComponentDefinition(
+                                      node.page.identity,
+                                      row.instanceOwner,
+                                    );
+                                    return;
+                                  }
+                                  showBoardRowMenu(
+                                    event.currentTarget as Element,
+                                    node.page.identity,
+                                    row.id,
+                                    row.label,
+                                    row.kind,
+                                    row.templateOwner,
+                                  );
+                                }}
                                 onpointerdown={(event) =>
                                   event.stopPropagation()}
                                 ondragover={(event) => {
@@ -2764,46 +2751,6 @@
                                     : row.summary}<title>{row.summary}</title
                                   ></text
                                 >
-                                <foreignObject
-                                  x={PAGE_FLOW_WIDTH - 62}
-                                  y={row.y - 13}
-                                  width="24"
-                                  height="26"
-                                >
-                                  <button
-                                    id={`board-row-menu-${encodeURIComponent(node.page.identity)}-${encodeURIComponent(row.id)}`}
-                                    type="button"
-                                    class="board-row-button board-row-menu-button"
-                                    aria-label={row.instanceOwner
-                                      ? `Open definition for ${row.label}`
-                                      : row.templateOwner
-                                        ? `Edit item template for ${row.label}`
-                                        : `Actions for ${row.label}`}
-                                    aria-haspopup="menu"
-                                    onpointerdown={(event) =>
-                                      event.stopPropagation()}
-                                    onkeydown={(event) =>
-                                      event.stopPropagation()}
-                                    onclick={(event) => {
-                                      if (row.instanceOwner) {
-                                        event.stopPropagation();
-                                        controller.openBoardComponentDefinition(
-                                          node.page.identity,
-                                          row.instanceOwner,
-                                        );
-                                      } else {
-                                        openBoardRowMenu(
-                                          event,
-                                          node.page.identity,
-                                          row.id,
-                                          row.label,
-                                          row.kind,
-                                          row.templateOwner,
-                                        );
-                                      }
-                                    }}>⋯</button
-                                  >
-                                </foreignObject>
                               </g>
                             {/each}
                           </g>
@@ -3651,7 +3598,9 @@
                 onclick={(event) => {
                   event.stopPropagation();
                   controller.setCanvasTool(tool.id);
-                  controller.graphViewportElement?.focus({ preventScroll: true });
+                  controller.graphViewportElement?.focus({
+                    preventScroll: true,
+                  });
                 }}
               >
                 <Icon name={tool.icon} size={17} />
@@ -5997,23 +5946,21 @@
       onkeydown={handleBoardRowMenuKey}
     >
       {#if !rowMenu.templateOwner}<button
-        id="board-row-menu-first"
-        type="button"
-        role="menuitem"
-        onclick={() => {
-          boardRowMenu = null;
-          navigateResource(rowMenu.identity);
-        }}>Edit details</button>{/if}
+          id="board-row-menu-first"
+          type="button"
+          role="menuitem"
+          onclick={() => {
+            boardRowMenu = null;
+            navigateResource(rowMenu.identity);
+          }}>Edit details</button
+        >{/if}
       {#if rowMenu.kind === "collection"}
         <button
           type="button"
           role="menuitem"
           onclick={() => {
             boardRowMenu = null;
-            controller.openCollectionEditor(
-              rowMenu.identity,
-              rowMenu.rowId,
-            );
+            controller.openCollectionEditor(rowMenu.identity, rowMenu.rowId);
           }}>Edit collection</button
         >
         <button
@@ -6035,7 +5982,10 @@
           role="menuitem"
           onclick={() => {
             boardRowMenu = null;
-            controller.openCollectionEditor(rowMenu.identity, rowMenu.templateOwner!);
+            controller.openCollectionEditor(
+              rowMenu.identity,
+              rowMenu.templateOwner!,
+            );
           }}>Edit collection</button
         >
       {/if}
@@ -9850,13 +9800,6 @@
     color: var(--color-text-primary);
     background: var(--color-bg-hover, #252525);
   }
-  .board-row-menu-button {
-    opacity: 0;
-  }
-  .page-flow-node:hover .board-row-menu-button,
-  .board-row-menu-button:focus-visible {
-    opacity: 1;
-  }
   .board-add-section {
     text-align: left;
     padding-left: 8px;
@@ -10084,7 +10027,7 @@
   @media (min-width: 800px) {
     .overview {
       --board-sidebar: 190px;
-      --board-inspector: 250px;
+      --board-inspector: var(--inspector-width, 250px);
     }
     .empty-page-sidebar-left {
       width: var(--board-sidebar);

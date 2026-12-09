@@ -1,11 +1,28 @@
 # Project Memory
 
+GPUI Typeset no longer provides embedded editing or saves. SQLite recovery drafts remain readable. Multi-file open and file drop require interactive desktop verification.
+
+Atlas GPUI reuses its base scene across viewport changes and its projection across card drags. The grid paints reusable image tiles. Four focused Atlas tests passed in an isolated optimized build. See [Performance Audit](docs/performance-audit.md) for the five-run shared-core baseline and open performance findings.
+
 Fedora CI passes `pnpm verify`, `pnpm build`, debug RPM packaging, and desktop startup with CLI IPC under Xvfb. Interactive desktop behavior remains unverified. Linux desktop launches use `xdg-open` and `gnome-terminal`; the CLI and single-instance handoff use a private Unix socket under `XDG_RUNTIME_DIR`. WSL could not start because its virtual disk was missing.
+
+## GPUI Windows Edition & Shared Core (2026-12-05)
+
+- **Host split:** `crates/graphite-core` owns domain logic, SQLite/settings/`ui-preferences.json` persistence, `local_protocol` v1, and `vault` services with zero GPUI or Tauri dependencies. `src-tauri` remains the Fedora desktop host and Windows rollback bridge; `src-gpui` is the native Windows x64 GPUI host (pinned to Zed `9ad6cc90cd3f943561d02b7221e1ccd1321a97a6`, `rustc 1.100.0`).
+- **Rollback bridge:** `ui-preferences.json` in `config_dir` shares `uiScale`, `documentWidth`, and `typesetTypography` between GPUI and the Windows Tauri bridge build (`src/app/uiPreferences.svelte.ts` + `get_ui_preferences`/`update_ui_preferences`).
+- **Verified checks:** `crates/graphite-core` (96 passed, 1 ignored), `src-tauri` (2 passed), `cli` (4 passed), `src-gpui` unit tests (17 passed, 2 pre-existing failures in `typeset::tests::latex_svg_uses_light_foreground_for_dark_theme` and `atlas::tests::projects_polebook_sample_and_arranges_deterministically`), and `pnpm check` (0 errors). GPUI integration tests were not re-run this session because a running `graphite.exe` locks the target binary. Interactive Windows GUI parity (DPI scaling, live PDFium rendering with `fetch-pdfium.ps1`, NSIS upgrade/rollback, and 5-run release frame-time comparison) remains pending interactive desktop verification.
+- **Keyboard shortcuts:** The GPUI host binds the `src/app/shortcutsCore.ts` parity set in `src-gpui/src/app/actions.rs`. Atlas canvas bindings use the `Atlas && !TextInput` context so single-letter/arrow shortcuts stay inert while a text field is focused; Typeset `Ctrl` bindings are global but guarded by the active workspace. See [GPUI parity](docs/gpui-parity.md#keyboard-shortcuts-gpui) for the table and remaining gaps (minimap, Space pan, connect/insert/group/note tools, global search).
 
 Persistent working memory of Graphite's current state, environment, conventions, and verified baselines across sessions.
 
 ## Current Phase
 
+- **Typeset viewer:** Typeset is read-only for Markdown, text, and PDF. Visible tabs support pinned ordering, reordering, file actions, and SQLite session restoration. The temporary outline follows reader position; width controls are local preferences; wide tables, diagrams, and visualizations expand individually. Reader typography uses a 16 px, 1.65 line-height scale.
+
+- **App screenshot debug shortcuts:** `Ctrl+Shift+Y` captures the visible Graphite app; `Ctrl+Shift+U` expands vertically scrollable content in the cloned page before capture. Both copy PNG to the clipboard and report errors in a shell status message; DOM rendering may differ from a native display screenshot.
+
+- **Typeset editor removal (2026-12-05):** Removed the embedded Markdown editor from the main and standalone viewer windows, along with CodeMirror and its live-preview editing extension. Typeset remains read-only; file changes use an external editor. Existing document recovery records remain persisted for compatibility.
+- **Historical Markdown verification:** A production Chromium smoke with stubbed Tauri IPC covered the former file menu, in-place edits, file shortcuts, workspace switching, and rendering tables, KaTeX, Mermaid, and charts. Native dialogs and standalone window interaction were not verified by that smoke.
 - **Filesystem-first Blueprint Workspace:** The canvas route opens a user-selected vault and derives Atlas from ordinary files governed by `graphite.json` v1. `src-tauri/src/vault.rs` owns indexing, references, watcher/conflict/recovery logic, writes, diagnostics, and rebuildable `.graphite/` presentation/session state; `src-tauri/src/commands/vault.rs` stays a thin IPC adapter. `src/features/canvas/BlueprintWorkspace.svelte` owns the Atlas UI and calls the typed client in `src/lib/ipc/vault.ts`. The retired standalone `.atlas` runtime is removed; `WorkspaceCanvas.svelte` remains for diagrams.
 - **Blueprint surface:** Schemas and contract docs live under `schemas/` and `docs/blueprint-vault.md`; the representative 37-resource sample is `examples/blueprint-vault/`. The current workspace supports all named lenses, resource navigation/search, page composition/interactions, component contracts/instances, tokens/themes, assets, relationships, diagnostics, typed mutations, undo/redo, conflict review, and staged multi-file recovery. Unsupported kinds are retained read-only; unknown fields survive supported edits.
 - **Current verification limits:** `pnpm verify` passes with 107 Node, 66 Rust (+1 intentionally ignored release benchmark), and 4 CLI tests. The representative sample has 37 resources; Rust opens a temporary copy without `.graphite/` so local editor state cannot affect the fixture test. The latest release build succeeds. Release indexing/save/watcher/snapshot serialization and graph-core projection/culling benchmarks exist; actual bridge IPC latency/bytes, WebView rendering/frame-time, repeated desktop process samples, full keyboard-only audit, and a fresh Windows walkthrough of the latest edits remain unverified. The user asked to stop computer-use automation.
@@ -33,7 +50,7 @@ Measured on Windows x64 release builds (`pnpm tauri build` + `cli` release build
 
 - **V0.1 release executables:** `graphite.exe` `10.14 MiB` (`10,634,240` bytes); `graphite-cli.exe` `0.91 MiB` (`952,320` bytes)
 - **V0.1 Windows installers:** NSIS `5.23 MiB` (`5,488,603` bytes), MSI `6.27 MiB` (`6,569,984` bytes)
-- **V0.1 frontend bundle (`dist/`):** `index` entry JS `59.65 kB` (`23.06 kB` gzip); total `8.89 MiB` across lazy KaTeX/Shiki/Mermaid/CodeMirror chunks
+- **Historical V0.1 frontend bundle (`dist/`):** `index` entry JS `59.65 kB` (`23.06 kB` gzip); total `8.89 MiB` across then-lazy KaTeX/Shiki/Mermaid/CodeMirror chunks. The Typeset editor has since been removed; current bundle size has not yet been measured.
 - **V0.1 idle memory (~4s post-launch):** `graphite.exe` `41.52 MiB` working set (`9.26 MiB` private, `0.203s` CPU, `513` handles); direct child `msedgewebview2.exe` `121.00 MiB` working set (`34.48 MiB` private, `0.703s` CPU)
 - **V0.1 cold start + live IPC check:** window handle ready `1,363 ms`, named-pipe `\\.\pipe\graphite-v01-<user>` ready `1,773 ms`; `graphite-cli --no-launch --json status` & `diagnostics` verified live (`sqliteVersion: 3.54.1`, `6` migrations, WAL + FKs enabled).
 
@@ -42,7 +59,7 @@ Measured on Windows x64 release builds (`pnpm tauri build` + `cli` release build
 - Linux support is in progress; macOS has not been implemented or tested.
 - Frontend unit tests cover pure TypeScript modules (`src/lib/`, `src/app/*Core.ts`, `windowService.ts`, `*Core.ts`, `renderer.test.ts`), not mounted `.svelte` DOM interaction.
 - `tauri.conf.json` uses identifier `com.graphite.app` (Tauri CLI warns `.app` conflicts with macOS bundle extensions; harmless on Windows, can be updated before macOS support).
-- Interactive GUI interactions (tray context clicks, SmartScreen prompts, global hotkey presses, Explorer file-association double-clicks, visual contrast, and CodeMirror/Mermaid visual rendering) require an interactive Windows desktop session rather than headless terminal execution.
+- Interactive GUI interactions (tray context clicks, SmartScreen prompts, global hotkey presses, Explorer file-association double-clicks, visual contrast, and Mermaid visual rendering) require an interactive Windows desktop session rather than headless terminal execution.
 - Startup banner `Starting Graphite desktop runtime` logs to stderr before `logs_dir` is attached in `.setup()`; subsequent runtime `INFO`/`WARN`/`ERROR` entries write to `logs_dir/graphite.log` with `1 MiB` rotation.
 
 ## Developer workspace increment
@@ -286,3 +303,33 @@ Composition element creation now includes h1–h6, text, image, and SVG types. I
 Creating a page, overlay, or component from the blank-canvas context menu saves its card centered at the clicked board coordinate without changing the active scope, selection, or camera. Other creation entry points retain their existing focus behavior.
 
 Component lists and insertion pickers show each named variant as a distinct choice. Adding one writes its base component reference and `variantId` onto the instance, including nested components, board elements, and collection item templates.
+
+The overview canvas menu offers Auto Arrange with a fitted preview. Navigation drives placement, frames retain membership, and a bounded score favors clear cards before wire crossings. Apply writes a single undoable board edit. The sample layout and Rust history tests cover placement and persistence; a Windows interaction walkthrough remains outstanding.
+
+Atlas Settings exposes page detail, minimap, and connection visibility. The choices persist in the per-vault local session and stay synchronized with board controls.
+Current shell scope (2026-12-04): Atlas (`canvas`) and Markdown (`documents`) are the only registered workspaces. The interface is fixed dark; legacy settings and backups may contain `appearance`, which the current settings model ignores and drops on write. Legacy feature modules and data remain intact for compatibility and shared rendering.
+
+# Typeset PDF reader and shared settings
+
+Typeset opens PDF files in a read-only embedded browser viewer. The Rust command validates the PDF extension and signature, caps files at 30 MB, and returns a base64 PDF data URI. A strict `frame-src data:` CSP entry allows this reader without widening general resource access. Atlas and Typeset top-bar gears navigate to the shared, non-tab Settings destination. Typeset typography preferences are shared between the document view and Settings page via `src/app/typesetPreferences.svelte.ts`.
+
+Settings is a persistent 224px navigation rail and one centered scroll column. Typeset reading and editing are distinct modes in the same view; editing uses the existing document controller and save command without a third-party editor dependency.
+
+Settings now labels shared scale and Atlas display controls separately from Typeset reading typography. Font catalog scans system font directories and stores imported font files in Graphite app data, served through a scoped asset protocol. Collapsible shortcut groups list fixed bindings alongside configurable actions; transient status messages use Toast.
+
+GPUI audit tooling is available at `scripts/windows/gpui-audit.ps1`. Windows client capture and coordinate navigation were exercised against a running Graphite instance. The current accessibility inspection returned no descendants.
+
+Atlas GPUI board review adjusted card density, source-row wire anchors, and empty-inspector behavior. Further review recommendations remain pending, including direct composition authoring, connection creation, routing, and toolbar changes.
+
+
+## GPUI audit fixes
+
+The current GPUI Typeset workspace is read-only after concurrent changes. It restores existing recovery drafts, reloads fingerprint and encoding metadata, prepares Markdown on a worker, and displays PDF pages. Atlas polls vault changes, prevents overlapping opens, and reports board drag failures. The text input limits undo history by bytes. Interactive Windows verification and release performance measurements remain outstanding.
+
+Atlas now writes board changes on a background worker, virtualizes resource rows, and reuses unaffected direct wire geometry during drags. Connect adds an action to a unique unbound page row, Group stages a board transaction, and the minimap displays and recenters the viewport. Parallel edits to Typeset were present during this work, so the final shared checkout needs integrated desktop verification.
+
+
+## Native GPUI Feature Parity Completed (2026-12-09)
+
+- Completed Milestones 1–4 in `src-gpui/` (Shell/OLED Incarnadine Theme/Aux Windows, Settings full parity, Typeset read-only full parity, Atlas full parity).
+- Verification baseline after final edits: `--bin graphite` 30/30 passed, `--tests` (`cli_compat`, `data_compat`, `workflow_parity`) 3/3 passed, `cargo clippy --all-targets` 0 errors, `cargo fmt --check` clean. Desktop interactive smoke testing on the running Windows GUI remains unverified by automated tests.

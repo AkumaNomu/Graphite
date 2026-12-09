@@ -4,7 +4,7 @@ use std::process::Command;
 use tauri::{AppHandle, Manager, State, WebviewUrl, WebviewWindowBuilder};
 
 use crate::documents::{
-    self, DocumentFileData, DocumentStatusCheck, LineEnding, RecentDocumentEntry,
+    self, DocumentFileData, DocumentStatusCheck, LineEnding, PdfDocumentData, RecentDocumentEntry,
     RecoveryDraftRecord, SaveDocumentRequest, SavedDocumentMeta, StandaloneWindowRecord,
     WorkspaceTabRecord,
 };
@@ -87,6 +87,21 @@ pub fn open_document_file(
         log::warn!("Failed to record recent document: {err}");
     }
 
+    Ok(doc)
+}
+
+#[tauri::command]
+pub fn open_pdf_document(
+    state: State<'_, AppState>,
+    path: String,
+) -> Result<PdfDocumentData, IpcError> {
+    let doc = documents::read_pdf_document(&path).map_err(|err| {
+        log::warn!("open_pdf_document failed: {err}");
+        IpcError::from(err)
+    })?;
+    if let Err(err) = documents::record_recent_document(&state.storage.db, &doc.path, &doc.title) {
+        log::warn!("Failed to record recent PDF: {err}");
+    }
     Ok(doc)
 }
 

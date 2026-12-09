@@ -1,5 +1,11 @@
 # Development Guide
 
+GPUI Typeset accepts multiple files through its native Open dialog and supported document paths dropped on the workspace. Check these interactions on the target desktop; unit tests do not exercise native dialogs or drag-and-drop.
+
+## Current Workspace Surface
+
+The title bar exposes Atlas (`canvas`) and Typeset (`documents`). The shared Settings page is registered as a destination and opened by the gear in either workspace, without adding a permanent workspace tab. Legacy modules may remain for compatibility or shared rendering. The interface uses a fixed dark palette; old `appearance` settings are ignored and removed when settings are next written.
+
 ## Fedora development
 
 See the Fedora prerequisites in the README. Run `pnpm verify` and `pnpm tauri dev` on a Fedora desktop to validate native builds, WebKitGTK rendering, window controls, vault editing, and packaging. Fedora CI passes `pnpm verify` and `pnpm build`, builds a debug RPM, and exercises desktop startup and CLI IPC under Xvfb. Interactive desktop behavior remains unverified. The local CLI bridge and single-instance handoff use a Unix socket in `XDG_RUNTIME_DIR`; Linux terminal integration requires `gnome-terminal`, and file/URL opening requires `xdg-open`.
@@ -17,9 +23,18 @@ See the Fedora prerequisites in the README. Run `pnpm verify` and `pnpm tauri de
 
 ## Navigation & Keyboard Shortcuts
 
-- `Alt+1` .. `Alt+9`: Switch directly to registered navigation views by order (`Alt+1` Home, `Alt+2` Diagnostics).
-- `Alt+Left`: Navigate back in the bounded shell history stack.
+- Use **Atlas** and **Typeset** in the title bar to switch workspaces.
+- Use the title-bar gear in either workspace for shared application settings, including Typeset font family, size, and line spacing.
+- In Typeset, `Alt+F` opens file actions from the title bar. `Ctrl+N` creates a document, `Ctrl+O` opens files, `Ctrl+S` saves, `Ctrl+Shift+S` saves to a chosen path, `Ctrl+W` closes the current tab, and `Ctrl+Shift+T` reopens the last closed tab.
+- New Typeset documents use `.mdx`; existing `.md` and plain-text files remain supported. Chart blocks use a `chart` fence with a named preset and JSON parameters. See [example.mdx](../examples/example.mdx).
+- Typeset tabs support drag reorder, persistent pinning, middle-click close, blank-strip double-click to create, and a right-click menu for file/tab actions. The sticky document outline opens and closes with its toolbar button or `Ctrl+Shift+O`. Its height follows the heading list and becomes internally scrollable if it exceeds the available space. Document width (Narrow, Standard, Wide, Full width) is saved as a local preference.
+- The Typeset footer shows save state, word count, and selected document width. Reading typography uses a 16 px body, 1.65 line height, and differentiated heading sizes; heading separators are only rendered for Markdown horizontal rules.
+- Typeset is read-only. Use the file menu to open a document in an external editor.
+- Typeset opens PDF files in its embedded reader. PDF files are limited to 30 MB and validated by their signature.
+- Use the **Open example.mdx** icon in the file menu to test rendering and editing rich blocks in place.
 - `Ctrl+Shift+D` (development builds only): Toggle the **Development diagnostics** bar in the shell.
+- `Ctrl+Shift+Y`: Capture the visible Graphite app view as a PNG and copy it to the clipboard.
+- `Ctrl+Shift+U`: Expand vertically scrollable app content in a temporary screenshot layout, capture the full page as PNG, and copy it to the clipboard. The app layout is unchanged; a status message reports success or capture/clipboard errors.
 
 ## Debugging Errors
 
@@ -243,7 +258,7 @@ Use Add section on a page card, then its plus control to add a named nested elem
 
 Atlas board controls can use `tw:` utilities from `src/styles/atlas-utilities.css`. The stylesheet scans `BlueprintWorkspace.svelte` and omits Tailwind Preflight. Reuse the existing Graphite components and semantic tokens when styling adjacent surfaces.
 
-Open the Polebook example at `examples/blueprint-vault/` to inspect the application flow. It shows the current vault contents, including connections from Landing's buttons and both authentication forms' success branches. Double-click a page to enter composition, then use the `/pages` route to return to the map. Use Fit all, Fit selection, Center on entry, and the minimap toggle to navigate the canvas.
+Open the Polebook example at `examples/blueprint-vault/` to inspect the application flow. It shows the current vault contents, including connections from Landing's buttons and both authentication forms' success branches. Double-click a page to enter composition, then use the `/pages` route to return to the map. Use Fit all, Center selection, Center on entry, and the minimap toggle to navigate the canvas.
 
 Open a vault from Atlas using the project folder picker or initialize `graphite.json` in a chosen directory. Use breadcrumbs and Back/Forward to return to Flow, resource tabs to revisit opened resources, and `Ctrl+K` to search or invoke commands. Open the inspector from a selected resource and the validation panel from the workspace header.
 
@@ -334,3 +349,24 @@ Board rows support multi-selection with Control-click or Space. Contiguous sibli
 Collection rows in component Base outlines can use the collection editor, including legacy `composition` storage and component-declared state filters. Windows walkthrough and instance-level state-binding editing remain outstanding.
 
 Page component instances can bind or reset a declared component state to a declared page state. Component collections can edit filters against their owning component states. Windows interaction review remains outstanding.
+
+To check Auto Arrange, open a vault and right-click empty space on the overview canvas. Choose **Auto Arrange**, check the fitted preview, and cancel to confirm the previous layout and camera return. Preview again, apply, then use **Undo** and **Redo**. Reopen the vault to check that only the applied layout persists. The layout tests exercise both sample vaults; the Rust board history test covers a stale fingerprint and undo/redo with and without an existing board file.
+
+Atlas Settings includes page detail, minimap, and connection visibility. These settings are stored in the local vault session and are also updated by the board's existing controls.
+
+Settings uses a persistent 224px navigation column with a single scrollable content column. Typeset switches between the shared Markdown renderer and a source textarea; Ctrl+E toggles views and Ctrl+S saves editable documents. The typography settings preview renders through DocumentViewer.
+
+Settings slider drafts update locally while dragging and persist on change. Shortcut groups use native collapsible disclosures and include implemented Atlas, Typeset, global, and development key bindings. Settings feedback uses the shared Toast component. Typeset's font list comes from local system font files; Add font file imports a TTF, OTF, WOFF, or WOFF2 file into app data.
+
+## GPUI audit tool
+
+The GPUI dev profile uses optimization level 1 for the app and level 3 for dependencies. Use `cargo run --release --locked --manifest-path src-gpui/Cargo.toml` for release frame-time measurements. Keep the window size, DPI, vault, and interaction sequence fixed when comparing builds. See the [performance audit](performance-audit.md) for measurement targets.
+
+On Windows, `scripts/windows/gpui-audit.ps1` controls an existing Graphite window by process ID. Use `-Action inspect` to list exposed accessibility elements and client dimensions, `-Action capture -OutputPath <absolute-png-path>` to capture the visible client area, `-Action click -X <x> -Y <y>` for client-relative clicks, and `-Action key -Value <SendKeys-expression>` or `-Action text -Value <text>` for keyboard input. Each invocation requires `-ProcessId`. The tool brings Graphite to the foreground and uses the current desktop session. Captures include any overlapping windows. The current GPUI build exposes no accessibility descendants to Windows UI Automation, so coordinate navigation may be necessary.
+
+
+## GPUI recovery verification
+
+The GPUI unit suite includes a session test for restored file fingerprints, BOM and line-ending metadata, conflict detection, and recovery drafts reopened as unsaved copies. Run `cargo test --locked --manifest-path src-gpui/Cargo.toml --bin graphite` on Windows.
+
+Atlas tests cover safe connection patches and compare incremental drag geometry with a full scene rebuild. The interactive Connect, Group, and Minimap workflows require a Windows desktop run.

@@ -98,3 +98,15 @@
     animation-duration: 0.01ms !important;
   }
 }
+
+:root[data-density="compact"] {
+  --space-3: 0.625rem;
+  --space-4: 0.75rem;
+  --space-5: 1rem;
+}
+
+:root[data-density="spacious"] {
+  --space-3: 1rem;
+  --space-4: 1.25rem;
+  --space-5: 1.75rem;
+}

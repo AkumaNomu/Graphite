@@ -62,7 +62,8 @@ export const ATLAS_COLLECTIONS = [
 ] as const;
 
 export type AtlasCollectionId = (typeof ATLAS_COLLECTIONS)[number]["id"];
-export type AtlasScope = "overview" | "composition" | AtlasCollectionId;
+export type AtlasScope =
+  "overview" | "composition" | "settings" | AtlasCollectionId;
 
 export interface AtlasCollectionCard {
   readonly id: AtlasCollectionId;
@@ -117,7 +118,7 @@ export function projectAtlasScopeGraph(
   scope: AtlasScope,
   resources: readonly BlueprintResource[],
 ): BlueprintGraph {
-  if (scope === "overview" || scope === "composition") {
+  if (scope === "overview" || scope === "composition" || scope === "settings") {
     return { ...graph, nodes: [], edges: [] };
   }
 

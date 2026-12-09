@@ -6,6 +6,7 @@
     size?: "sm" | "md";
     type?: "button" | "submit" | "reset";
     disabled?: boolean;
+    ariaPressed?: boolean;
     title?: string;
     onclick?: (event: MouseEvent) => void;
     children: Snippet;
@@ -16,6 +17,7 @@
     size = "md",
     type = "button",
     disabled = false,
+    ariaPressed,
     title,
     onclick,
     children,
@@ -25,6 +27,7 @@
 <button
   {type}
   {disabled}
+  aria-pressed={ariaPressed}
   {title}
   {onclick}
   class={`ui-btn ui-btn--${variant} ui-btn--${size}`}

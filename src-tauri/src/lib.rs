@@ -1,21 +1,10 @@
-mod backup;
 mod commands;
-mod diagnostics;
-mod diagrams;
-mod documents;
-mod error;
-mod inbox;
-mod integrations;
 mod local_ipc;
-mod logging;
-mod notes;
-mod projects;
-mod search;
-mod state;
-mod storage;
-mod templates;
-mod vault;
-mod window;
+
+use graphite_core::{
+    backup, diagnostics, diagrams, documents, error, fonts, integrations, logging, notes,
+    projects, search, state, storage, templates, vault, window,
+};
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -27,7 +16,6 @@ use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, WindowE
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 
 use state::AppState;
-use storage::StorageService;
 use storage::paths::AppDirectories;
 use storage::settings::WindowGeometry;
 use window::{MonitorRect, sanitize_window_placement};
@@ -360,54 +348,16 @@ pub fn run() {
                 log::error!("Directory resolution failed: {err}");
                 err
             })?;
-            let storage = StorageService::initialize(dirs).map_err(|err| {
+            let state = graphite_core::initialize(dirs).map_err(|err| {
                 log::error!("Storage initialization failed: {err}");
                 err
             })?;
-            logging::attach_log_dir(&storage.paths.logs_dir);
-            documents::apply_migrations(&storage.db).map_err(|err| {
-                log::error!("Documents migration failed: {err}");
-                err
-            })?;
-            projects::apply_migrations(&storage.db).map_err(|err| {
-                log::error!("Projects migration failed: {err}");
-                err
-            })?;
-            notes::apply_migrations(&storage.db).map_err(|err| {
-                log::error!("Notes migration failed: {err}");
-                err
-            })?;
-            inbox::apply_migrations(&storage.db).map_err(|err| {
-                log::error!("Inbox migration failed: {err}");
-                err
-            })?;
-            search::apply_migrations(&storage.db).map_err(|err| {
-                log::error!("Search migration failed: {err}");
-                err
-            })?;
-            templates::apply_migrations(&storage.db).map_err(|err| {
-                log::error!("Templates migration failed: {err}");
-                err
-            })?;
-            diagrams::apply_migrations(&storage.db).map_err(|err| {
-                log::error!("Diagrams migration failed: {err}");
-                err
-            })?;
-            if let Err(err) = search::rebuild_search_index(&storage.db, &storage.paths) {
-                log::warn!("Initial search index build error: {err}");
-            }
-
-            if let Some(warning) = storage.settings.load_report().warning {
-                log::warn!("Settings recovery notice: {warning}");
-            }
-
-            let settings_snapshot = storage.settings.get().unwrap_or_default();
+            let settings_snapshot = state.storage.settings.get().unwrap_or_default();
             apply_saved_window_geometry(handle, &settings_snapshot.window);
             #[cfg(target_os = "windows")]
             disable_webview_autofill(handle);
             show_main_window(handle);
 
-            let state = AppState::new(storage);
 
             if let Err(err) = handle
                 .global_shortcut()
@@ -510,12 +460,17 @@ pub fn run() {
             commands::storage::get_persistence_status,
             commands::storage::get_settings,
             commands::storage::update_settings,
+            commands::storage::get_ui_preferences,
+            commands::storage::update_ui_preferences,
             commands::storage::get_shortcut_warning,
             commands::storage::open_app_directory,
             commands::storage::export_workspace_backup,
             commands::storage::restore_workspace_backup,
             commands::storage::run_storage_maintenance,
+            commands::fonts::get_font_catalog,
+            commands::fonts::import_font_file,
             commands::documents::open_document_file,
+            commands::documents::open_pdf_document,
             commands::documents::open_relative_document_file,
             commands::documents::save_document_file,
             commands::documents::check_document_file_status,
@@ -605,6 +560,7 @@ pub fn run() {
             commands::vault::read_blueprint_layout,
             commands::vault::read_blueprint_board,
             commands::vault::save_blueprint_board,
+            commands::vault::commit_blueprint_board_arrangement,
             commands::vault::save_blueprint_layout,
             commands::vault::read_blueprint_session,
             commands::vault::save_blueprint_session,

@@ -15,6 +15,23 @@
   let highlightedLines = $state<readonly string[] | null>(null);
 
   const collapsed = $derived(userCollapsed ?? spec.collapsible);
+  const languageLabel = $derived.by(() => {
+    const labels: Record<string, string> = {
+      ts: "TypeScript",
+      typescript: "TypeScript",
+      js: "JavaScript",
+      javascript: "JavaScript",
+      py: "Python",
+      rs: "Rust",
+      md: "Markdown",
+      json: "JSON",
+      css: "CSS",
+      html: "HTML",
+      sh: "Shell",
+      bash: "Shell",
+    };
+    return labels[spec.language.toLowerCase()] ?? spec.language;
+  });
   const rawLines = $derived(spec.code.split("\n"));
   const highlightSet = $derived(new Set(spec.highlightLines));
 
@@ -55,7 +72,7 @@
       copied = true;
       setTimeout(() => {
         copied = false;
-      }, 1500);
+      }, 2000);
     } catch {
       copied = false;
     }
@@ -65,7 +82,7 @@
 <div class="code-card">
   <div class="code-header">
     <div class="code-meta">
-      <span class="code-lang">{spec.language}</span>
+      <span class="code-lang">{languageLabel}</span>
       {#if spec.filename}
         <span class="code-filename">{spec.filename}</span>
       {/if}
@@ -97,7 +114,7 @@
         </button>
       {/if}
       <button type="button" class="code-btn" onclick={() => void copyCode()}>
-        {copied ? "Copied" : "Copy"}
+        {copied ? "✓ Copied" : "Copy"}
       </button>
     </div>
   </div>
@@ -144,8 +161,8 @@
     justify-content: space-between;
     gap: var(--space-2);
     padding: var(--space-2) var(--space-3);
-    background-color: var(--color-bg-subtle);
-    border-bottom: var(--border-subtle);
+    background-color: #181b22;
+    border-bottom: 1px solid #343945;
   }
 
   .code-meta {
@@ -156,10 +173,9 @@
   }
 
   .code-lang {
-    font-family: var(--font-mono);
+    font-family: var(--font-sans);
     font-weight: var(--weight-semibold);
     color: var(--color-text-primary);
-    text-transform: uppercase;
   }
 
   .code-filename {

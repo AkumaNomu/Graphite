@@ -1,5 +1,6 @@
 import type { AlgorithmExecutionTrace } from "../algorithms/types.ts";
 import { validateTraceDocument } from "../algorithms/playbackCore.ts";
+import { VISUALIZATION_PRESETS } from "../visualizations/presets.ts";
 
 export const WORKSPACE_VIZ_SCHEMA_VERSION = 1 as const;
 export const MAX_VIZ_BLOCK_CHARS = 128 * 1024;
@@ -22,6 +23,109 @@ export interface WorkspaceVizBlockSpec {
   readonly rawJson: string;
   readonly parsed?: WorkspaceVizPayload;
   readonly error?: string;
+}
+
+export function parseChartPresetPayload(
+  source: string,
+):
+  | { readonly ok: true; readonly payload: WorkspaceVizPayload }
+  | { readonly ok: false; readonly error: string } {
+  if (source.length > MAX_VIZ_BLOCK_CHARS) {
+    return {
+      ok: false,
+      error: `Chart block exceeds ${MAX_VIZ_BLOCK_CHARS} characters.`,
+    };
+  }
+  let presetId = "";
+  let title = "";
+  let params: Record<string, unknown> = {};
+  let paramsDefined = false;
+  for (const rawLine of source.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith("#")) continue;
+    const presetMatch = /^preset:\s*([a-z0-9._-]+)$/i.exec(line);
+    if (presetMatch) {
+      if (presetId)
+        return {
+          ok: false,
+          error: "Chart block defines preset more than once.",
+        };
+      presetId = presetMatch[1] ?? "";
+      continue;
+    }
+    const titleMatch = /^title:\s*(.*)$/i.exec(line);
+    if (titleMatch) {
+      title = (titleMatch[1] ?? "")
+        .replace(/^(?:"([^"]*)"|'([^']*)')$/, "$1$2")
+        .trim();
+      continue;
+    }
+    const paramsMatch = /^params:\s*(.+)$/i.exec(line);
+    if (paramsMatch) {
+      if (paramsDefined)
+        return {
+          ok: false,
+          error: "Chart block defines params more than once.",
+        };
+      paramsDefined = true;
+      try {
+        const parsed: unknown = JSON.parse(paramsMatch[1] ?? "");
+        if (
+          typeof parsed !== "object" ||
+          parsed === null ||
+          Array.isArray(parsed)
+        ) {
+          return { ok: false, error: "Chart params must be a JSON object." };
+        }
+        params = parsed as Record<string, unknown>;
+      } catch (error) {
+        return {
+          ok: false,
+          error:
+            error instanceof Error
+              ? `Invalid chart params: ${error.message}`
+              : "Invalid chart params.",
+        };
+      }
+      continue;
+    }
+    return {
+      ok: false,
+      error: `Unsupported chart option: ${line.split(":", 1)[0] ?? line}.`,
+    };
+  }
+  const preset = VISUALIZATION_PRESETS.find((item) => item.id === presetId);
+  if (!preset)
+    return {
+      ok: false,
+      error: `Unknown chart preset "${presetId || "(missing)"}".`,
+    };
+  const validKeys = new Set(preset.controls.map((field) => field.key));
+  for (const [key, value] of Object.entries(params)) {
+    if (!validKeys.has(key))
+      return {
+        ok: false,
+        error: `Unknown parameter "${key}" for preset "${presetId}".`,
+      };
+    if (typeof value === "number" && !Number.isFinite(value))
+      return { ok: false, error: `Chart parameter "${key}" must be finite.` };
+    if (typeof value === "object" || value === null)
+      return {
+        ok: false,
+        error: `Chart parameter "${key}" must be a string, number, or boolean.`,
+      };
+  }
+  return {
+    ok: true,
+    payload: {
+      schemaVersion: 1,
+      kind: "plot",
+      specId: preset.id,
+      revision: preset.revision,
+      ...(title ? { title } : {}),
+      spec: { presetId: preset.id, params },
+    },
+  };
 }
 
 const VALID_KINDS = new Set<WorkspaceVizKind>([
@@ -52,8 +156,8 @@ export function validateSafeSidecarPath(rawPath: string): string | null {
   if (segments.some((s) => s === "..")) {
     return "Sidecar path traversal ('..') is forbidden.";
   }
-  if (!/\.(json|md|mmd)$/i.test(trimmed)) {
-    return "Sidecar path must reference a .json, .md, or .mmd file.";
+  if (!/\.(json|mdx?|markdown|mmd)$/i.test(trimmed)) {
+    return "Sidecar path must reference a .json, .mdx, .md, or .mmd file.";
   }
   return null;
 }

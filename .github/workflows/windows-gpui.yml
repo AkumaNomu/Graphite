@@ -1,0 +1,58 @@
+name: Windows GPUI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  windows-gpui:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: "pnpm"
+
+      - name: Install Rust 1.100.0
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100.0"
+          components: rustfmt, clippy
+
+      - name: Install JS dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Verify frontend, core, Tauri, and CLI
+        run: |
+          pnpm check
+          pnpm test:unit
+          cargo test --manifest-path crates/graphite-core/Cargo.toml
+          cargo test --manifest-path src-tauri/Cargo.toml
+          cargo test --manifest-path cli/Cargo.toml
+
+      - name: Verify GPUI locked build and tests
+        run: |
+          cargo fmt --manifest-path src-gpui/Cargo.toml -- --check
+          cargo test --manifest-path src-gpui/Cargo.toml --locked
+          cargo build --release --locked --manifest-path src-gpui/Cargo.toml
+
+      - name: Stage PDFium runtime
+        shell: pwsh
+        run: ./scripts/windows/fetch-pdfium.ps1
+
+      - name: Build Tauri bridge rollback artifact
+        run: pnpm tauri build --bundles nsis
+
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: graphite-windows-gpui-and-rollback
+          path: |
+            src-gpui/target/release/graphite.exe
+            cli/target/release/graphite-cli.exe
+            packaging/windows/runtime/pdfium.dll
+            src-tauri/target/release/bundle/nsis/*.exe

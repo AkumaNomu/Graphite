@@ -1,30 +1,99 @@
 {
   "children": [
     {
-      "id": "link-mx0zgzk6-1",
+      "id": "top-bar-brand",
       "props": {
-        "text": "Navigation item"
+        "text": "LP"
       },
-      "type": "link"
+      "type": "text"
     },
     {
-      "component": {
-        "id": "notifications",
-        "kind": "component"
+      "id": "top-bar-title",
+      "props": {
+        "text": "Latest"
       },
-      "id": "instance-mx0zp1d1",
-      "props": {}
+      "type": "heading"
+    },
+    {
+      "action": {
+        "target": {
+          "id": "admin",
+          "kind": "page"
+        },
+        "type": "navigate"
+      },
+      "id": "admin-shield-button",
+      "name": "Admin",
+      "props": {
+        "icon": "shield-check",
+        "label": "Admin",
+        "special": true
+      },
+      "type": "iconButton",
+      "visibilityCondition": "user.role === 'admin'"
     },
     {
       "component": {
         "id": "search-button",
         "kind": "component"
       },
-      "id": "instance-mx0zpgnw",
+      "id": "instance-mx5ar9zm",
+      "name": "Search",
+      "props": {}
+    },
+    {
+      "component": {
+        "id": "notifications",
+        "kind": "component"
+      },
+      "id": "instance-mx5areaq",
+      "name": "Notifications",
       "props": {}
     }
   ],
   "id": "top-bar",
   "kind": "component",
-  "name": "Top Bar"
+  "name": "Top Bar",
+  "variants": [
+    {
+      "edits": [
+        {
+          "props": {
+            "active": true,
+            "role": "admin"
+          },
+          "target": "admin-shield-button",
+          "type": "update"
+        }
+      ],
+      "id": "admin",
+      "name": "Admin (Special)"
+    },
+    {
+      "edits": [
+        {
+          "props": {
+            "active": true
+          },
+          "target": "instance-mx5ar9zm",
+          "type": "update"
+        }
+      ],
+      "id": "search",
+      "name": "Search"
+    },
+    {
+      "edits": [
+        {
+          "props": {
+            "active": true
+          },
+          "target": "instance-mx5areaq",
+          "type": "update"
+        }
+      ],
+      "id": "notifications",
+      "name": "Notifications"
+    }
+  ]
 }

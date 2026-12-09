@@ -4,6 +4,10 @@ A lightweight, local-first personal desktop workspace application built with Rus
 
 > **Current status:** Atlas is the default workspace and opens user-selected filesystem-first blueprint vaults. The engine derives its graph from ordinary project files and stores rebuildable editor state under `.graphite/`; see [Blueprint Vault v1](docs/blueprint-vault.md) for the contract and remaining gaps.
 
+The app exposes two workspaces: **Atlas** and **Typeset**. The interface uses a fixed dark appearance.
+
+Choose **Typeset** in the title bar to read individual Markdown, text, and PDF files without a vault. Markdown documents render with Graphite chart presets. Use the shared title-bar settings page to adjust Typeset typography. Use the title-bar **…** menu to open files or launch a document in an external editor. [example.mdx](examples/example.mdx) demonstrates tables, KaTeX, code highlighting, Mermaid, and preset-based charts.
+
 ## Technology Stack
 
 - **Desktop runtime:** Tauri 2 (Windows WebView2)
@@ -48,6 +52,8 @@ pnpm verify
 - `pnpm build` — Build production Vite frontend assets under `dist/`.
 - `pnpm tauri build` — Build `src-tauri/target/release/graphite.exe` and Windows installers (MSI/NSIS).
 - `cargo build --release --manifest-path cli/Cargo.toml` — Build `cli/target/release/graphite-cli.exe`.
+- `cargo test --manifest-path src-gpui/Cargo.toml --locked` — Run GPUI unit and integration tests on Windows.
+- `scripts/windows/package-gpui.ps1` — Stage PDFium (`chromium/7881`), build locked GPUI & CLI release binaries, and build NSIS installers (GPUI candidate + Tauri bridge rollback).
 - `pnpm verify` — Run `svelte-check`, `tsc`, Prettier format check, Node TS unit tests (`src/**/*.test.ts`), `rustfmt --check`, `clippy --all-targets -- -D warnings`, and Rust unit/stress tests across both `src-tauri` and `cli`.
 
 ## Documentation
@@ -73,7 +79,7 @@ pnpm verify
 ├── src/
 │   ├── app/                # Shell, navigation, registry, settings, palette, shortcuts, window service
 │   ├── components/         # Shared UI primitives (Button, NavItem, LoadingState, ErrorState)
-│   ├── features/           # Vertical features (home, projects, documents, inbox, notes, search, diagnostics, settings)
+│   ├── features/           # Active workspaces: Atlas canvas and read-only Typeset documents; legacy modules remain unregistered
 │   ├── lib/
 │   │   ├── errors/         # Four-domain error classification (rendering, ipc, application, native_runtime)
 │   │   ├── ipc/            # Centralized typed Tauri IPC client & command wrappers

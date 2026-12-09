@@ -1,9 +1,11 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { onMount, type Snippet } from "svelte";
   import { windowService } from "../app/windowService.ts";
   import Icon from "./Icon.svelte";
 
   interface Props {
+    workspaceNavigation?: Snippet | undefined;
+    topBarActions?: Snippet | null;
     documentTitle: string;
     documentKindLabel?: string;
     saveState?: "idle" | "saving" | "saved" | "error";
@@ -15,6 +17,8 @@
   }
 
   let {
+    workspaceNavigation,
+    topBarActions,
     documentTitle,
     documentKindLabel = "Workspace",
     saveState = "saved",
@@ -82,8 +86,13 @@
     <div class="brand-mark" aria-hidden="true">
       <Icon name="graphite" size={14} />
     </div>
-    <span class="doc-title" title={documentTitle}>{documentTitle}</span>
-    <span class="doc-kind">{documentKindLabel}</span>
+    {#if workspaceNavigation}
+      {@render workspaceNavigation()}
+    {:else}
+      <span class="doc-title" title={documentTitle}>{documentTitle}</span>
+      <span class="doc-kind">{documentKindLabel}</span>
+    {/if}
+    {@render topBarActions?.()}
   </div>
 
   <!-- svelte-ignore a11y_no_static_element_interactions -->

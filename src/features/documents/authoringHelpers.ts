@@ -77,11 +77,11 @@ export const AUTHORING_INSERT_ITEMS: readonly AuthoringInsertItem[] = [
   },
   {
     id: "viz-plot",
-    command: "/plot",
-    label: "Math Plot Block (workspace-viz)",
+    command: "/chart",
+    label: "Chart from preset",
     category: "visualization",
     snippet:
-      '```workspace-viz\n{\n  "schemaVersion": 1,\n  "kind": "plot",\n  "specId": "math.function-plotter",\n  "revision": 1,\n  "title": "Sinusoid & Cosine Comparison",\n  "spec": {\n    "presetId": "math.function-plotter",\n    "params": {\n      "expr": "sin(x)",\n      "expr2": "0.5*cos(x)",\n      "xMin": -6,\n      "xMax": 6\n    }\n  }\n}\n```\n',
+      '```chart\npreset: viz.data.series-chart\ntitle: New chart\nparams: {"chartMode":"line","csvData":"x,y\\n1,2\\n2,4\\n3,3"}\n```\n',
   },
   {
     id: "viz-algorithm",

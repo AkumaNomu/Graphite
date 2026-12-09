@@ -1,6 +1,71 @@
 {
-  "kind": "collection",
   "id": "polebook-pages-events",
+  "kind": "collection",
   "name": "Polebook Events Pages",
-  "resources": []
+  "resources": [
+    {
+      "access": "authenticated",
+      "children": [
+        {
+          "component": {
+            "id": "top-bar",
+            "kind": "component"
+          },
+          "id": "instance-create-top",
+          "name": "Top Bar",
+          "props": {}
+        },
+        {
+          "component": {
+            "id": "nav-bar",
+            "kind": "component"
+          },
+          "id": "instance-create-nav",
+          "name": "Nav Bar",
+          "props": {}
+        }
+      ],
+      "id": "create",
+      "kind": "page",
+      "name": "Create",
+      "purpose": "Create a new event, marketplace listing, or campus post.",
+      "route": "/create"
+    },
+    {
+      "access": "public",
+      "children": [
+        {
+          "component": {
+            "id": "top-bar",
+            "kind": "component"
+          },
+          "id": "instance-news-top",
+          "name": "Top Bar",
+          "props": {}
+        },
+        {
+          "component": {
+            "id": "nav-bar",
+            "kind": "component"
+          },
+          "id": "instance-news-nav",
+          "name": "Nav Bar",
+          "props": {}
+        },
+        {
+          "id": "instance-1796828310792943600",
+          "component": {
+            "kind": "component",
+            "id": "feed-event-card"
+          },
+          "props": {}
+        }
+      ],
+      "id": "news",
+      "kind": "page",
+      "name": "News",
+      "purpose": "Campus news, announcements, and directory updates.",
+      "route": "/news"
+    }
+  ]
 }

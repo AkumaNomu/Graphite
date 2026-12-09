@@ -4,9 +4,8 @@ node_modules/
 
 # Build outputs
 /dist/
-/src-tauri/target/
-/src-tauri/target-window-chrome/
-/cli/target/
+**/target*/
+node_modules.stale/
 
 # Environment & local state
 .env

@@ -41,9 +41,9 @@
   const computed = $derived(computeVisualization(activePreset, activeParams));
   const resolvedTheme = $derived<"light" | "dark">(
     typeof document !== "undefined" &&
-      document.documentElement.dataset.resolvedTheme === "dark"
-      ? "dark"
-      : "light",
+      document.documentElement.dataset.resolvedTheme === "light"
+      ? "light"
+      : "dark",
   );
   const svgMarkup = $derived(renderPlotToSvg(computed, resolvedTheme));
 

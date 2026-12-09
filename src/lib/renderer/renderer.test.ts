@@ -15,6 +15,30 @@ function readFixture(name: string): string {
   return fs.readFileSync(path.join(FIXTURES_DIR, name), "utf8");
 }
 
+test("maps rich example blocks to the original Markdown and retains cross-block references", () => {
+  const content = fs.readFileSync(path.resolve("examples/example.mdx"), "utf8");
+  const doc = parseMarkdownDocument({ content }, true);
+  assert.ok(doc.blocks);
+  const lines = content.split(/\r?\n/);
+  const heading = doc.blocks.find(
+    (block) => block.anchorId === "charts-and-plots",
+  );
+  assert.ok(heading);
+  assert.equal(lines[heading.lines[0]], "## Charts and plots");
+  assert.equal(lines[doc.blocks[0]!.lines[1] - 1], "---");
+  assert.match(doc.html, /<table>/);
+  assert.match(doc.html, /href="#fn1"/);
+  assert.match(doc.trailingHtml ?? "", /id="fn1"/);
+  assert.equal(doc.mathBlocks.size, 2);
+  assert.equal(doc.codeBlocks.size, 1);
+  assert.equal(doc.mermaidBlocks.size, 1);
+  assert.equal(doc.images.size, 1);
+  assert.deepEqual(
+    [...doc.vizBlocks.values()].map((block) => block.parsed?.kind),
+    ["plot", "plot", "algorithm"],
+  );
+});
+
 test("parses frontmatter, callouts, tables, and links without breaking horizontal rules", () => {
   const doc = parseMarkdownDocument({
     content: readFixture("api-doc.md"),

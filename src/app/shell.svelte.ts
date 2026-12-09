@@ -1,15 +1,11 @@
 import { classifyError, type StructuredError } from "../lib/errors/appError.ts";
-import {
-  listenOpenDocumentEvents,
-  listenOpenProjectEvents,
-} from "../lib/ipc/events.ts";
-import { createStickyNote, listenNavigationEvents } from "../lib/ipc/notes.ts";
-import { rebuildSearchIndex } from "../lib/ipc/search.ts";
+import { listenOpenDocumentEvents } from "../lib/ipc/events.ts";
+import { listenNavigationEvents } from "../lib/ipc/notes.ts";
 import { createNavigationController } from "./navigation.svelte.ts";
-import type { PaletteCommandAction } from "./paletteCore.ts";
 import { featureRegistry } from "./registry.ts";
 import { settingsStore } from "./settings.svelte.ts";
 import { workspaceIntent } from "./workspaceIntent.svelte.ts";
+import { copyAppScreenshot, copyFullPageScreenshot } from "./screenshot.ts";
 
 function isEditableTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) {
@@ -38,7 +34,43 @@ export function createShellController() {
   let renderError = $state<StructuredError | null>(null);
   let devInspectorOpen = $state(false);
   let simulateViewCrash = $state(false);
-  let paletteOpen = $state(false);
+  let screenshotMessage = $state<string | null>(null);
+  let screenshotBusy = false;
+
+  async function captureScreenshot(): Promise<void> {
+    if (screenshotBusy) return;
+    screenshotBusy = true;
+    try {
+      await copyAppScreenshot();
+      screenshotMessage = "Full-page screenshot copied to clipboard";
+    } catch (err) {
+      screenshotMessage =
+        err instanceof Error ? err.message : "Screenshot capture failed";
+    } finally {
+      screenshotBusy = false;
+      setTimeout(() => {
+        screenshotMessage = null;
+      }, 3500);
+    }
+  }
+
+  async function captureFullPageScreenshot(): Promise<void> {
+    if (screenshotBusy) return;
+    screenshotBusy = true;
+    screenshotMessage = "Preparing full-page screenshot…";
+    try {
+      await copyFullPageScreenshot();
+      screenshotMessage = "Full-page screenshot copied to clipboard";
+    } catch (err) {
+      screenshotMessage =
+        err instanceof Error ? err.message : "Screenshot capture failed";
+    } finally {
+      screenshotBusy = false;
+      setTimeout(() => {
+        screenshotMessage = null;
+      }, 3500);
+    }
+  }
 
   async function initialize(): Promise<void> {
     if (initialized || initializing) {
@@ -65,10 +97,6 @@ export function createShellController() {
         workspaceIntent.requestOpenDocument(path);
         navigateTo("documents");
       });
-      void listenOpenProjectEvents((projectId) => {
-        workspaceIntent.requestSelectProject(projectId);
-        navigateTo("projects");
-      });
       initialized = true;
     } catch (err) {
       fatalError = classifyError(err, { source: "shell:initialize" });
@@ -81,7 +109,7 @@ export function createShellController() {
     simulateViewCrash = false;
     renderError = null;
     const ok = navigation.navigate(targetId);
-    if (ok) {
+    if (ok && navigation.activeId !== "settings") {
       settingsStore.schedulePersistLastActiveView(navigation.activeId);
     }
     return ok;
@@ -95,6 +123,11 @@ export function createShellController() {
       settingsStore.schedulePersistLastActiveView(navigation.activeId);
     }
     return ok;
+  }
+
+  function returnFromSettings(): boolean {
+    if (navigation.canGoBack) return goBack();
+    return navigateTo("canvas");
   }
 
   function captureRenderError(err: unknown, source: string): void {
@@ -125,65 +158,24 @@ export function createShellController() {
     simulateViewCrash = false;
   }
 
-  function openPalette(): void {
-    paletteOpen = true;
-  }
-
-  function closePalette(): void {
-    paletteOpen = false;
-  }
-
-  function togglePalette(): void {
-    paletteOpen = !paletteOpen;
-  }
-
-  function toggleSidebar(): void {
-    const collapsed = settingsStore.settings?.layout.sidebarCollapsed ?? false;
-    void settingsStore.setLayout({ sidebarCollapsed: !collapsed });
-  }
-
-  async function executePaletteAction(
-    action: PaletteCommandAction,
-  ): Promise<void> {
-    switch (action.type) {
-      case "navigate":
-        navigateTo(action.featureId);
-        break;
-      case "toggle_sidebar":
-        toggleSidebar();
-        break;
-      case "set_appearance":
-        await settingsStore.setAppearance(action.appearance);
-        break;
-      case "create_quick_note":
-        try {
-          await createStickyNote({}, true);
-        } catch (err) {
-          renderError = classifyError(err, { source: "shell:quickNote" });
-        }
-        break;
-      case "new_document":
-        workspaceIntent.requestDocumentAction("new");
-        navigateTo("documents");
-        break;
-      case "open_document_dialog":
-        workspaceIntent.requestDocumentAction("open_dialog");
-        navigateTo("documents");
-        break;
-      case "rebuild_search_index":
-        try {
-          await rebuildSearchIndex();
-        } catch (err) {
-          renderError = classifyError(err, { source: "shell:reindex" });
-        }
-        break;
-    }
-  }
-
   function handleGlobalKeydown(event: KeyboardEvent): void {
-    if (event.defaultPrevented || isEditableTarget(event.target)) {
+    if (event.defaultPrevented) {
       return;
     }
+
+    if (event.ctrlKey && event.shiftKey && event.key.toLowerCase() === "u") {
+      event.preventDefault();
+      void captureFullPageScreenshot();
+      return;
+    }
+
+    if (event.ctrlKey && event.shiftKey && event.key.toLowerCase() === "y") {
+      event.preventDefault();
+      void captureScreenshot();
+      return;
+    }
+
+    if (isEditableTarget(event.target)) return;
 
     if (
       import.meta.env.DEV &&
@@ -216,22 +208,18 @@ export function createShellController() {
     get simulateViewCrash() {
       return simulateViewCrash;
     },
-    get paletteOpen() {
-      return paletteOpen;
+    get screenshotMessage() {
+      return screenshotMessage;
     },
     initialize,
     navigateTo,
     goBack,
+    returnFromSettings,
     captureRenderError,
     resetRenderError,
     toggleDevInspector,
     triggerSimulatedViewCrash,
     clearSimulatedCrash,
-    openPalette,
-    closePalette,
-    togglePalette,
-    toggleSidebar,
-    executePaletteAction,
     handleGlobalKeydown,
   };
 }

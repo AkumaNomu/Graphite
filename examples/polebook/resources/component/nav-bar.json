@@ -6,11 +6,78 @@
         "kind": "component"
       },
       "id": "instance-mx2fehgv",
-      "props": {},
+      "name": "Home",
+      "props": {
+        "icon": "home"
+      },
       "variantId": "home"
+    },
+    {
+      "component": {
+        "id": "profile",
+        "kind": "component"
+      },
+      "id": "instance-nav-discover",
+      "name": "Discover",
+      "props": {
+        "icon": "compass"
+      },
+      "variantId": "discover"
+    },
+    {
+      "component": {
+        "id": "profile",
+        "kind": "component"
+      },
+      "id": "instance-nav-create",
+      "name": "Create",
+      "props": {
+        "icon": "plus",
+        "primary": true
+      },
+      "variantId": "create"
+    },
+    {
+      "component": {
+        "id": "profile",
+        "kind": "component"
+      },
+      "id": "instance-nav-news",
+      "name": "News",
+      "props": {
+        "icon": "book-open"
+      },
+      "variantId": "news"
+    },
+    {
+      "component": {
+        "id": "profile",
+        "kind": "component"
+      },
+      "id": "instance-nav-profile",
+      "name": "Profile",
+      "props": {
+        "icon": "user"
+      },
+      "variantId": "profile"
     }
   ],
   "id": "nav-bar",
   "kind": "component",
-  "name": "Nav Bar"
+  "name": "Nav Bar",
+  "variants": [
+    {
+      "edits": [
+        {
+          "props": {
+            "active": true
+          },
+          "target": "instance-mx2fehgv",
+          "type": "update"
+        }
+      ],
+      "id": "home",
+      "name": "Home"
+    }
+  ]
 }

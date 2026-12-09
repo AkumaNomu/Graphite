@@ -1,6 +1,5 @@
 <script lang="ts">
   import { onDestroy, onMount } from "svelte";
-  import { applyAppearance } from "../../app/theme.ts";
   import {
     classifyError,
     type StructuredError,
@@ -10,7 +9,6 @@
     getStickyNote,
     updateStickyNote,
   } from "../../lib/ipc/notes.ts";
-  import { fetchSettings } from "../../lib/ipc/storage.ts";
   import type { NoteColor, StickyNoteRecord } from "../../lib/ipc/types.ts";
   import { extractChecklistItems, toggleChecklistLine } from "./notesCore.ts";
 
@@ -72,13 +70,7 @@
 
   onMount(async () => {
     try {
-      const [settings, loaded] = await Promise.all([
-        fetchSettings().catch(() => null),
-        getStickyNote(noteId),
-      ]);
-      if (settings) {
-        applyAppearance(settings.appearance);
-      }
+      const loaded = await getStickyNote(noteId);
       note = loaded;
       title = loaded.title;
       content = loaded.content;

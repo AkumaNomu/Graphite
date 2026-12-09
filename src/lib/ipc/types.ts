@@ -29,9 +29,7 @@ export interface WindowInfo {
   readonly minimized: boolean;
 }
 
-export type AppearanceMode = "system" | "light" | "dark";
-
-export type UiDensity = "comfortable" | "compact";
+export type UiDensity = "compact" | "comfortable" | "spacious";
 export type ReadingWidth = "narrow" | "medium" | "wide";
 
 export interface LayoutPreferences {
@@ -52,7 +50,6 @@ export interface WindowGeometry {
 
 export interface AppSettings {
   readonly schemaVersion: number;
-  readonly appearance: AppearanceMode;
   readonly window: WindowGeometry;
   readonly lastActiveView: string;
   readonly quickCaptureShortcut: string;
@@ -65,7 +62,6 @@ export interface AppSettings {
 }
 
 export interface SettingsPatch {
-  readonly appearance?: AppearanceMode;
   readonly window?: WindowGeometry;
   readonly lastActiveView?: string;
   readonly quickCaptureShortcut?: string;
@@ -146,6 +142,15 @@ export interface DocumentFileData {
   readonly isLarge: boolean;
 }
 
+export interface PdfDocumentData {
+  readonly path: string;
+  readonly title: string;
+  readonly dataUri: string;
+  readonly fingerprint: string;
+  readonly byteLen: number;
+  readonly modifiedMs: number;
+}
+
 export interface SaveDocumentRequest {
   readonly path: string;
   readonly content: string;
@@ -186,6 +191,7 @@ export interface WorkspaceTabRecord {
   readonly mode: string;
   readonly sortOrder: number;
   readonly isActive: boolean;
+  readonly pinned: boolean;
 }
 
 export interface RecoveryDraftRecord {
@@ -407,4 +413,37 @@ export interface MaintenanceSummary {
   readonly clearedCacheEntries: number;
   readonly prunedLogFiles: number;
   readonly indexedSearchItems: number;
+}
+
+export type DocumentWidthPreference = "narrow" | "standard" | "wide" | "full";
+
+export interface TypesetTypographyPreferences {
+  readonly fontFamily: string;
+  readonly fontSize: number;
+  readonly lineHeight: number;
+}
+
+export interface UiPreferences {
+  readonly schemaVersion: number;
+  readonly uiScale: number;
+  readonly documentWidth: DocumentWidthPreference;
+  readonly typesetTypography: TypesetTypographyPreferences;
+}
+
+export interface TypesetTypographyPatch {
+  readonly fontFamily?: string;
+  readonly fontSize?: number;
+  readonly lineHeight?: number;
+}
+
+export interface UiPreferencesPatch {
+  readonly uiScale?: number;
+  readonly documentWidth?: DocumentWidthPreference;
+  readonly typesetTypography?: TypesetTypographyPatch;
+}
+
+export interface UiPreferencesSnapshot {
+  readonly preferences: UiPreferences;
+  readonly importAvailable: boolean;
+  readonly statusReport: SettingsStatusReport;
 }

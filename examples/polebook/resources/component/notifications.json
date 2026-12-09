@@ -1,6 +1,37 @@
 {
-  "children": [],
+  "children": [
+    {
+      "action": {
+        "target": {
+          "id": "notifications",
+          "kind": "page"
+        },
+        "type": "navigate"
+      },
+      "id": "notifications-trigger",
+      "props": {
+        "icon": "bell",
+        "label": "Notifications"
+      },
+      "type": "iconButton"
+    }
+  ],
   "id": "notifications",
   "kind": "component",
-  "name": "Notifications"
+  "name": "Notifications",
+  "variants": [
+    {
+      "edits": [
+        {
+          "props": {
+            "active": true
+          },
+          "target": "notifications-trigger",
+          "type": "update"
+        }
+      ],
+      "id": "clicked",
+      "name": "Clicked"
+    }
+  ]
 }

@@ -3,14 +3,15 @@
     {
       "action": {
         "target": {
-          "id": "profile",
+          "id": "home",
           "kind": "page"
         },
         "type": "navigate"
       },
       "id": "link-mx0yzik5-2",
       "props": {
-        "text": "Navigation item"
+        "icon": "home",
+        "text": "Home"
       },
       "type": "link"
     }
@@ -20,9 +21,135 @@
   "name": "Navigation Button",
   "variants": [
     {
-      "edits": [],
+      "edits": [
+        {
+          "label": "Home",
+          "props": {
+            "icon": "home",
+            "text": "Home"
+          },
+          "target": "link-mx0yzik5-2",
+          "type": "update"
+        },
+        {
+          "action": {
+            "target": {
+              "id": "home",
+              "kind": "page"
+            },
+            "type": "navigate"
+          },
+          "target": "link-mx0yzik5-2",
+          "type": "action"
+        }
+      ],
       "id": "home",
       "name": "Home"
+    },
+    {
+      "edits": [
+        {
+          "label": "Discover",
+          "props": {
+            "icon": "compass",
+            "text": "Discover"
+          },
+          "target": "link-mx0yzik5-2",
+          "type": "update"
+        },
+        {
+          "action": {
+            "target": {
+              "id": "discover",
+              "kind": "page"
+            },
+            "type": "navigate"
+          },
+          "target": "link-mx0yzik5-2",
+          "type": "action"
+        }
+      ],
+      "id": "discover",
+      "name": "Discover"
+    },
+    {
+      "edits": [
+        {
+          "label": "Create",
+          "props": {
+            "icon": "plus",
+            "primary": true,
+            "text": "Create"
+          },
+          "target": "link-mx0yzik5-2",
+          "type": "update"
+        },
+        {
+          "action": {
+            "target": {
+              "id": "create",
+              "kind": "page"
+            },
+            "type": "navigate"
+          },
+          "target": "link-mx0yzik5-2",
+          "type": "action"
+        }
+      ],
+      "id": "create",
+      "name": "Create"
+    },
+    {
+      "edits": [
+        {
+          "label": "News",
+          "props": {
+            "icon": "book-open",
+            "text": "News"
+          },
+          "target": "link-mx0yzik5-2",
+          "type": "update"
+        },
+        {
+          "action": {
+            "target": {
+              "id": "news",
+              "kind": "page"
+            },
+            "type": "navigate"
+          },
+          "target": "link-mx0yzik5-2",
+          "type": "action"
+        }
+      ],
+      "id": "news",
+      "name": "News"
+    },
+    {
+      "edits": [
+        {
+          "label": "Profile",
+          "props": {
+            "icon": "user",
+            "text": "Profile"
+          },
+          "target": "link-mx0yzik5-2",
+          "type": "update"
+        },
+        {
+          "action": {
+            "target": {
+              "id": "profile",
+              "kind": "page"
+            },
+            "type": "navigate"
+          },
+          "target": "link-mx0yzik5-2",
+          "type": "action"
+        }
+      ],
+      "id": "profile",
+      "name": "Profile"
     }
   ]
 }

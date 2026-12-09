@@ -10,6 +10,7 @@ use crate::error::{AppError, IpcError};
 use crate::state::AppState;
 use crate::storage::PersistenceStatus;
 use crate::storage::settings::{AppSettings, SettingsPatch};
+use graphite_core::ui_preferences::{UiPreferencesPatch, UiPreferencesSnapshot};
 
 #[derive(Debug, Clone, Copy, Default, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -183,6 +184,31 @@ pub fn restore_workspace_backup(
 pub fn run_storage_maintenance(state: State<'_, AppState>) -> Result<MaintenanceSummary, IpcError> {
     backup::run_cache_and_log_maintenance(&state.storage.db, &state.storage.paths).map_err(|err| {
         log::error!("run_storage_maintenance failed: {err}");
+        IpcError::from(err)
+    })
+}
+
+#[tauri::command]
+pub fn get_ui_preferences(state: State<'_, AppState>) -> Result<UiPreferencesSnapshot, IpcError> {
+    state.storage.ui_preferences.snapshot().map_err(|err| {
+        log::error!("get_ui_preferences failed: {err}");
+        IpcError::from(err)
+    })
+}
+
+#[tauri::command]
+pub fn update_ui_preferences(
+    state: State<'_, AppState>,
+    patch: UiPreferencesPatch,
+    import_only_if_absent: Option<bool>,
+) -> Result<UiPreferencesSnapshot, IpcError> {
+    let result = if import_only_if_absent.unwrap_or(false) {
+        state.storage.ui_preferences.import_if_absent(patch)
+    } else {
+        state.storage.ui_preferences.update(patch)
+    };
+    result.map_err(|err| {
+        log::warn!("update_ui_preferences failed: {err}");
         IpcError::from(err)
     })
 }

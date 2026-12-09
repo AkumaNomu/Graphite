@@ -9,6 +9,7 @@ export type TaskCompletionFilter = "all" | "open" | "completed";
 
 const INTERNAL_DOC_EXTENSIONS = new Set([
   "md",
+  "mdx",
   "markdown",
   "txt",
   "json",

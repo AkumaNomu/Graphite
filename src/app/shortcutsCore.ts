@@ -6,72 +6,127 @@ export type ShortcutActionId =
   | "toggle_sidebar"
   | "new_quick_note"
   | "focus_mode"
-  | "open_documents"
-  | "open_projects"
-  | "open_notes"
   | "open_settings";
 
 export interface ShortcutDefinition {
   readonly id: ShortcutActionId;
   readonly label: string;
   readonly defaultCombo: string;
-  readonly category: "Navigation" | "Workspace" | "Notes";
+  readonly category: "General" | "Navigation" | "Atlas" | "Typeset";
 }
+
+export interface GlobalShortcutDefinition {
+  readonly id: "quick_capture";
+  readonly label: string;
+  readonly defaultCombo: string;
+  readonly category: "Global Actions";
+  readonly setting: "quickCaptureShortcut";
+}
+
+export interface ReferenceShortcutDefinition {
+  readonly label: string;
+  readonly combo: string;
+  readonly category: "General" | "Atlas" | "Typeset";
+  readonly description?: string;
+}
+
+export const GLOBAL_SHORTCUTS: readonly GlobalShortcutDefinition[] = [
+  {
+    id: "quick_capture",
+    label: "Quick Capture",
+    defaultCombo: "Alt+Shift+N",
+    category: "Global Actions",
+    setting: "quickCaptureShortcut",
+  },
+];
+
+export const REFERENCE_SHORTCUTS: readonly ReferenceShortcutDefinition[] = [
+  { label: "Undo Atlas change", combo: "Ctrl+Z", category: "Atlas" },
+  { label: "Redo Atlas change", combo: "Ctrl+Shift+Z", category: "Atlas" },
+  { label: "Zoom in", combo: "Ctrl++", category: "Atlas" },
+  { label: "Zoom out", combo: "Ctrl+-", category: "Atlas" },
+  { label: "Reset zoom", combo: "Ctrl+0", category: "Atlas" },
+  { label: "Hold to pan board", combo: "Space", category: "Atlas" },
+  { label: "Fit board", combo: "Shift+1", category: "Atlas" },
+  { label: "Fit selection", combo: "Shift+2", category: "Atlas" },
+  { label: "Center on entry", combo: "Home", category: "Atlas" },
+  { label: "Toggle minimap", combo: "M", category: "Atlas" },
+  { label: "Pan board", combo: "Arrow keys", category: "Atlas" },
+  { label: "Select tool", combo: "V", category: "Atlas" },
+  { label: "Pan tool", combo: "H", category: "Atlas" },
+  { label: "Connect tool", combo: "C", category: "Atlas" },
+  { label: "Insert tool", combo: "A", category: "Atlas" },
+  { label: "Group tool", combo: "G", category: "Atlas" },
+  { label: "Sticky note tool", combo: "N", category: "Atlas" },
+  { label: "Open document", combo: "Ctrl+O", category: "Typeset" },
+  { label: "Save document", combo: "Ctrl+S", category: "Typeset" },
+  { label: "Toggle reading and editing", combo: "Ctrl+E", category: "Typeset" },
+  {
+    label: "Toggle document outline",
+    combo: "Ctrl+Shift+O",
+    category: "Typeset",
+  },
+  { label: "Close document tab", combo: "Ctrl+W", category: "Typeset" },
+  {
+    label: "Reopen closed document",
+    combo: "Ctrl+Shift+T",
+    category: "Typeset",
+  },
+  { label: "Open file actions", combo: "Alt+F", category: "Typeset" },
+  { label: "Full-page screenshot", combo: "Ctrl+Shift+U", category: "General" },
+  { label: "Window screenshot", combo: "Ctrl+Shift+Y", category: "General" },
+  {
+    label: "Development inspector",
+    combo: "Ctrl+Shift+D",
+    category: "General",
+    description: "Development builds only.",
+  },
+];
+
+export const SHORTCUT_GROUPS = [
+  "General",
+  "Navigation",
+  "Atlas",
+  "Typeset",
+  ...new Set(GLOBAL_SHORTCUTS.map((shortcut) => shortcut.category)),
+] as const;
 
 export const WORKSPACE_SHORTCUTS: readonly ShortcutDefinition[] = [
   {
     id: "command_palette",
     label: "Open Command Palette",
     defaultCombo: "Ctrl+K",
-    category: "Workspace",
+    category: "General",
   },
   {
     id: "quick_search",
     label: "Global Search",
     defaultCombo: "Ctrl+Shift+F",
-    category: "Navigation",
+    category: "General",
   },
   {
     id: "toggle_sidebar",
     label: "Toggle Sidebar",
     defaultCombo: "Ctrl+B",
-    category: "Workspace",
+    category: "Atlas",
   },
   {
     id: "new_quick_note",
     label: "New Sticky Note",
     defaultCombo: "Ctrl+Shift+N",
-    category: "Notes",
+    category: "Atlas",
   },
   {
     id: "focus_mode",
     label: "Toggle Focus Mode (Hide Sidebar)",
     defaultCombo: "F11",
-    category: "Workspace",
-  },
-  {
-    id: "open_projects",
-    label: "Go to Projects",
-    defaultCombo: "Alt+2",
-    category: "Navigation",
-  },
-  {
-    id: "open_documents",
-    label: "Go to Documents",
-    defaultCombo: "Alt+3",
-    category: "Navigation",
-  },
-  {
-    id: "open_notes",
-    label: "Go to Notes",
-    defaultCombo: "Alt+5",
-    category: "Navigation",
+    category: "Atlas",
   },
   {
     id: "open_settings",
     label: "Go to Settings",
     defaultCombo: "Alt+7",
-    category: "Navigation",
+    category: "General",
   },
 ];
 

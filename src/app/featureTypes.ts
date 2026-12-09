@@ -1,7 +1,10 @@
-import type { Component } from "svelte";
+import type { Component, Snippet } from "svelte";
 
 export interface FeatureViewProps {
   readonly onNavigate: (targetId: string) => void;
+  readonly onBack?: () => void;
+  readonly active?: boolean;
+  readonly setTopBarActions?: (actions: Snippet | null) => void;
 }
 
 export interface FeatureNavEntry {

@@ -2,5 +2,197 @@
   "id": "polebook-components",
   "kind": "collection",
   "name": "Polebook Component Inventory",
-  "resources": []
+  "resources": [
+    {
+      "children": [
+        {
+          "id": "filter-all",
+          "props": {
+            "active": true,
+            "label": "All"
+          },
+          "type": "button"
+        },
+        {
+          "id": "filter-events",
+          "props": {
+            "label": "Events"
+          },
+          "type": "button"
+        },
+        {
+          "id": "filter-businesses",
+          "props": {
+            "label": "Businesses"
+          },
+          "type": "button"
+        },
+        {
+          "id": "filter-news",
+          "props": {
+            "label": "News"
+          },
+          "type": "button"
+        }
+      ],
+      "id": "feed-filter-tabs",
+      "kind": "component",
+      "name": "Feed Filter Tabs",
+      "variants": [
+        {
+          "edits": [
+            {
+              "props": {
+                "active": true
+              },
+              "target": "filter-all",
+              "type": "update"
+            }
+          ],
+          "id": "all",
+          "name": "All"
+        },
+        {
+          "edits": [
+            {
+              "props": {
+                "active": true
+              },
+              "target": "filter-events",
+              "type": "update"
+            }
+          ],
+          "id": "events",
+          "name": "Events"
+        },
+        {
+          "edits": [
+            {
+              "props": {
+                "active": true
+              },
+              "target": "filter-businesses",
+              "type": "update"
+            }
+          ],
+          "id": "businesses",
+          "name": "Businesses"
+        },
+        {
+          "edits": [
+            {
+              "props": {
+                "active": true
+              },
+              "target": "filter-news",
+              "type": "update"
+            }
+          ],
+          "id": "news",
+          "name": "News"
+        }
+      ]
+    },
+    {
+      "children": [
+        {
+          "id": "event-card-author",
+          "props": {
+            "text": "Nomu"
+          },
+          "type": "text"
+        },
+        {
+          "id": "event-card-meta",
+          "props": {
+            "text": "Nov 12 · Community event"
+          },
+          "type": "text"
+        },
+        {
+          "id": "event-card-date",
+          "props": {
+            "text": "Dec 10"
+          },
+          "type": "text"
+        },
+        {
+          "id": "event-card-title",
+          "props": {
+            "text": "lo3bat lbatata"
+          },
+          "type": "heading"
+        },
+        {
+          "id": "event-card-body",
+          "props": {
+            "text": "batata wa Kaza, Ako t3rfo"
+          },
+          "type": "paragraph"
+        },
+        {
+          "id": "event-card-going",
+          "props": {
+            "text": "1 student going"
+          },
+          "type": "text"
+        },
+        {
+          "id": "event-card-save",
+          "props": {
+            "icon": "star",
+            "label": "Save event"
+          },
+          "type": "iconButton"
+        },
+        {
+          "id": "event-card-rsvp",
+          "props": {
+            "count": 1,
+            "icon": "calendar-check",
+            "label": "Going"
+          },
+          "type": "button"
+        }
+      ],
+      "id": "feed-event-card",
+      "kind": "component",
+      "name": "Event Feed Card"
+    },
+    {
+      "children": [
+        {
+          "id": "post-card-author",
+          "props": {
+            "text": "ba2i3 lbatata"
+          },
+          "type": "text"
+        },
+        {
+          "id": "post-card-meta",
+          "props": {
+            "text": "Nov 12 · Food"
+          },
+          "type": "text"
+        },
+        {
+          "id": "post-card-title",
+          "props": {
+            "text": "ba2i3 lbatata"
+          },
+          "type": "heading"
+        },
+        {
+          "id": "post-card-body",
+          "props": {
+            "text": "3ndi batata nbi3 gros w detail"
+          },
+          "type": "paragraph"
+        }
+      ],
+      "id": "feed-post-card",
+      "kind": "component",
+      "name": "Post Feed Card"
+    }
+  ]
 }

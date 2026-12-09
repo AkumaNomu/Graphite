@@ -40,6 +40,18 @@
   let playing = $state(false);
   let speed = $state(1);
 
+  function blockLabel(kind: string): string {
+    switch (kind) {
+      case "plot": return "Chart";
+      case "algorithm":
+      case "trace": return "Algorithm playback";
+      case "mermaid":
+      case "diagram": return "Diagram";
+      case "math": return "Equation";
+      default: return "Interactive block";
+    }
+  }
+
   let loadedSidecar = $state<unknown>(null);
   let sidecarStatus = $state<"idle" | "loading" | "ready" | "error">("idle");
   let sidecarError = $state<string | null>(null);
@@ -167,7 +179,7 @@
         ...preset.defaultParams,
         ...(obj.params ?? {}),
       });
-      const svg = sanitizeSvgMarkup(renderPlotToSvg(computed));
+      const svg = sanitizeSvgMarkup(renderPlotToSvg(computed, "dark"));
       return {
         uri: `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`,
       };
@@ -238,7 +250,7 @@
     {@const payload = spec.parsed}
     <header class="embed-head">
       <span class="embed-title">
-        {payload.title ?? `${payload.kind}: ${payload.specId}`}
+        {payload.title ?? blockLabel(payload.kind)}
       </span>
       <span class="embed-badge">
         {payload.kind} · rev {payload.revision}
@@ -247,7 +259,7 @@
 
     {#if !activated}
       <div class="lazy-placeholder">
-        <span>Interactive {payload.kind} block ({payload.specId})</span>
+        <span class="skeleton-label">{blockLabel(payload.kind)} loading</span>
         <button
           type="button"
           class="activate-btn"
@@ -304,6 +316,8 @@
             activeLineId={evt.lineId}
             explanation={evt.explanation}
           />
+        {:else}
+          <div class="embed-muted">No playback steps are available.</div>
         {/if}
       {/if}
     {:else if payload.kind === "plot"}
@@ -371,6 +385,17 @@
     font-size: 0.82rem;
     color: var(--color-text-muted);
     padding: 6px 0;
+  }
+
+  .skeleton-label::before {
+    content: "";
+    display: inline-block;
+    width: 4rem;
+    height: 0.65rem;
+    margin-right: 0.6rem;
+    border-radius: 999px;
+    background: var(--color-surface-raised);
+    vertical-align: middle;
   }
 
   .activate-btn {

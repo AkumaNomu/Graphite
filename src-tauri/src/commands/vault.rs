@@ -295,6 +295,19 @@ pub fn save_blueprint_board(
 }
 
 #[tauri::command]
+pub fn commit_blueprint_board_arrangement(
+    state: State<'_, AppState>,
+    handle: String,
+    board: VaultBoard,
+    expected_fingerprint: Option<String>,
+) -> Result<VaultBatchMutationResult, IpcError> {
+    state
+        .vaults
+        .commit_board_arrangement(&handle, board, expected_fingerprint)
+        .map_err(IpcError::from)
+}
+
+#[tauri::command]
 pub fn read_blueprint_layout(
     state: State<'_, AppState>,
     handle: String,

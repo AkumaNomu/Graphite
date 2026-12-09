@@ -28,6 +28,7 @@
     | "canvas"
     | "atlas"
     | "chevron-down"
+    | "more"
     | "chevron-right"
     | "trash"
     | "edit"
@@ -42,7 +43,9 @@
     | "timeline"
     | "graph"
     | "sparkles"
-    | "settings";
+    | "settings"
+    | "check"
+    | "warning";
 </script>
 
 <script lang="ts">
@@ -74,6 +77,7 @@
     PanelsTopLeft,
     Network,
     ChevronDown,
+    Ellipsis,
     ChevronRight,
     Trash2,
     Pencil,
@@ -87,6 +91,8 @@
     ListTree,
     Sparkles,
     Settings,
+    Check,
+    TriangleAlert,
   } from "@lucide/svelte";
 
   const icons = {
@@ -118,6 +124,7 @@
     canvas: PanelsTopLeft,
     atlas: Network,
     "chevron-down": ChevronDown,
+    more: Ellipsis,
     "chevron-right": ChevronRight,
     trash: Trash2,
     edit: Pencil,
@@ -133,6 +140,8 @@
     graph: Network,
     sparkles: Sparkles,
     settings: Settings,
+    check: Check,
+    warning: TriangleAlert,
   } as const;
 
   let {

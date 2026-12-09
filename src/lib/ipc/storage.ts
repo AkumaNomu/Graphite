@@ -9,6 +9,8 @@ import type {
   PersistenceStatus,
   RestoreSummary,
   SettingsPatch,
+  UiPreferencesPatch,
+  UiPreferencesSnapshot,
 } from "./types.ts";
 
 export function fetchPersistenceStatus(): Promise<PersistenceStatus> {
@@ -35,6 +37,16 @@ export function openAppDirectory(target?: AppDirectoryTarget): Promise<void> {
 
 export function fetchShortcutWarning(): Promise<string | null> {
   return invokeCommand<string | null>("get_shortcut_warning");
+}
+
+export async function chooseExternalEditorPath(): Promise<string | null> {
+  const selected = await open({
+    title: "Choose External Editor",
+    multiple: false,
+    directory: false,
+    filters: [{ name: "Applications", extensions: ["exe", "cmd", "bat"] }],
+  });
+  return typeof selected === "string" && selected.length > 0 ? selected : null;
 }
 
 export async function exportWorkspaceBackupWithDialog(): Promise<BackupExportSummary | null> {
@@ -69,4 +81,21 @@ export async function restoreWorkspaceBackupWithDialog(): Promise<RestoreSummary
 
 export function runStorageMaintenance(): Promise<MaintenanceSummary> {
   return invokeCommand<MaintenanceSummary>("run_storage_maintenance");
+}
+
+export function fetchUiPreferences(): Promise<UiPreferencesSnapshot> {
+  return invokeCommand<UiPreferencesSnapshot>("get_ui_preferences");
+}
+
+export function updateUiPreferences(
+  patch: UiPreferencesPatch,
+  importOnlyIfAbsent = false,
+): Promise<UiPreferencesSnapshot> {
+  return invokeCommand<
+    UiPreferencesSnapshot,
+    { patch: UiPreferencesPatch; importOnlyIfAbsent?: boolean }
+  >("update_ui_preferences", {
+    patch,
+    ...(importOnlyIfAbsent ? { importOnlyIfAbsent: true } : {}),
+  });
 }

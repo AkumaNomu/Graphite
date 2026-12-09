@@ -1,8 +1,11 @@
 .graphite-doc {
-  color: var(--color-text-primary);
-  font-family: var(--font-sans);
-  font-size: var(--text-md);
-  line-height: 1.68;
+  color: #e2e8f0;
+  max-width: 72ch;
+  margin-inline: auto;
+  font-family:
+    var(--typeset-font-family, "Segoe UI"), "Helvetica Neue", sans-serif;
+  font-size: var(--typeset-font-size, 16px);
+  line-height: var(--typeset-line-height, 1.65);
   overflow-wrap: break-word;
 }
 
@@ -16,33 +19,46 @@
 .graphite-doc h4,
 .graphite-doc h5,
 .graphite-doc h6 {
-  margin: var(--space-6) 0 var(--space-3);
-  font-weight: var(--weight-semibold);
+  margin: 32px 0 14px;
+  font-weight: 600;
   line-height: var(--leading-tight);
   color: var(--color-text-primary);
   scroll-margin-top: var(--space-4);
 }
 
 .graphite-doc h1 {
-  font-size: 1.65rem;
-  padding-bottom: var(--space-2);
-  border-bottom: var(--border-subtle);
+  margin-top: 0;
+  margin-bottom: 24px;
+  font-size: 2rem;
+  font-weight: 650;
 }
 
 .graphite-doc h2 {
-  font-size: 1.35rem;
-  padding-bottom: var(--space-1);
-  border-bottom: var(--border-subtle);
+  margin-top: 40px;
+  font-size: 1.5rem;
+  font-weight: 600;
 }
 
 .graphite-doc h3 {
-  font-size: 1.125rem;
+  margin-top: 24px;
+  font-size: 1.1875rem;
+  font-weight: 600;
 }
 
-.graphite-doc h4,
-.graphite-doc h5,
-.graphite-doc h6 {
+.graphite-doc h4 {
+  margin-top: 20px;
   font-size: 1rem;
+  font-weight: 600;
+}
+
+.graphite-doc h5 {
+  font-size: 0.9375rem;
+  font-weight: 600;
+}
+
+.graphite-doc h6 {
+  font-size: 0.875rem;
+  font-weight: 600;
 }
 
 .graphite-doc .md-anchor {
@@ -62,18 +78,19 @@
 }
 
 .graphite-doc p {
-  margin: 0 0 var(--space-4);
+  margin: 0 0 14px;
+  line-height: 1.7;
 }
 
 .graphite-doc a {
-  color: var(--color-accent);
+  color: #38bdf8;
   text-decoration: underline;
-  text-underline-offset: 2px;
+  text-underline-offset: 4px;
   overflow-wrap: anywhere;
 }
 
 .graphite-doc a:hover {
-  color: var(--color-accent-hover);
+  color: #7dd3fc;
 }
 
 .graphite-doc .md-blocked-link {
@@ -132,8 +149,15 @@
   color: var(--color-accent);
 }
 
+.graphite-doc .md-callout-icon {
+  margin-right: 0.5em;
+  font-size: 1rem;
+  text-transform: none;
+}
+
 .graphite-doc .md-callout--tip {
   border-left-color: var(--color-status-success);
+  background-color: rgb(16 185 129 / 8%);
 }
 .graphite-doc .md-callout--tip .md-callout-title {
   color: var(--color-status-success);
@@ -155,7 +179,7 @@
 
 .graphite-doc :not(pre) > code {
   font-family: var(--font-mono);
-  font-size: 0.875em;
+  font-size: 0.9em;
   padding: 0.1rem 0.35rem;
   border-radius: var(--radius-sm);
   background-color: var(--color-bg-subtle);
@@ -177,6 +201,7 @@
 }
 
 .graphite-doc .md-table-wrap {
+  position: relative;
   margin: var(--space-4) 0;
   overflow-x: auto;
   border: var(--border-subtle);
@@ -197,8 +222,27 @@
 }
 
 .graphite-doc th {
-  background-color: var(--color-bg-subtle);
+  background-color: #161920;
   font-weight: var(--weight-semibold);
+}
+
+.graphite-doc tbody tr:hover {
+  background-color: rgb(255 255 255 / 3%);
+}
+
+.graphite-doc th:nth-child(n + 2),
+.graphite-doc td:nth-child(n + 2) {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.graphite-doc .katex-display {
+  margin: var(--space-4) 0;
+  padding: var(--space-3);
+  overflow-x: auto;
+  border-radius: var(--radius-md);
+  background: rgb(255 255 255 / 3%);
+  font-size: 1.1rem;
 }
 
 .graphite-doc tr:last-child td {

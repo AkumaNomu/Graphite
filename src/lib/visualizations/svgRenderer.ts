@@ -18,11 +18,15 @@ export function renderPlotToSvg(
   const plotW = Math.max(80, width - padL - padR);
   const plotH = Math.max(80, height - padT - padB);
 
-  const bg = theme === "dark" ? "#111318" : "#ffffff";
-  const grid = theme === "dark" ? "#262b36" : "#e2e8f0";
-  const axisColor = theme === "dark" ? "#64748b" : "#94a3b8";
-  const textColor = theme === "dark" ? "#eef1f6" : "#0f172a";
-  const subText = theme === "dark" ? "#94a3b8" : "#475569";
+  const bg = theme === "dark" ? "#090909" : "#fafafa";
+  const grid = theme === "dark" ? "#262628" : "#e4e4e7";
+  const axisColor = theme === "dark" ? "#71717a" : "#a1a1aa";
+  const textColor = theme === "dark" ? "#e5e5e5" : "#18181b";
+  const subText = theme === "dark" ? "#a1a1aa" : "#71717a";
+  const seriesColors =
+    theme === "dark"
+      ? ["#d65363", "#d9a6ad", "#b7a4c7", "#a3b6c8", "#d8b878"]
+      : ["#a71d32", "#7b4450", "#755d8a", "#526b80", "#8b692c"];
 
   const xSpan = Math.max(1e-6, plot.xMax - plot.xMin);
   const ySpan = Math.max(1e-6, plot.yMax - plot.yMin);
@@ -48,8 +52,9 @@ export function renderPlotToSvg(
         const alpha = (0.15 + 0.7 * (val / maxVal)).toFixed(2);
         const cx = padL + c * cellW;
         const cy = padT + r * cellH;
+        const red = theme === "dark" ? 180 : 167;
         elements.push(
-          `<rect x="${cx}" y="${cy}" width="${cellW}" height="${cellH}" fill="rgba(37, 99, 235, ${alpha})" stroke="${grid}" />`,
+          `<rect x="${cx}" y="${cy}" width="${cellW}" height="${cellH}" fill="rgba(${red}, 35, 50, ${alpha})" stroke="${grid}" />`,
         );
         elements.push(
           `<text x="${cx + cellW / 2}" y="${cy + cellH / 2 + 5}" text-anchor="middle" fill="${textColor}" font-size="15" font-weight="600" font-family="Cantarell">${val}</text>`,
@@ -94,18 +99,18 @@ export function renderPlotToSvg(
     }
 
     // Bars / Riemann rectangles
-    for (const bar of plot.bars ?? []) {
+    for (const [barIndex, bar] of (plot.bars ?? []).entries()) {
       const bx = mapX(bar.x);
       const bx2 = mapX(bar.x + bar.width);
       const byTop = mapY(bar.y + bar.height);
       const byBot = mapY(bar.y);
       elements.push(
-        `<rect x="${Math.min(bx, bx2)}" y="${Math.min(byTop, byBot)}" width="${Math.max(1, Math.abs(bx2 - bx))}" height="${Math.max(1, Math.abs(byBot - byTop))}" fill="${escapeXmlText(bar.color)}" stroke="#2563eb" stroke-width="0.8" />`,
+        `<rect x="${Math.min(bx, bx2)}" y="${Math.min(byTop, byBot)}" width="${Math.max(1, Math.abs(bx2 - bx))}" height="${Math.max(1, Math.abs(byBot - byTop))}" fill="${seriesColors[barIndex % seriesColors.length]}" stroke="${axisColor}" stroke-width="0.8" />`,
       );
     }
 
     // Curves (breaking path cleanly on null discontinuity gaps)
-    for (const curve of plot.curves) {
+    for (const [curveIndex, curve] of plot.curves.entries()) {
       let d = "";
       let penDown = false;
       for (const pt of curve.points) {
@@ -121,29 +126,29 @@ export function renderPlotToSvg(
       if (d) {
         const dash = curve.dashed ? ' stroke-dasharray="6 4"' : "";
         elements.push(
-          `<path d="${d.trim()}" fill="none" stroke="${escapeXmlText(curve.color)}" stroke-width="2"${dash} />`,
+          `<path d="${d.trim()}" fill="none" stroke="${seriesColors[curveIndex % seriesColors.length]}" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"${dash} />`,
         );
       }
     }
 
     // Vectors
-    for (const vec of plot.vectors ?? []) {
+    for (const [vectorIndex, vec] of (plot.vectors ?? []).entries()) {
       const sx1 = mapX(vec.x1);
       const sy1 = mapY(vec.y1);
       const sx2 = mapX(vec.x2);
       const sy2 = mapY(vec.y2);
       elements.push(
-        `<line x1="${sx1}" y1="${sy1}" x2="${sx2}" y2="${sy2}" stroke="${escapeXmlText(vec.color)}" stroke-width="2.2" marker-end="url(#viz-arrow)" />`,
-        `<text x="${sx2 + 6}" y="${sy2 - 4}" fill="${escapeXmlText(vec.color)}" font-size="11" font-weight="600" font-family="Cantarell">${escapeXmlText(vec.label)}</text>`,
+        `<line x1="${sx1}" y1="${sy1}" x2="${sx2}" y2="${sy2}" stroke="${seriesColors[vectorIndex % seriesColors.length]}" stroke-width="2.2" marker-end="url(#viz-arrow)" />`,
+        `<text x="${sx2 + 6}" y="${sy2 - 4}" fill="${seriesColors[vectorIndex % seriesColors.length]}" font-size="11" font-weight="600" font-family="Cantarell">${escapeXmlText(vec.label)}</text>`,
       );
     }
 
     // Scatter / highlight points
-    for (const pt of plot.points ?? []) {
+    for (const [pointIndex, pt] of (plot.points ?? []).entries()) {
       const sx = mapX(pt.x);
       const sy = mapY(pt.y);
       elements.push(
-        `<circle cx="${sx}" cy="${sy}" r="4.2" fill="${escapeXmlText(pt.color)}" stroke="${bg}" stroke-width="1" />`,
+        `<circle cx="${sx}" cy="${sy}" r="4.2" fill="${seriesColors[pointIndex % seriesColors.length]}" stroke="${bg}" stroke-width="1" />`,
       );
       if (pt.label) {
         elements.push(

@@ -1,9 +1,13 @@
 import { canvasFeature } from "../features/canvas/index.ts";
+import { documentsFeature } from "../features/documents/index.ts";
+import { settingsFeature } from "../features/settings/index.ts";
 import { buildFeatureRegistry } from "./registryCore.ts";
 
-// Other implemented features are preserved in src/features/* and hidden from
-// the normal UI in this canvas-first pass.
-const FEATURE_LIST = [canvasFeature] as const;
+const FEATURE_LIST = [
+  canvasFeature,
+  documentsFeature,
+  settingsFeature,
+] as const;
 
 export const featureRegistry = buildFeatureRegistry(FEATURE_LIST);
 export type FeatureId = (typeof FEATURE_LIST)[number]["id"];

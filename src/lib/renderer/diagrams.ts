@@ -27,6 +27,20 @@ export async function renderMermaidDiagram(
         startOnLoad: false,
         securityLevel: "strict",
         theme: mermaidTheme,
+        themeVariables:
+          mermaidTheme === "dark"
+            ? {
+                background: "#111318",
+                primaryColor: "#1b2330",
+                primaryTextColor: "#e2e8f0",
+                primaryBorderColor: "#64748b",
+                lineColor: "#94a3b8",
+                secondaryColor: "#17212b",
+                tertiaryColor: "#202630",
+                edgeLabelBackground: "#111318",
+                textColor: "#e2e8f0",
+              }
+            : undefined,
         fontFamily: "var(--font-sans)",
       });
       lastTheme = mermaidTheme;

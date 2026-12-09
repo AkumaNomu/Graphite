@@ -259,20 +259,45 @@ fn find_desktop_executable() -> Option<PathBuf> {
     }
 
     if let Ok(cwd) = env::current_dir() {
-        for rel in if cfg!(windows) {
-            [
+        let candidates: &[&str] = if cfg!(windows) {
+            &[
+                "src-gpui/target/release/graphite.exe",
+                "src-gpui/target/debug/graphite.exe",
                 "src-tauri/target/release/graphite.exe",
                 "src-tauri/target/debug/graphite.exe",
             ]
         } else {
-            [
+            &[
                 "src-tauri/target/release/graphite",
                 "src-tauri/target/debug/graphite",
+                "src-gpui/target/release/graphite",
+                "src-gpui/target/debug/graphite",
             ]
-        } {
+        };
+        for rel in candidates {
             let candidate = cwd.join(rel);
             if candidate.is_file() {
                 return Some(candidate);
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    {
+        for env_key in ["LOCALAPPDATA", "ProgramFiles", "PROGRAMFILES(X86)"] {
+            if let Ok(base) = env::var(env_key) {
+                let base_path = PathBuf::from(base);
+                for rel in [
+                    "Programs/Graphite/Graphite.exe",
+                    "Programs/Graphite/graphite.exe",
+                    "Graphite/Graphite.exe",
+                    "Graphite/graphite.exe",
+                ] {
+                    let candidate = base_path.join(rel);
+                    if candidate.is_file() {
+                        return Some(candidate);
+                    }
+                }
             }
         }
     }

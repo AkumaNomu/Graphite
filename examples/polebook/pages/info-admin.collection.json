@@ -1,6 +1,36 @@
 {
-  "kind": "collection",
   "id": "polebook-pages-info-admin",
+  "kind": "collection",
   "name": "Polebook Info, Maintenance & Admin Pages",
-  "resources": []
+  "resources": [
+    {
+      "access": "admin",
+      "children": [
+        {
+          "component": {
+            "id": "top-bar",
+            "kind": "component"
+          },
+          "id": "instance-admin-top",
+          "name": "Top Bar",
+          "props": {},
+          "variantId": "admin"
+        },
+        {
+          "component": {
+            "id": "nav-bar",
+            "kind": "component"
+          },
+          "id": "instance-admin-nav",
+          "name": "Nav Bar",
+          "props": {}
+        }
+      ],
+      "id": "admin",
+      "kind": "page",
+      "name": "Admin",
+      "purpose": "Special moderation and administration dashboard.",
+      "route": "/admin"
+    }
+  ]
 }

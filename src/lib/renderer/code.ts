@@ -27,6 +27,7 @@ const LANGUAGE_ALIASES: Record<string, string> = {
   ps1: "powershell",
   pwsh: "powershell",
   md: "markdown",
+  mdx: "markdown",
 };
 
 type LangImporter = () => Promise<{ default: LanguageRegistration[] }>;

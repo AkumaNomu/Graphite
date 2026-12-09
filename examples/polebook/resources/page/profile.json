@@ -1,5 +1,15 @@
 {
+  "access": "authenticated",
   "children": [
+    {
+      "component": {
+        "id": "top-bar",
+        "kind": "component"
+      },
+      "id": "instance-profile-top",
+      "name": "Top Bar",
+      "props": {}
+    },
     {
       "component": {
         "id": "nav-bar",
@@ -12,5 +22,6 @@
   ],
   "id": "profile",
   "kind": "page",
-  "name": "Profile"
+  "name": "Profile",
+  "route": "/profile"
 }

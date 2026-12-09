@@ -1,6 +1,6 @@
 # Graphite UI Direction and Atlas Scope
 
-The current product direction is filesystem-first: Atlas opens a user-selected blueprint vault; ordinary vault files are authoritative and `.graphite/` holds rebuildable view and session state. The vault contract and current behavior are documented in [`blueprint-vault.md`](blueprint-vault.md) and [`architecture.md`](architecture.md). Keep other feature destinations hidden, keep Agent Inbox retired, and preserve existing user data and backup compatibility.
+The current product direction is filesystem-first. Atlas opens a user-selected blueprint vault. Ordinary vault files are authoritative and `.graphite/` holds rebuildable view and session state. The vault contract and current behavior are documented in [`blueprint-vault.md`](blueprint-vault.md) and [`architecture.md`](architecture.md). The title bar switches between Atlas and Typeset. Typeset opens individual MDX, Markdown, text, and PDF files independently of Atlas. Keep unrelated feature destinations hidden, keep Agent Inbox retired, and preserve existing user data and backup compatibility.
 
 The visual and interaction guidance below describes the retired standalone `.atlas` map editor. It is historical reference only; its empty-canvas startup, floating dock, freeform entities, and `.atlas` persistence are not current Atlas requirements. The app now projects blueprint resources into the canvas and edits the source files through the vault service.
 
@@ -9,8 +9,6 @@ The visual and interaction guidance below describes the retired standalone `.atl
 Build a calm, spacious Windows desktop workspace. Use pure black for the canvas, neutral graphite surfaces, off-white primary text, muted gray secondary text, thin borders, and geometric icons. Use incarnadine for primary actions, focus, and active selection. Starting colors are `#000000`, `#0D0D0D`, `#151515`, `#F2F2F2`, `#A1A1A1`, and `#B42335` with a brighter `#E04455` where contrast requires it. Use the bundled Cantarell typeface throughout the application. Avoid Inter and purple.
 
 Use crisp outlines and restrained tinted surfaces for selection and focus. Keep idle surfaces visually quiet, without glow or gradients. Use brief transitions and respect reduced motion.
-
-Before changing the design, inspect the running app on Windows. Capture a baseline and review typography, sizing, hierarchy, spacing, the empty state, tool discoverability, navigation, nodes, selections, connections, contextual editing, window behavior, and interaction consistency.
 
 ## Window and canvas
 

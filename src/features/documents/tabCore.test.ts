@@ -36,15 +36,23 @@ test("tabCore manages opening, deduplicating by path, editing, and saving", () =
   tabs = updateTabContent(tabs, "tab-2", "# Doc A edited");
   assert.equal(tabs[1]?.dirty, true);
 
-  tabs = markTabSaved(tabs, "tab-2", {
+  const writtenContent = tabs[1]!.content;
+  const savedMeta = {
     path: "C:\\docs\\a.md",
     title: "a.md",
     fingerprint: "fp2",
-    lineEnding: "lf",
+    lineEnding: "lf" as const,
     hasBom: false,
-  });
+  };
+  tabs = markTabSaved(tabs, "tab-2", savedMeta, writtenContent);
   assert.equal(tabs[1]?.dirty, false);
   assert.equal(tabs[1]?.fingerprint, "fp2");
+
+  tabs = updateTabContent(tabs, "tab-2", "Typed during save");
+  tabs = markTabSaved(tabs, "tab-2", savedMeta, writtenContent);
+  assert.equal(tabs[1]?.content, "Typed during save");
+  assert.equal(tabs[1]?.savedContent, writtenContent);
+  assert.equal(tabs[1]?.dirty, true);
 });
 
 test("tabCore guards dirty close and reorders tabs cleanly", () => {
@@ -60,7 +68,7 @@ test("tabCore guards dirty close and reorders tabs cleanly", () => {
   assert.equal(forced.blockedByDirty, false);
   assert.equal(forced.tabs.length, 1);
   assert.equal(forced.activeId, "tab-1");
-  assert.equal(forced.closed?.title, "Untitled-2.md");
+  assert.equal(forced.closed?.title, "Untitled-2.mdx");
 
   tabs = reorderTabs([t1, t2], 0, 1);
   assert.deepEqual(

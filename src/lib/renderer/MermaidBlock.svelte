@@ -147,6 +147,25 @@
 </div>
 
 <style>
+  :global(.mermaid-stage .edgePath path),
+  :global(.mermaid-stage .flowchart-link),
+  :global(.mermaid-stage .messageLine0),
+  :global(.mermaid-stage .messageLine1) {
+    stroke: #94a3b8 !important;
+  }
+
+  :global(.mermaid-stage .label),
+  :global(.mermaid-stage .nodeLabel),
+  :global(.mermaid-stage .edgeLabel),
+  :global(.mermaid-stage text) {
+    color: #e2e8f0 !important;
+    fill: #e2e8f0 !important;
+  }
+
+  :global(.mermaid-stage .edgeLabel rect) {
+    fill: #111318 !important;
+  }
+
   .mermaid-card {
     margin: var(--space-4) 0;
     border: var(--border-subtle);

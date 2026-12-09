@@ -18,8 +18,10 @@ import type {
   MermaidBlockSpec,
   OutlineHeading,
   RenderedDocument,
+  RenderedMarkdownBlock,
 } from "./types.ts";
 import {
+  parseChartPresetPayload,
   parseWorkspaceVizPayload,
   type WorkspaceVizBlockSpec,
 } from "./vizBlock.ts";
@@ -66,6 +68,7 @@ function countWords(text: string): number {
  */
 export function parseMarkdownDocument(
   source: DocumentSource,
+  includeBlocks = false,
 ): RenderedDocument {
   const rawContent = source.content ?? "";
   const charCount = rawContent.length;
@@ -204,7 +207,7 @@ export function parseMarkdownDocument(
   md.renderer.rules.blockquote_open = (tokens, idx, options, env, self) => {
     const calloutType = tokens[idx]?.meta?.calloutType as string | undefined;
     if (calloutType && CALLOUT_LABELS[calloutType]) {
-      return `<aside class="md-callout md-callout--${calloutType}" data-callout="${calloutType}"><div class="md-callout-title">${CALLOUT_LABELS[calloutType]}</div>`;
+      return `<aside class="md-callout md-callout--${calloutType}" data-callout="${calloutType}"><div class="md-callout-title"><span class="md-callout-icon" aria-hidden="true">✦</span>${CALLOUT_LABELS[calloutType]}</div>`;
     }
     return defaultBlockquoteOpen(tokens, idx, options, env, self);
   };
@@ -247,6 +250,18 @@ export function parseMarkdownDocument(
     if (meta.language === "workspace-viz") {
       const id = `viz-${++vizSeq}`;
       const parsed = parseWorkspaceVizPayload(code);
+      vizBlocks.set(
+        id,
+        parsed.ok
+          ? { id, rawJson: code, parsed: parsed.payload }
+          : { id, rawJson: code, error: parsed.error },
+      );
+      return `<div class="md-viz-slot" data-graphite-viz="${id}"></div>\n`;
+    }
+
+    if (meta.language === "chart") {
+      const id = `chart-${++vizSeq}`;
+      const parsed = parseChartPresetPayload(code);
       vizBlocks.set(
         id,
         parsed.ok
@@ -340,14 +355,57 @@ export function parseMarkdownDocument(
     return `<div class="md-image-slot" data-graphite-image="${id}"></div>`;
   };
 
-  const unsafeHtml = md.render(body);
-  const html = sanitizeMarkdownHtml(unsafeHtml);
+  const blocks: RenderedMarkdownBlock[] = [];
+  let trailingHtml = "";
+  let html = "";
+  if (includeBlocks && !isLargeDocument) {
+    const env = {};
+    const tokens = md.parse(body, env);
+    const prefix = effectiveContent.slice(
+      0,
+      effectiveContent.length - body.length,
+    );
+    const lineOffset =
+      prefix.split("\n").length - (body || prefix.endsWith("\n") ? 1 : 0);
+    if (frontmatter.hasFrontmatter && lineOffset > 0) {
+      blocks.push({ lines: [0, lineOffset], html: "", frontmatter: true });
+    }
+    for (let index = 0; index < tokens.length;) {
+      const token = tokens[index]!;
+      let end = index + 1;
+      if (token.nesting === 1) {
+        while (end < tokens.length) {
+          const next = tokens[end++]!;
+          if (next.level === token.level && next.nesting === -1) break;
+        }
+      }
+      const blockHtml = sanitizeMarkdownHtml(
+        md.renderer.render(tokens.slice(index, end), md.options, env),
+      );
+      const anchorId =
+        token.type === "heading_open" ? token.attrGet("id") : null;
+      if (token.map) {
+        blocks.push({
+          lines: [lineOffset + token.map[0], lineOffset + token.map[1]],
+          html: blockHtml,
+          ...(typeof anchorId === "string" ? { anchorId } : {}),
+        });
+      } else {
+        trailingHtml += blockHtml;
+      }
+      index = end;
+    }
+    html = blocks.map((block) => block.html).join("") + trailingHtml;
+  } else {
+    html = sanitizeMarkdownHtml(md.render(body));
+  }
 
   return {
     kind: "markdown",
     frontmatter,
     outline,
     html,
+    ...(includeBlocks ? { blocks, trailingHtml } : {}),
     ...(isLargeDocument ? { plainText: rawContent } : {}),
     mathBlocks,
     codeBlocks,

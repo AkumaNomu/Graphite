@@ -274,7 +274,7 @@
           placeholder="Description (optional)"
           aria-label="New path parameter description"
         />
-        <button type="submit" class="quiet-button">Add</button>
+        <button type="submit" class="quiet-button">Add parameter</button>
       </form>
     </details>
   </div>
@@ -343,7 +343,7 @@
           placeholder="Description"
           aria-label="Query parameter description"
         />
-        <button type="submit" class="quiet-button">Add</button>
+        <button type="submit" class="quiet-button">Add parameter</button>
       </form>
     </details>
   </div>
@@ -416,7 +416,7 @@
           class="quiet-button"
           disabled={!newRedirectTarget}
         >
-          Add
+          Add redirect
         </button>
       </form>
     </details>
@@ -431,11 +431,11 @@
   {#if states.length > 0}
     <ul class="page-spec-list">
       {#each states as st, idx (`state-${st.id ?? st.name}-${idx}`)}
-        <li class="structured-item-col">
+        <li class="structured-item-col page-state-card">
           <div class="structured-row-head">
             <button
               type="button"
-              class="link-button"
+              class="link-button state-title-button"
               onclick={() =>
                 (editingStateIndex = editingStateIndex === idx ? -1 : idx)}
             >
@@ -444,7 +444,7 @@
             </button>
             <button
               type="button"
-              class="quiet-button"
+              class="compact-remove-button"
               aria-label={`Remove state ${st.name}`}
               onclick={() => void removeState(idx)}>×</button
             >
@@ -575,12 +575,11 @@
           <div class="dependency-copy">
             <button
               type="button"
-              class="link-button"
+              class="link-button dependency-model-name"
               onclick={() => onNavigate(dep.targetIdentity)}
             >
               {resourceNames.get(dep.targetIdentity) ?? dep.targetIdentity}
             </button>
-            <span class="spec-badge">{dep.role}</span>
             {#if dep.indirect}
               <small>
                 via
@@ -594,22 +593,25 @@
               </small>
             {/if}
           </div>
-          {#if !dep.indirect}
-            <button
-              type="button"
-              class="quiet-button"
-              aria-label={`Remove ${dep.role} ${dep.targetIdentity}`}
-              onclick={() => void removeDataRef(dep.targetIdentity, dep.role)}
-              >×</button
-            >
-          {/if}
+          <div class="dependency-actions">
+            <span class="dependency-role-tag">{dep.role}</span>
+            {#if !dep.indirect}
+              <button
+                type="button"
+                class="compact-remove-button"
+                aria-label={`Remove ${dep.role} ${dep.targetIdentity}`}
+                onclick={() => void removeDataRef(dep.targetIdentity, dep.role)}
+                >×</button
+              >
+            {/if}
+          </div>
         </li>
       {/each}
     </ul>
   {/if}
   {#if dataResources.length > 0}
     <form
-      class="inline-mini-form"
+      class="data-add-form"
       onsubmit={(e) => {
         e.preventDefault();
         void addDataRef();
@@ -633,37 +635,177 @@
 </details>
 
 <style>
+  .page-spec-section {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    border-top: 1px solid rgba(255, 255, 255, 0.08);
+    padding-top: 14px;
+    margin-top: 14px;
+  }
+  .page-spec-section > summary {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    cursor: pointer;
+    font-size: 12px;
+    font-weight: 600;
+    color: #e5e5e5;
+    list-style: none;
+  }
+  .page-spec-section > summary::-webkit-details-marker {
+    display: none;
+  }
+  .page-spec-section > summary .count {
+    background: rgba(255, 255, 255, 0.08);
+    padding: 1px 6px;
+    border-radius: 99px;
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--color-text-secondary, #a1a1a1);
+  }
+  .spec-label {
+    display: block;
+    font-size: 11px;
+    color: #888888;
+    font-weight: 500;
+  }
+  .spec-badge {
+    display: inline-block;
+    padding: 2px 6px;
+    border-radius: 4px;
+    background: #222222;
+    color: var(--color-text-secondary, #a1a1a1);
+    font-size: 11px;
+  }
+  .page-spec-list {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .page-spec-list > li:not(.page-state-card):not(.dependency-row) {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 6px 8px;
+    border-radius: 6px;
+    background: #181818;
+    font-size: 12px;
+  }
+  .page-spec-list li small {
+    display: block;
+    color: var(--color-text-secondary, #a1a1a1);
+    font-size: 11px;
+  }
+  .link-button {
+    border: 0;
+    padding: 0;
+    background: transparent;
+    color: var(--color-text-primary, #f2f2f2);
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+  }
+  .link-button:hover {
+    text-decoration: underline;
+  }
+  .muted {
+    margin: 0;
+    color: #888888;
+    font-size: 12px;
+  }
   .structured-group {
     display: grid;
     gap: 6px;
-    margin-top: 8px;
+    margin-top: 6px;
   }
   .structured-group + .structured-group {
-    border-top: 1px solid var(--board-edge, #333);
+    border-top: 1px solid rgba(255, 255, 255, 0.08);
     padding-top: 10px;
     margin-top: 10px;
   }
   .mini-create {
-    margin-top: 8px;
+    margin-top: 4px;
   }
   .mini-create summary {
     cursor: pointer;
-    color: var(--color-text-secondary);
+    color: var(--color-text-secondary, #a1a1a1);
     font-size: 12px;
   }
   .mini-create .inline-mini-form {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
+    gap: 6px;
+    background: #141414;
+    border: 1px solid rgba(255, 255, 255, 0.06);
+    border-radius: 6px;
+    padding: 10px;
+    margin-top: 6px;
   }
-  .mini-create .inline-mini-form > * {
+  .mini-create .inline-mini-form > input,
+  .mini-create .inline-mini-form > select {
     min-width: 0;
     width: 100%;
+    height: 30px;
+    font-size: 12px;
+  }
+  .mini-create .inline-mini-form > button {
+    width: auto;
+    justify-self: end;
+    height: 30px;
+    padding: 0 14px;
+    font-size: 12px;
+    cursor: pointer;
+  }
+  .page-state-card {
+    background: #1a1a1a;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 6px;
+    padding: 10px;
+  }
+  .state-title-button {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    min-width: 0;
+  }
+  .compact-remove-button {
+    display: inline-grid;
+    place-items: center;
+    flex: 0 0 auto;
+    width: 20px;
+    height: 20px;
+    padding: 0;
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    border-radius: 4px;
+    background: #222222;
+    color: var(--color-text-secondary, #a1a1a1);
+    font-size: 13px;
+    line-height: 1;
+    cursor: pointer;
+  }
+  .compact-remove-button:hover {
+    border-color: #69454b;
+    background: #25191b;
+    color: var(--color-status-error, #e04455);
   }
   .dependency-row {
     display: flex;
-    align-items: center;
     justify-content: space-between;
+    align-items: center;
     gap: 8px;
+    width: 100%;
+    box-sizing: border-box;
+    padding: 6px 8px;
+    background: #181818;
+    border: 1px solid rgba(255, 255, 255, 0.06);
+    border-radius: 4px;
+    margin-bottom: 4px;
   }
   .dependency-copy {
     display: flex;
@@ -672,8 +814,60 @@
     gap: 6px;
     min-width: 0;
   }
-  .dependency-row > button {
-    flex: 0 0 auto;
+  .dependency-model-name {
+    font: 12px var(--font-mono, "Cantarell");
+    color: #e5e5e5;
+    overflow-wrap: anywhere;
+  }
+  .dependency-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+  .dependency-role-tag {
+    padding: 2px 6px;
+    border-radius: 4px;
+    background: rgba(255, 255, 255, 0.06);
+    color: #888888;
+    font-size: 11px;
+  }
+  .data-add-form {
+    display: grid;
+    grid-template-columns: 1fr auto auto;
+    gap: 6px;
+    height: 32px;
+    margin-top: 6px;
+    align-items: stretch;
+  }
+  .data-add-form select,
+  .data-add-form button,
+  .inline-mini-form input,
+  .inline-mini-form select,
+  .inline-mini-form button,
+  .state-edit-box input {
+    box-sizing: border-box;
+    height: 32px;
+    padding: 0 8px;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    border-radius: 6px;
+    background: #222222;
+    color: #e5e5e5;
+    font: inherit;
+    font-size: 12px;
+  }
+  .data-add-form select {
+    min-width: 0;
+    width: 100%;
+  }
+  .data-add-form button {
+    padding: 0 10px;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .data-add-form button:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
   }
   .inline-mini-form {
     display: flex;
@@ -685,8 +879,6 @@
   .inline-mini-form select {
     min-width: 110px;
     flex: 1 1 110px;
-    font-size: 12px;
-    padding: 4px 6px;
   }
   .structured-item-col {
     display: grid;
@@ -695,7 +887,7 @@
   }
   .structured-row-head {
     display: flex;
-    align-items: center;
+    align-items: flex-start;
     justify-content: space-between;
     gap: 8px;
   }

@@ -1,3 +1,4 @@
+import { navigationWire, wirePath } from "./boardWireCore.ts";
 import type { BlueprintResource } from "../ipc/vault.ts";
 import { collectionPreviewRowId } from "./collectionCore.ts";
 import {
@@ -674,11 +675,7 @@ export function projectPageFlow(
                 const y1 = node.y + row.y;
                 const x2 = destination.x - 6;
                 const y2 = destination.y + 37;
-                const curve = Math.max(45, Math.abs(x2 - x1) * 0.43);
-                const path =
-                  x2 > x1
-                    ? `M ${x1} ${y1} C ${x1 + curve} ${y1}, ${x2 - curve} ${y2}, ${x2} ${y2}`
-                    : `M ${x1} ${y1} C ${x1 + 76} ${y1}, ${x1 + 76} ${node.y - 28}, ${x1} ${node.y - 28} H ${x2 - 24} Q ${x2 - 52} ${node.y - 28} ${x2 - 52} ${y2} H ${x2}`;
+                const path = wirePath(navigationWire(x1, y1, x2, y2, node.y));
                 return [
                   {
                     id: JSON.stringify([
@@ -711,11 +708,7 @@ export function projectPageFlow(
             const y1 = node.y + Math.min(node.height - 20, 44 + index * 14);
             const x2 = destination.x - 6;
             const y2 = destination.y + 37;
-            const curve = Math.max(45, Math.abs(x2 - x1) * 0.43);
-            const path =
-              x2 > x1
-                ? `M ${x1} ${y1} C ${x1 + curve} ${y1}, ${x2 - curve} ${y2}, ${x2} ${y2}`
-                : `M ${x1} ${y1} C ${x1 + 76} ${y1}, ${x1 + 76} ${node.y - 28}, ${x1} ${node.y - 28} H ${x2 - 24} Q ${x2 - 52} ${node.y - 28} ${x2 - 52} ${y2} H ${x2}`;
+            const path = wirePath(navigationWire(x1, y1, x2, y2, node.y));
             return [
               {
                 id: JSON.stringify([

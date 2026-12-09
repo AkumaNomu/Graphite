@@ -6,6 +6,7 @@ import type {
   DocumentFileData,
   DocumentStatusCheck,
   LineEnding,
+  PdfDocumentData,
   RecentDocumentEntry,
   RecoveryDraftRecord,
   SavedDocumentMeta,
@@ -19,6 +20,12 @@ export function openDocumentFile(path: string): Promise<DocumentFileData> {
     "open_document_file",
     { path },
   );
+}
+
+export function openPdfDocument(path: string): Promise<PdfDocumentData> {
+  return invokeCommand<PdfDocumentData, { path: string }>("open_pdf_document", {
+    path,
+  });
 }
 
 export function openRelativeDocumentFile(
@@ -158,6 +165,7 @@ const DOCUMENT_DIALOG_FILTERS = [
     name: "Documents & Text",
     extensions: [
       "md",
+      "mdx",
       "markdown",
       "txt",
       "json",
@@ -171,6 +179,7 @@ const DOCUMENT_DIALOG_FILTERS = [
       "sql",
       "css",
       "html",
+      "pdf",
     ],
   },
   { name: "All Files", extensions: ["*"] },
@@ -192,7 +201,7 @@ export async function pickSaveDocumentPath(
   return save({
     ...(defaultPath ? { defaultPath } : {}),
     filters: [
-      { name: "Markdown", extensions: ["md", "markdown"] },
+      { name: "Markdown / MDX", extensions: ["mdx", "md", "markdown"] },
       {
         name: "Text & Code",
         extensions: ["txt", "json", "ts", "js", "rs", "py"],

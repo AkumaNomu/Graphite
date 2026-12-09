@@ -1,0 +1,100 @@
+---
+title: Graphite Typeset MDX example
+tags: [mdx, examples]
+---
+
+# Graphite Typeset MDX example
+
+Click a block to edit it where it appears. Try changing **bold** to _italic_, or follow the [jump to charts](#charts-and-plots) link.
+
+## Writing and structure
+
+Markdown supports **bold**, _italic_, ~~strikethrough~~, and `movingAverage()`. A block can contain [an external link](https://commonmark.org/) or a footnote.^[Markdown files are plain text and work in other editors. Graphite also understands Mermaid and workspace-viz fences.]
+
+> A blockquote can contain ordinary paragraphs and inline formatting.
+
+> [!TIP]
+> Use **Ctrl+B** and **Ctrl+I** with selected text in the editor.
+
+1. Outline the idea.
+2. Add supporting data.
+3. Share the Markdown file.
+
+- [x] Write a first draft
+- [ ] Review the result
+  - Add sources where needed
+
+---
+
+## Tables and images
+
+| Quarter | Sign-ups | Retention |
+| :------ | -------: | --------: |
+| Q1      |    1,280 |       74% |
+| Q2      |    1,640 |       79% |
+| Q3      |    2,010 |       83% |
+
+![Graphite application icon](data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAB/klEQVR42u1V223CMBTtCNmgrkikfposABvABrBB2QA2SDfICIzgEqkk4aP5bJtE9QgZIfVtRa9jx8jB0C+udCRkE5/jcx++u4VrtIx6AkSAwu//I92Fm3Y35gKtAt4mYQyirkOehEtB0iChGSDyouRwoEbyQrlALLAVKLT9JIwuZftSIWZtMp70/I+AIEcn9EO7+aZri29WHRGMTl3yDjdqfm9GF/YpoxGmYsycHLBoRa9vXS5YpzYd5fV8lNWxuTCx4Mwu0NlgYj+tpkFWcz+rWgGm3HCqtx5dmIuXPg0l3wDxEeCA+XAsUF0k7tmT76sVkEpgwWtJtRwjea/NcOvBDjymnPhZ3fyRH8roRAHOYQAJcCRQOgg7YWIlIBBWo+1l7DQ/0J3G6iNScE+yvSHpO3GaHzg5Y+uqV26v1UaQldzPy2KUf85PvBvP8gtp/Tr6ebWWHJipswDWZZCi8HqqvjC05kABh2rSv4cQojqHw8gF0rN7H0n0w4O0XCI5ijQI4NZVr5OY208QRscCBbF9o9eC2L4LMMcYsAY4eUZanf/8wtSTREQD3dvCEEN3hge24hH7j5XVu4Htyx3mBxaj+hCRlBODWGboDLfAgkPAAAKbATCQ1H2D9e5OWKDByXjheBT5FLeN8cYdMBCJXXHlAKKHt697wA/pLRzjG97oHUlZU1edAAAAAElFTkSuQmCC "Embedded PNG")
+
+## Math with KaTeX
+
+The inline equation $E = mc^2$ fits into a sentence. Use a display block for longer formulas.
+
+$$
+\int_0^\pi \sin(x)\,dx = 2
+$$
+
+## Syntax-highlighted code
+
+```ts filename="series.ts" {2}
+function movingAverage(values: number[], window: number): number[] {
+  return values.slice(window - 1).map((_, index) => {
+    const sample = values.slice(index, index + window);
+    return sample.reduce((sum, value) => sum + value, 0) / window;
+  });
+}
+
+console.log(movingAverage([4, 8, 6, 10, 12], 3));
+```
+
+## Mermaid diagrams
+
+```mermaid
+flowchart LR
+    A[Collect data] --> B{Valid?}
+    B -->|Yes| C[Plot the series]
+    B -->|No| D[Check the input]
+    D --> A
+```
+
+## Charts and plots
+
+Graphite renders chart blocks from a preset plus a small parameter object.
+
+```chart
+preset: viz.data.series-chart
+title: Quarterly sign-ups
+params: {"chartMode":"bar","csvData":"quarter,signups\n1,1280\n2,1640\n3,2010\n4,2450"}
+```
+
+```chart
+preset: viz.func.custom-plot
+title: Damped wave
+params: {"expression":"sin(x) / (1 + 0.1 * x^2)","xMin":-8,"xMax":8}
+```
+
+## Algorithm playback
+
+```workspace-viz
+{
+  "schemaVersion": 1,
+  "kind": "algorithm",
+  "specId": "bubble_sort",
+  "revision": 1,
+  "title": "Bubble sort",
+  "spec": {
+    "algorithmId": "bubble_sort",
+    "params": { "values": "8, 3, 6, 1, 4" }
+  }
+}
+```

@@ -197,6 +197,14 @@ export interface BlueprintSessionState {
   readonly openTabs: readonly string[];
   readonly expandedRows?: Readonly<Record<string, boolean>>;
   readonly collapsedFrames?: Readonly<Record<string, boolean>>;
+  readonly boardPreferences?: {
+    readonly pageMode: "structural" | "schematic" | "compact";
+    readonly minimap: boolean;
+    readonly navigation: boolean;
+    readonly conditions: boolean;
+    readonly components: boolean;
+    readonly assets: boolean;
+  };
   readonly resourceViewports: Readonly<
     Record<
       string,
@@ -354,6 +362,25 @@ export function saveBlueprintBoard(
       expectedFingerprint: string | null;
     }
   >("save_blueprint_board", { handle, board, expectedFingerprint });
+}
+
+export function commitBlueprintBoardArrangement(
+  handle: string,
+  board: BlueprintBoard,
+  expectedFingerprint: string | null,
+): Promise<BlueprintBatchMutationResult> {
+  return invokeCommand<
+    BlueprintBatchMutationResult,
+    {
+      handle: string;
+      board: BlueprintBoard;
+      expectedFingerprint: string | null;
+    }
+  >("commit_blueprint_board_arrangement", {
+    handle,
+    board,
+    expectedFingerprint,
+  });
 }
 
 export function saveBlueprintLayout(

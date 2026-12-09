@@ -55,11 +55,20 @@ export interface FrontmatterResult {
 
 export type RenderedDocumentKind = "markdown" | "json" | "plain";
 
+export interface RenderedMarkdownBlock {
+  readonly lines: readonly [number, number];
+  readonly html: string;
+  readonly anchorId?: string;
+  readonly frontmatter?: boolean;
+}
+
 export interface RenderedDocument {
   readonly kind: RenderedDocumentKind;
   readonly frontmatter: FrontmatterResult;
   readonly outline: readonly OutlineHeading[];
   readonly html: string;
+  readonly blocks?: readonly RenderedMarkdownBlock[];
+  readonly trailingHtml?: string;
   readonly plainText?: string;
   readonly mathBlocks: ReadonlyMap<string, MathBlockSpec>;
   readonly codeBlocks: ReadonlyMap<string, CodeBlockSpec>;

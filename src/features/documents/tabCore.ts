@@ -7,6 +7,7 @@ export interface DocumentTab {
   readonly path: string | null;
   readonly title: string;
   readonly content: string;
+  readonly pdfDataUrl?: string;
   readonly savedContent: string;
   readonly lineEnding: LineEnding;
   readonly hasBom: boolean;
@@ -14,6 +15,7 @@ export interface DocumentTab {
   readonly readOnly: boolean;
   readonly isLarge: boolean;
   readonly mode: DocumentViewMode;
+  readonly pinned: boolean;
   readonly dirty: boolean;
   readonly externalConflict: boolean;
   readonly missingOnDisk: boolean;
@@ -35,7 +37,7 @@ export function createUntitledTab(
   return {
     id,
     path: null,
-    title: `Untitled-${indexNumber}.md`,
+    title: `Untitled-${indexNumber}.mdx`,
     content: initialContent,
     savedContent: initialContent,
     lineEnding: "lf",
@@ -44,6 +46,7 @@ export function createUntitledTab(
     readOnly: false,
     isLarge: false,
     mode: "split",
+    pinned: false,
     dirty: false,
     externalConflict: false,
     missingOnDisk: false,
@@ -104,6 +107,7 @@ export function markTabSaved(
     readonly lineEnding: LineEnding;
     readonly hasBom: boolean;
   },
+  writtenContent: string,
 ): DocumentTab[] {
   return tabs.map((tab) => {
     if (tab.id !== tabId) return tab;
@@ -111,11 +115,11 @@ export function markTabSaved(
       ...tab,
       path: meta.path,
       title: meta.title,
-      savedContent: tab.content,
+      savedContent: writtenContent,
       fingerprint: meta.fingerprint,
       lineEnding: meta.lineEnding,
       hasBom: meta.hasBom,
-      dirty: false,
+      dirty: tab.content !== writtenContent,
       externalConflict: false,
       missingOnDisk: false,
     };
@@ -185,4 +189,40 @@ export function reorderTabs(
     copy.splice(toIndex, 0, moved);
   }
   return copy;
+}
+
+export function setTabPinned(
+  tabs: readonly DocumentTab[],
+  tabId: string,
+  pinned: boolean,
+): DocumentTab[] {
+  const updated = tabs.map((tab) =>
+    tab.id === tabId ? { ...tab, pinned } : tab,
+  );
+  const pinnedTabs = updated.filter((tab) => tab.pinned);
+  const regularTabs = updated.filter((tab) => !tab.pinned);
+  return [...pinnedTabs, ...regularTabs];
+}
+
+export function duplicateTab(
+  tab: DocumentTab,
+  id: string,
+  title: string,
+): DocumentTab {
+  return {
+    ...tab,
+    id,
+    path: null,
+    title,
+    savedContent: "",
+    fingerprint: null,
+    lineEnding: "lf",
+    hasBom: false,
+    readOnly: false,
+    isLarge: false,
+    pinned: false,
+    dirty: true,
+    externalConflict: false,
+    missingOnDisk: false,
+  };
 }

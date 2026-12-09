@@ -1,8 +1,14 @@
 # Architecture
 
+GPUI Typeset reads files and stored recovery drafts without an embedded editor. File drops and the native multi-file picker open supported documents; closing a recovery tab does not delete its stored draft. Interactive desktop verification remains outstanding.
+
+On the Windows GPUI host, Atlas caches the vault graph projection and the base board scene. Viewport changes reuse the same scene. Card drags reuse the projection and build temporary geometry from the drag offsets. The canvas paints its background grid from one reusable image tile.
+
 Linux desktop integration uses `xdg-open` for files, directories, and URLs, and `gnome-terminal` for the terminal action. The CLI and single-instance handoff use a private Unix socket in `XDG_RUNTIME_DIR` on Linux and a named pipe on Windows. Fedora CI verifies compilation, tests, debug RPM packaging, and desktop startup with CLI IPC under Xvfb. Interactive desktop behavior remains unverified.
 
 Graphite uses a **modular monolith** with strict separation between the desktop host layer (Tauri / WebView2), core Rust domain modules, the application shell, and independent vertical features.
+
+**Current workspace surface:** The title bar exposes Atlas (`canvas`) and Typeset (`documents`). Settings (`settings`) is registered as a non-tab destination opened from the shared title bar gear. Legacy feature modules and their stored data remain outside navigation for compatibility and shared rendering support. Appearance is fixed to dark; legacy `appearance` fields are ignored when reading settings and omitted on the next write.
 
 ## Architectural Layers & Allowed Dependencies
 
@@ -19,9 +25,10 @@ Dependencies flow strictly downward/inward; cross-feature internal imports and U
 
 ## How the Application Shell Works
 
-- **`src/app/shell.svelte.ts`** owns application-level lifecycle (`initialize`, `fatalError`), per-view render error tracking (`renderError`), global keyboard shortcuts (`Alt+1`..`Alt+9` for registered nav views, `Alt+Left` for history back, `Ctrl+Shift+D` for dev tools), and dev-only fault simulation.
-- **`src/App.svelte`** renders the neutral two-pane layout (navigation sidebar + active workspace), handles initialization loading/fatal errors, displays dismissible navigation errors, and wraps the active feature view in `{#key activeFeature.id}` + Svelte 5's `<svelte:boundary>`.
-- If an active feature throws during rendering, `<svelte:boundary>` isolates the crash to the workspace pane via `ErrorState`, leaving navigation and the rest of the shell operational.
+- **`src/app/shell.svelte.ts`** owns application initialization, navigation and external open intents, render error reporting, and dev-only fault simulation.
+- **`src/app/screenshot.ts`** captures the app root as a PNG with `html2canvas` and copies it through the browser clipboard API. `Ctrl+Shift+Y` captures the visible app; `Ctrl+Shift+U` expands scrollable content in the cloned document for a full-page capture. The shell reports failures in the UI.
+- **`src/App.svelte`** renders Atlas and Typeset navigation in the title bar. The shared settings destination is not a workspace tab. Each feature mounts on first visit and stays mounted while hidden. The active flag gates workspace-level shortcuts and Typeset file drops.
+- Each workspace has its own `<svelte:boundary>`. A render failure replaces its view with a retry action while the title bar still provides access to the other workspace.
 
 ## Feature-Oriented Architecture & Registry
 
@@ -33,7 +40,7 @@ Each feature lives in `src/features/<id>/` and exposes only its `FeatureDefiniti
 
 **Registration (`src/app/registry.ts`):**
 
-- `FEATURE_LIST` is a static `const` array of `FeatureDefinition` objects (`homeFeature`, `diagnosticsFeature`).
+- `FEATURE_LIST` registers `canvasFeature`, `documentsFeature`, and the non-tab `settingsFeature`. Atlas is the default for a fresh profile.
 - `buildFeatureRegistry()` in `src/app/registryCore.ts` validates unique non-empty IDs, derives `FeatureId`, sorts entries with `nav` metadata by `nav.order`, and indexes features by ID.
 
 ### Example: Adding a New Feature
@@ -85,7 +92,7 @@ Each feature lives in `src/features/<id>/` and exposes only its `FeatureDefiniti
 Avoid putting all application data into a single global store:
 
 - **Application shell state (`src/app/shell.svelte.ts`):** Initialization, fatal errors, global keyboard shortcuts, render-boundary recovery.
-- **Settings state (`src/app/settings.svelte.ts`):** Theme appearance (`system | light | dark`) and debounced persistence of `lastActiveView`.
+- **Settings state (`src/app/settings.svelte.ts`):** Layout preferences and debounced persistence of `lastActiveView`.
 - **Navigation state (`src/app/navigation.svelte.ts`):** Active feature ID, history stack, navigation errors.
 - **Feature-specific state (`src/features/<id>/*.svelte.ts`):** Created per feature (e.g., `createDiagnosticsController()`), isolated from other features.
 - **Native backend state (`src-tauri/src/state.rs`):** `AppState` owns dedicated per-domain structs (`DiagnosticsState`, `StorageService`) managed by Tauri.
@@ -108,11 +115,14 @@ Avoid putting all application data into a single global store:
 
 ## Document Workspace & Standalone Viewers (`src/features/documents/`, `src-tauri/src/documents.rs`)
 
+The Typeset workspace is a read-only viewer for individually selected Markdown/text/PDF files and shares the main window with Atlas. It registers settings and file actions in the title bar, restores tab order/active selection/pinned state through document IPC and SQLite, and supports temporary heading navigation and local document-width preferences without adding a file explorer. PDFs are loaded through a bounded Rust IPC reader as signature-checked base64 data URIs. Chart fences select a registered visualization preset and override its parameters. Content editing is handled by an external editor.
+
+Markdown is rendered through the shared sanitized `DocumentViewer`; text files display as plain text. Typeset does not provide an embedded content editor.
+
 - **File integrity:** `documents.rs` preserves UTF-8 BOM and `LF`/`CRLF` line endings, uses `write_atomic()`, and checks content fingerprints (`EXTERNAL_CONFLICT`) before overwriting.
 - **Asset containment:** `read_document_image_asset()` canonicalizes relative paths against the active document directory, blocking traversal (`PATH_TRAVERSAL_BLOCKED`) and restricting image MIME types/sizes without exposing arbitrary `asset:` filesystem access.
-- **Session & recovery:** Open tabs, recent documents, unsaved recovery drafts (`document_recovery`), and standalone viewer window geometries persist in SQLite under the `"documents"` feature migration namespace.
-- **Editor lazy loading:** `MarkdownEditor.svelte` dynamically imports CodeMirror 6 packages only when `source` or `split` mode is mounted; inactive tabs hold lightweight metadata and text strings without active CodeMirror instances.
-- **Standalone viewer windows:** `open_standalone_viewer` spawns `viewer_<hash>` Tauri windows loading `index.html?mode=viewer&windowId=...`, sharing Rust `AppState` and supporting `set_window_always_on_top`.
+- **Session & recovery compatibility:** Open tabs, recent documents, pinned tab state, legacy recovery drafts (`document_recovery`), and standalone viewer window geometries persist in SQLite under the `"documents"` feature migration namespace. Existing recovery drafts remain available as read-only content. Document width remains a frontend-local preference; the outline is temporary and sticky while open.
+- **Standalone viewer windows:** `open_standalone_viewer` spawns `viewer_<hash>` Tauri windows loading `index.html?mode=viewer&windowId=...`, sharing Rust `AppState` and supporting `set_window_always_on_top`. These windows use the same read-only document renderer.
 
 ## Project Organization (`src/features/projects/`, `src-tauri/src/projects.rs`)
 
@@ -122,7 +132,7 @@ Avoid putting all application data into a single global store:
 
 ## Sticky Notes, Quick Capture & System Tray (`src/features/notes/`, `src-tauri/src/notes.rs`)
 
-- **Lightweight sticky windows:** `src/main.ts` dynamically imports `StickyNoteWindowView.svelte` when `?mode=sticky` is present, keeping `DocumentViewer`, CodeMirror, Shiki, KaTeX, and Mermaid out of sticky-note windows.
+- **Lightweight sticky windows:** `src/main.ts` dynamically imports `StickyNoteWindowView.svelte` when `?mode=sticky` is present, keeping `DocumentViewer`, Shiki, KaTeX, and Mermaid out of sticky-note windows.
 - **Persistence & lifecycle:** Notes persist in SQLite (`sticky_notes` under `"notes"` migrations) with debounced autosave, checklists, colors, always-on-top, and explicit delete only (closing a sticky window sets `is_open = false` without deleting data).
 - **Monitor recovery:** `sanitize_window_placement()` checks `available_monitors()` before restoring main, viewer, or sticky window coordinates so disconnected monitors snap safely onto the active display.
 - **Tray & global shortcut:** System tray (`Open Workspace`, `New Quick Note`, `View Notes`, `Exit Graphite`) distinguishes hide-to-tray from exit. `tauri-plugin-global-shortcut` registers the configurable quick-capture shortcut (`Alt+Shift+N` default) and records conflicts non-fatally in `AppState`.
@@ -216,7 +226,7 @@ Avoid putting all application data into a single global store:
 ## Advanced Document Authoring & Embedded Blocks (Phase 17)
 
 - **Portable `workspace-viz` Fenced Syntax (`src/lib/renderer/vizBlock.ts`, `WorkspaceVizBlock.svelte`):** Parses schema-v1 ```workspace-viz JSON fences (`diagram`, `mermaid`, `latex`, `plot`, `algorithm`, `trace`) inside `parseMarkdownDocument`, enforces strict document-relative `sidecarPath` validation (blocking `..` traversal, absolute paths, and URL schemes), mounts lazily via `IntersectionObserver` or explicit user click inside `DocumentViewer.svelte`, and isolates block-level failures without breaking surrounding Markdown.
-- **Document Authoring Helpers (`src/features/documents/authoringHelpers.ts`, `MarkdownEditor.svelte`, `DocumentsView.svelte`):** Adds an **Insert / Blocks** palette (`Ctrl+/`) with slash-filterable LaTeX helpers (`/frac`, `/integral`, `/matrix`, `/aligned`, `/greek`), Markdown tables/callouts, Mermaid templates, and `workspace-viz` plot/algorithm embeds using CodeMirror cursor insertion (`insertText`), plus **Export Portable MD** rewriting custom blocks to static Markdown + collapsible JSON specs.
+- **Typeset example (`examples/example.mdx`):** Open it from the file picker or externally. It demonstrates Markdown structure, local image rendering, KaTeX, highlighted code, Mermaid, the preset-based `chart` fence, and algorithm playback.
 
 ## Agent-Generated Artifacts, Schemas & Studio Import (Phase 18)
 
@@ -434,3 +444,28 @@ Page component instances can bind or reset a declared component state to a decla
 Resource deletion uses a dedicated vault command. It rechecks the indexed fingerprint and vault containment immediately before removal, removes collection members while preserving their siblings and envelope fields, blocks deleting the manifest entry page, and preserves inbound references so they surface as missing-reference diagnostics. Deletion now joins the open-session undo/redo history; file identity and expected content are checked during replay, and unexpected external content is preserved in conflict recovery.
 
 The canvas left component rail owns board-layer visibility controls and the project settings disclosure; presentation state remains local to the current workspace session.
+
+Board display preferences (page detail, minimap, and connection layers) are saved per vault in the local session file and restored when the vault opens. Existing session files use the previous display defaults.
+
+Atlas Auto Arrange computes candidate board positions from the page-flow projection, card dimensions, resource dependencies, and frame hierarchy. It shares navigation and dependency wire geometry with rendering and scores sampled paths before previewing the chosen layout. The preview is local to the controller. Applying it sends a fingerprint-checked board-only edit through the staged writer and existing undo/redo history.
+
+Settings is a shared destination with a persistent 224px navigation column and one independently scrolling page column. Typeset's edit mode uses a plain source textarea backed by the existing document controller and save path; the reading mode and settings preview continue to use the shared DocumentViewer renderer.
+
+Typeset font discovery scans platform font directories and parses TTF, OTF, and readable WOFF family metadata. User-selected TTF, OTF, WOFF, and WOFF2 files are copied into Graphite app data and loaded only from the font asset scope. Interface & Atlas controls and Typeset reading typography are grouped by the preference each affects.
+
+The Windows GPUI audit script drives a selected running Graphite window using Windows input and captures its visible client area. It is a developer-side tool and does not add an application IPC endpoint.
+
+Atlas GPUI cards derive page height from displayed composition rows and use compact component cards. Navigation wires anchor to visible source rows. Clearing selection hides the inspector, and Escape clears selection and transient overlays. Connect supports unbound, uniquely identified page rows. Direct composition editing remains to be implemented.
+
+
+## GPUI document recovery and background work
+
+The current GPUI Typeset workspace is read-only and restores existing recovery drafts as unsaved copies. Restored saved files use the shared document loader for fingerprints, line endings, and BOM metadata. Markdown preparation runs on a background executor with a generation check. PDF pages are rendered by the PDF worker and displayed in the active tab. Atlas polls vault changes on a background executor and rejects overlapping vault opens.
+
+Atlas serializes board commits on a background executor and keeps its previous board on failure. The resource rail uses a virtual list. Direct wire routes unaffected by a drag reuse their cached geometry. The minimap shows the viewport and supports click-to-center. Connect writes a new action only to a unique, unbound page row, and grouping uses the staged board history.
+
+
+## Native GPUI Parity Milestones 1–4 (2026-12-09)
+
+- `src-gpui/` now implements feature parity across Shell/Theme, Settings, read-only Typeset (Markdown, LaTeX, Mermaid, 12 algorithm visualizations, PDF viewer, multi-tab/pin/rename/reload), and Atlas (15 lenses, dedicated `Board`/`DesignSystem`/`Assets`/`Skills`/`Settings` scopes, vault init preview, 3-way conflict review, staged batch recovery, frame collapse/cycle guard, align/distribute, and inspector reverse references).
+- Verified with `cargo test --manifest-path src-gpui/Cargo.toml --locked --bin graphite` (30 passed, 0 failed), `cargo test --manifest-path src-gpui/Cargo.toml --locked --tests` (`cli_compat`, `data_compat`, `workflow_parity`: 3/3 passed), `cargo clippy --manifest-path src-gpui/Cargo.toml --all-targets` (0 errors), and `cargo fmt --manifest-path src-gpui/Cargo.toml --check`.

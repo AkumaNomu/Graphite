@@ -4,17 +4,13 @@ import {
   fetchShortcutWarning,
   updateSettings,
 } from "../lib/ipc/storage.ts";
-import type {
-  AppearanceMode,
-  AppSettings,
-  LayoutPreferences,
-} from "../lib/ipc/types.ts";
+import type { AppSettings, LayoutPreferences } from "../lib/ipc/types.ts";
 import {
   DEFAULT_LAYOUT_PREFERENCES,
   detectShortcutConflicts,
   resolveEffectiveShortcuts,
 } from "./shortcutsCore.ts";
-import { applyAppearance, applyLayoutPreferences } from "./theme.ts";
+import { applyLayoutPreferences } from "./layout.ts";
 
 const VIEW_PERSIST_DEBOUNCE_MS = 350;
 
@@ -37,32 +33,16 @@ export function createSettingsController() {
       ]);
       settings = loaded;
       shortcutWarning = warning;
-      applyAppearance(loaded.appearance);
       applyLayoutPreferences(loaded.layout ?? DEFAULT_LAYOUT_PREFERENCES);
       return loaded;
     } catch (err) {
       const classified = classifyError(err, { source: "app:settings" });
       if (classified.category === "ipc") {
-        // Allow pure Vite browser preview to fall back to system appearance without blocking the shell.
-        applyAppearance("system");
         applyLayoutPreferences(DEFAULT_LAYOUT_PREFERENCES);
         return null;
       }
       error = classified;
       return null;
-    }
-  }
-
-  async function setAppearance(appearance: AppearanceMode): Promise<void> {
-    applyAppearance(appearance);
-    saving = true;
-    error = null;
-    try {
-      settings = await updateSettings({ appearance });
-    } catch (err) {
-      error = classifyError(err, { source: "app:settings" });
-    } finally {
-      saving = false;
     }
   }
 
@@ -97,9 +77,7 @@ export function createSettingsController() {
       settings = await updateSettings({ layout: next });
     } catch (err) {
       const classified = classifyError(err, { source: "app:settings" });
-      if (classified.category !== "ipc") {
-        error = classified;
-      }
+      error = classified;
     } finally {
       saving = false;
     }
@@ -168,7 +146,6 @@ export function createSettingsController() {
       return shortcutConflicts;
     },
     load,
-    setAppearance,
     setTrayAndShortcut,
     setLayout,
     setShortcuts,

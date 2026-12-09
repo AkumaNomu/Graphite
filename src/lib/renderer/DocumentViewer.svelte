@@ -13,21 +13,24 @@
     LinkClickHandler,
     LinkClickKind,
     OutlineHeading,
+    RenderedDocument,
   } from "./types.ts";
 
   interface Props {
     source: DocumentSource;
+    renderedDocument?: RenderedDocument;
     assetResolver?: AssetResolver;
     sidecarResolver?: AssetResolver;
     onLinkClick?: LinkClickHandler;
     onOpenExternalAsset?: (rawSrc: string) => void;
     onOutlineChange?: (outline: readonly OutlineHeading[]) => void;
     showFrontmatter?: boolean;
-    readingWidth?: "narrow" | "comfortable" | "wide";
+    readingWidth?: "narrow" | "standard" | "comfortable" | "wide" | "full";
   }
 
   let {
     source,
+    renderedDocument,
     assetResolver,
     sidecarResolver,
     onLinkClick,
@@ -40,7 +43,7 @@
   let containerEl = $state<HTMLDivElement | null>(null);
   let showFullRawText = $state(false);
 
-  const rendered = $derived(prepareDocumentForView(source));
+  const rendered = $derived(renderedDocument ?? prepareDocumentForView(source));
 
   $effect(() => {
     onOutlineChange?.(rendered.outline);
@@ -223,12 +226,17 @@
     max-width: 40rem;
   }
 
+  .viewer-root.width-standard,
   .viewer-root.width-comfortable {
     max-width: 52rem;
   }
 
   .viewer-root.width-wide {
     max-width: 72rem;
+  }
+
+  .viewer-root.width-full {
+    max-width: none;
   }
 
   .viewer-warnings {

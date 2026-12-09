@@ -1,5 +1,25 @@
 # Architectural Decisions
 
+GPUI Typeset is a read-only document workspace. Existing recovery drafts remain accessible; content editing belongs in an external editor.
+
+## GPUI Atlas frame rendering
+
+Atlas keys its projection by vault revision, board revision, lens, and selection. Layer changes invalidate the cache with board edits. Drag offsets affect only the transient scene. The dot grid uses GPUI image-atlas sprites so canvas density does not require one paint operation per dot.
+
+## ADR-029: Markdown Workspace Navigation State
+
+- **Context:** The Markdown workspace needs visible tab organization and heading navigation without a permanently open file explorer.
+- **Decision:** Persist pinned tab state with the existing SQLite document session, implement pin-aware ordering in the document feature, and keep document width as a local UI preference. Reuse the shared Markdown outline parser for temporary sticky heading navigation.
+- **Reasoning:** This extends established session, renderer, and feature state ownership without adding another persistence layer or changing document files.
+- **Trade-off:** The outline preference and width setting are local to the app profile and are not synchronized with individual documents.
+
+## ADR-028: Frontend App Screenshot Clipboard
+
+- **Context:** The desktop app needs a quick screenshot tool for debugging without a vault-specific workflow.
+- **Decision:** Bind `Ctrl+Shift+Y` for visible-app capture and `Ctrl+Shift+U` for full-page capture. Use `html2canvas`; full-page capture expands scroll containers in its cloned document, then writes PNG through the WebView clipboard API. Surface success and failure in the shell.
+- **Reasoning:** This keeps capture in the frontend and avoids expanding native permissions or adding a Rust screenshot command.
+- **Trade-off:** DOM rasterization can differ from a native display capture and is limited by browser canvas rendering and clipboard support.
+
 Linux support is incremental: WebView2 dependencies are Windows-only and Linux desktop actions use native launchers. Fedora CI verifies native compilation, tests, debug RPM packaging, and desktop startup with CLI IPC under Xvfb; interactive desktop behavior remains unverified; local IPC uses a private Unix socket on Linux.
 
 ## ADR-001: Vite + Svelte 5 (without SvelteKit)
@@ -79,6 +99,11 @@ Linux support is incremental: WebView2 dependencies are Windows-only and Linux d
 - **Reasoning:** Simple, human-inspectable configuration separated from SQLite application data.
 - **Trade-off:** Requires strict schema validation and bounds clamping on load/update.
 
+## Current Workspace Scope and Appearance
+
+- **Decision:** Expose Atlas and Markdown as the only registered workspaces. Keep legacy feature modules and stored data intact for compatibility and shared document rendering; do not navigate to retired workspace IDs.
+- **Decision:** Use a fixed dark appearance. Remove theme selection and its persisted setting; tolerate and discard the legacy `appearance` JSON field when old settings or backups are loaded.
+
 ## ADR-012: DOMPurify Slot-Based Hydration + Lazy Shiki/KaTeX/Mermaid
 
 - **Context:** Phase 3 requires rich Markdown (math, syntax-highlighted code, Mermaid diagrams, local images) without bloating startup or allowing untrusted HTML/SVG script execution.
@@ -92,6 +117,8 @@ Linux support is incremental: WebView2 dependencies are Windows-only and Linux d
 - **Decision:** Load local relative images via `read_document_asset` (canonical containment + extension allowlist + size limit), dynamically import `@codemirror/*` only in `MarkdownEditor.svelte`, and launch `viewer_<hash>` windows against `index.html?mode=viewer&windowId=...`.
 - **Reasoning:** Avoids global Tauri `assetProtocol` exposure, keeps inactive tabs and startup lightweight, and reuses `DocumentViewer` and `AppState` across main and standalone windows.
 - **Trade-off:** Large binary images inside Markdown convert to bounded `data:` URIs (capped at 15 MB).
+- **Main window exposure:** Register the existing Documents feature as Markdown beside Atlas. Keep visited workspaces mounted to preserve pending edits and board state during navigation. Markdown uses native file dialogs and the existing document service for independent files.
+- **Live editing:** Keep CodeMirror as the source of truth and render inactive Markdown blocks through the shared sanitized renderer. Complex blocks expose their Markdown syntax when selected so supported features keep their original text and round-trip through ordinary files.
 
 ## ADR-014: Code-Split Window Entrypoints for Lightweight Sticky Notes
 
@@ -99,6 +126,13 @@ Linux support is incremental: WebView2 dependencies are Windows-only and Linux d
 - **Decision:** Use dynamic `import(...)` inside `src/main.ts` based on `?mode=sticky|viewer`, keeping `StickyNoteWindowView.svelte` restricted to lightweight textarea + checklist helpers (`notesCore.ts`).
 - **Reasoning:** Minimizes sticky-note JS bundle load and memory footprint while sharing one Tauri backend and SQLite database.
 - **Trade-off:** Sticky notes support plain text, links, and interactive `- [ ]` checklists rather than full KaTeX/Mermaid previews.
+
+## ADR-015: Read-Only Typeset Workspace
+
+- **Context:** Typeset no longer needs an embedded Markdown or text editor.
+- **Decision:** Keep Typeset as a read-only Markdown, text, and PDF viewer. Remove the CodeMirror editor, edit-mode controls, and CodeMirror dependencies; document changes are made in an external editor.
+- **Reasoning:** Preserve document reading, navigation, and rendering without maintaining a second editor surface.
+- **Compatibility:** Existing open-tab and recovery-draft storage remains readable. Standalone viewer windows are also read-only.
 
 ## Phase 8 — Local Named Pipe IPC & Thin CLI Binary
 
@@ -472,3 +506,36 @@ Collection rows in component Base outlines can use the collection editor, includ
 Page component instances can bind or reset a declared component state to a declared page state. Component collections can edit filters against their owning component states. Windows interaction review remains outstanding.
 
 Component insertion pickers and component lists expose each named variant as a distinct selectable entry. Instances still reference the base component and record the chosen `variantId`, preserving inheritance and variant editing.
+
+## Atlas board auto arrange
+
+Navigation sets page columns from the manifest entry; overlays, dependencies, and frames influence grouping and placement. Candidates preserve frame membership and avoid card overlap. The bounded search ranks wire obstructions before crossings and fits the board to the available aspect ratio as a tie-breaker. Large boards use a sample of their wires, so individual crossings can remain or increase when a layout improves card visibility.
+
+Board display preferences belong to the local vault session. Each user's page detail, minimap, and layer choices remain independent of shared board placements.
+
+## Shared workspace settings and PDF reading
+
+The top-bar gear in Atlas and Typeset opens one registered Settings destination; it does not add a permanent workspace tab. Typeset typography preferences are app-local and shared with the Settings page. PDF reading uses a bounded, signature-checked data URI so the embedded WebView reader does not need filesystem URL access or a new package.
+
+## Typeset MDX and chart presets
+
+New Typeset documents use the `.mdx` extension while existing `.md` files remain supported. The renderer keeps Markdown compatibility and adds a dedicated `chart` fence (`preset`, `title`, and JSON `params`) that resolves only registered visualization presets. It does not evaluate arbitrary JavaScript or JSX from documents.
+
+The shared Settings destination uses a fixed-width navigation rail and a centered, independently scrolling content column. Typeset editing remains within the existing document view and controller, using a native textarea instead of reintroducing an editor package.
+
+## GPUI screen audit tooling
+
+Use a process-targeted Windows script for client-area captures and input during visual review. The tool uses the active desktop and reports accessibility information when available.
+
+
+## GPUI draft recovery and vault refresh
+
+Recovery drafts reopen as unsaved copies because the existing draft record does not contain the original file fingerprint. This preserves the draft without overwriting a file that may have changed while the app was closed. Atlas serializes vault open requests at the UI boundary because the shared vault service owns one active vault.
+
+Atlas accepts one board commit at a time and blocks closing the app until it finishes. This keeps the optimistic board and fingerprint consistent while the write runs off the UI thread. Connect refuses existing or ambiguous row actions instead of replacing them.
+
+
+## Native GPUI Typeset Read-Only & Atlas Parity (2026-12-09)
+
+- **Decision:** Keep the native GPUI Typeset workspace strictly read-only (using the title-bar file actions menu to open/reveal externally) while supporting full multi-tab, pin, inline file rename, external disk-change reload banner, PDF controls, and deterministic algorithm/plot/Mermaid visualizations.
+- **Decision:** Implement Atlas dedicated scopes (`DesignSystem`, `Assets`, `Skills`, `Settings`), vault init preview, 3-way conflict review, and staged batch recovery directly in `src-gpui/src/atlas/` over `crates/graphite-core`'s `VaultService` without adding new Cargo crates.
