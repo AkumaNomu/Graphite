@@ -161,11 +161,12 @@ fn push_text_with_latex_delimiters(
     }
 }
 
-fn normalize_latex_delimiters(source: &str) -> std::borrow::Cow<'_, str> {
+fn normalize_latex_delimiters(source: &str) -> (std::borrow::Cow<'_, str>, Vec<usize>) {
     if !source.contains(r"\(") && !source.contains(r"\[") {
-        return std::borrow::Cow::Borrowed(source);
+        return (std::borrow::Cow::Borrowed(source), Vec::new());
     }
     let mut out = String::with_capacity(source.len() + 16);
+    let mut removed_at = Vec::new();
     let mut in_fence = false;
     let mut fence_char = '\0';
     for (idx, line) in source.split_inclusive('\n').enumerate() {
@@ -205,6 +206,7 @@ fn normalize_latex_delimiters(source: &str) -> std::borrow::Cow<'_, str> {
             if in_code_ticks == 0 && i + 1 < bytes.len() && bytes[i] == b'\\' {
                 if bytes[i + 1] == b'(' || bytes[i + 1] == b')' {
                     out.push('$');
+                    removed_at.push(out.len());
                     i += 2;
                     continue;
                 }
@@ -219,7 +221,7 @@ fn normalize_latex_delimiters(source: &str) -> std::borrow::Cow<'_, str> {
             i += ch.len_utf8();
         }
     }
-    std::borrow::Cow::Owned(out)
+    (std::borrow::Cow::Owned(out), removed_at)
 }
 
 /// Parses Markdown/MDX source into a typed `Document` with source ranges,
@@ -231,8 +233,11 @@ pub fn parse_markdown_to_document(source: &str, fallback_title: &str) -> Documen
         .map(|f| f.body_start_offset)
         .unwrap_or(0);
     let raw_body = &source[body_offset..];
-    let normalized_body = normalize_latex_delimiters(raw_body);
+    let (normalized_body, removed_at) = normalize_latex_delimiters(raw_body);
     let body: &str = normalized_body.as_ref();
+    // Each replaced inline delimiter removes one byte from the parser input.
+    let source_offset =
+        |offset| body_offset + offset + removed_at.partition_point(|&at| at <= offset);
     let title = frontmatter
         .as_ref()
         .and_then(|f| f.title.clone())
@@ -313,7 +318,7 @@ pub fn parse_markdown_to_document(source: &str, fallback_title: &str) -> Documen
     };
 
     for (event, rel_range) in parser {
-        let range = (rel_range.start + body_offset)..(rel_range.end + body_offset);
+        let range = source_offset(rel_range.start)..source_offset(rel_range.end);
         match event {
             Event::Start(tag) => match tag {
                 Tag::Heading { level, .. } => {

@@ -28,6 +28,28 @@ mod tests {
     }
 
     #[test]
+    fn block_ranges_point_into_the_original_markdown_after_math() {
+        let source = concat!(
+            "---\r\ntitle: Sample\r\n---\r\n",
+            "Math \\(é + 1\\) and \\(x\\).\r\n\r\n",
+            "## Résumé\r\n\r\n",
+            "```text\r\n\\(literal\\)\r\n```\r\n",
+        );
+        let doc = parse_markdown_to_document(source, "test.mdx");
+        assert_eq!(
+            source[doc.outline[0].source_range.clone()].trim_end(),
+            "## Résumé"
+        );
+        let Block::CodeFence { source_range, .. } = &doc.blocks[2] else {
+            panic!("expected a code fence");
+        };
+        assert_eq!(
+            source[source_range.clone()].trim_end(),
+            "```text\r\n\\(literal\\)\r\n```"
+        );
+    }
+
+    #[test]
     fn renders_math_mermaid_code_and_viz_blocks() {
         let math = render_math_tex(r"\frac{a^2 + b^2}{c}", true).expect("math renders");
         assert!(math.svg.contains("<svg"));
