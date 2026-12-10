@@ -2,7 +2,7 @@
 
 December 10 update. Vault indexing assigns each file's fingerprint as it inserts resources, including collection members and virtual tokens. This removes a scan of the accumulated resource map for every file. One paired Windows release run at 2,000 resources measured 1,133 ms before and 411 ms after, with identical snapshot sizes. Repeat the paired run before treating the timings as a baseline.
 
-GPUI PDF raster workers convert pixels to a render-ready image once per cache entry. The view reuses that image across frames. The raster dimensions and cache stay within the existing bitmap budget. Measure PDF zooming and page changes on a large document to quantify the effect.
+GPUI PDF raster workers convert pixels to a render-ready image once per cache entry. The view reuses that image across frames and queues a given uncached page, zoom, and rotation only once while its render is pending. The raster dimensions and cache stay within the existing bitmap budget. Measure PDF zooming and page changes on a large document to quantify the effect.
 
 GPUI Typeset reads new files, reloads, and reopened PDF tabs on workers. A queue preserves tab order for multi-file opens. Generation and tab checks discard results that arrive after another document takes over.
 

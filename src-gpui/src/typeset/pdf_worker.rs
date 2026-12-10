@@ -32,9 +32,9 @@ pub enum PdfWorkerResponse {
         page_count: usize,
         outline: Vec<PdfOutlineItem>,
     },
-    Rendered {
+    PageRendered {
         key: PdfCacheKey,
-        bitmap: PdfPageBitmap,
+        result: Result<PdfPageBitmap, String>,
     },
     SearchResults {
         generation: u64,
@@ -68,9 +68,42 @@ impl PdfWorkerHandle {
         }
     }
 
-    pub fn send(&self, req: PdfWorkerRequest) {
-        let _ = self.tx.send(req);
+    pub fn send(&self, req: PdfWorkerRequest) -> bool {
+        self.tx.send(req).is_ok()
     }
+}
+
+fn render_pdf_page(
+    doc: &PdfDocument<'_>,
+    key: PdfCacheKey,
+    target_width_px: i32,
+) -> Result<PdfPageBitmap, String> {
+    let page = doc
+        .pages()
+        .get(key.page_index as PdfPageIndex)
+        .map_err(|err| format!("Could not load PDF page: {err:?}"))?;
+    let rotation = match key.rotation {
+        PdfRotation::Deg0 => PdfPageRenderRotation::None,
+        PdfRotation::Deg90 => PdfPageRenderRotation::Degrees90,
+        PdfRotation::Deg180 => PdfPageRenderRotation::Degrees180,
+        PdfRotation::Deg270 => PdfPageRenderRotation::Degrees270,
+    };
+    const MAX_WIDTH: i32 = 4096;
+    const MAX_HEIGHT: i32 = (MAX_PDF_BITMAP_CACHE_BYTES / (MAX_WIDTH as usize * 4)) as i32;
+    let config = PdfRenderConfig::new()
+        .set_target_width(target_width_px.clamp(120, MAX_WIDTH))
+        .set_maximum_width(MAX_WIDTH)
+        .set_maximum_height(MAX_HEIGHT)
+        .rotate(rotation, true);
+    let bitmap = page
+        .render_with_config(&config)
+        .map_err(|err| format!("PDF page render error: {err:?}"))?;
+    PdfPageBitmap::from_rgba(
+        bitmap.width() as u32,
+        bitmap.height() as u32,
+        bitmap.as_rgba_bytes(),
+    )
+    .ok_or_else(|| "PDF page bitmap is invalid or exceeds the render budget.".into())
 }
 
 impl Drop for PdfWorkerHandle {
@@ -153,9 +186,9 @@ fn run_pdf_worker(
                         });
                     }
                     PdfWorkerRequest::RenderPage { key, .. } => {
-                        let _ = resp_tx.send(PdfWorkerResponse::Error {
-                            generation: key.generation,
-                            message: msg.clone(),
+                        let _ = resp_tx.send(PdfWorkerResponse::PageRendered {
+                            key,
+                            result: Err(msg.clone()),
                         });
                     }
                     PdfWorkerRequest::Close => {}
@@ -215,52 +248,13 @@ fn run_pdf_worker(
                 key,
                 target_width_px,
             } => {
-                let Some((doc_gen, ref doc)) = active_doc else {
-                    continue;
-                };
-                if doc_gen != key.generation {
-                    continue;
-                }
-                let Ok(page) = doc.pages().get(key.page_index as PdfPageIndex) else {
-                    continue;
-                };
-                let rot = match key.rotation {
-                    PdfRotation::Deg0 => PdfPageRenderRotation::None,
-                    PdfRotation::Deg90 => PdfPageRenderRotation::Degrees90,
-                    PdfRotation::Deg180 => PdfPageRenderRotation::Degrees180,
-                    PdfRotation::Deg270 => PdfPageRenderRotation::Degrees270,
-                };
-                const MAX_WIDTH: i32 = 4096;
-                const MAX_HEIGHT: i32 =
-                    (MAX_PDF_BITMAP_CACHE_BYTES / (MAX_WIDTH as usize * 4)) as i32;
-                let cfg = PdfRenderConfig::new()
-                    .set_target_width(target_width_px.clamp(120, MAX_WIDTH))
-                    .set_maximum_width(MAX_WIDTH)
-                    .set_maximum_height(MAX_HEIGHT)
-                    .rotate(rot, true);
-                match page.render_with_config(&cfg) {
-                    Ok(bitmap) => {
-                        let width = bitmap.width() as u32;
-                        let height = bitmap.height() as u32;
-                        let response =
-                            match PdfPageBitmap::from_rgba(width, height, bitmap.as_rgba_bytes()) {
-                                Some(bitmap) => PdfWorkerResponse::Rendered { key, bitmap },
-                                None => PdfWorkerResponse::Error {
-                                    generation: key.generation,
-                                    message:
-                                        "PDF page bitmap is invalid or exceeds the render budget."
-                                            .into(),
-                                },
-                            };
-                        let _ = resp_tx.send(response);
+                let result = match &active_doc {
+                    Some((generation, doc)) if *generation == key.generation => {
+                        render_pdf_page(doc, key, target_width_px)
                     }
-                    Err(err) => {
-                        let _ = resp_tx.send(PdfWorkerResponse::Error {
-                            generation: key.generation,
-                            message: format!("PDF page render error: {err:?}"),
-                        });
-                    }
-                }
+                    _ => Err("The PDF document is no longer open.".into()),
+                };
+                let _ = resp_tx.send(PdfWorkerResponse::PageRendered { key, result });
             }
             PdfWorkerRequest::SearchText { generation, query } => {
                 let Some((doc_gen, ref doc)) = active_doc else {

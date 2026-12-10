@@ -33,7 +33,7 @@ use crate::typeset::outline::OutlineState;
 use crate::typeset::palette::{
     TypesetCommand, TypesetPaletteEntry, TypesetPaletteKind, build_typeset_palette_entries,
 };
-use crate::typeset::pdf::{PdfCacheKey, PdfViewerState};
+use crate::typeset::pdf::PdfViewerState;
 use crate::typeset::pdf_worker::{PdfWorkerHandle, PdfWorkerRequest, PdfWorkerResponse};
 use crate::typeset::playback::TracePlayer;
 use crate::typeset::prose::{ProseDraft, ProseHit, ProseTarget};
@@ -1297,33 +1297,34 @@ impl TypesetWorkspace {
         }
     }
 
-    fn request_pdf_visible_pages(&self) {
-        let Some(pdf) = &self.pdf_state else {
+    fn request_pdf_visible_pages(&mut self) {
+        let Some(pdf) = &mut self.pdf_state else {
             return;
         };
         if pdf.page_count == 0 {
             return;
         }
-        let mut pages = vec![pdf.current_page];
-        if pdf.current_page > 0 {
-            pages.push(pdf.current_page - 1);
+        let current = pdf.current_page;
+        let pages = [
+            Some(current),
+            current.checked_sub(1),
+            (current + 1 < pdf.page_count).then_some(current + 1),
+        ];
+        for page_index in pages.into_iter().flatten() {
+            Self::request_pdf_page(&self.pdf_worker, pdf, page_index);
         }
-        if pdf.current_page + 1 < pdf.page_count {
-            pages.push(pdf.current_page + 1);
-        }
-        for page_index in pages {
-            let key = PdfCacheKey {
-                generation: pdf.generation,
-                page_index,
-                zoom_milli: (pdf.zoom * 1000.0) as u32,
-                rotation: pdf.rotation,
-            };
-            if !pdf.cache.contains_key(&key) {
-                self.pdf_worker.send(PdfWorkerRequest::RenderPage {
-                    key,
-                    target_width_px: (840.0 * pdf.zoom).clamp(240.0, 2400.0) as i32,
-                });
-            }
+    }
+
+    fn request_pdf_page(worker: &PdfWorkerHandle, pdf: &mut PdfViewerState, page_index: usize) {
+        let key = pdf.page_key(page_index);
+        if pdf.queue_page(key)
+            && !worker.send(PdfWorkerRequest::RenderPage {
+                key,
+                target_width_px: (840.0 * pdf.zoom).clamp(240.0, 2400.0) as i32,
+            })
+        {
+            pdf.finish_page_request(key);
+            pdf.error = Some("The PDF renderer is unavailable.".into());
         }
     }
 
@@ -1423,24 +1424,27 @@ impl TypesetWorkspace {
                         pdf.page_count = page_count;
                         pdf.outline = outline;
                         if page_count > 0 {
-                            self.pdf_worker.send(PdfWorkerRequest::RenderPage {
-                                key: PdfCacheKey {
-                                    generation,
-                                    page_index: pdf.current_page,
-                                    zoom_milli: (pdf.zoom * 1000.0) as u32,
-                                    rotation: pdf.rotation,
-                                },
-                                target_width_px: (840.0 * pdf.zoom) as i32,
-                            });
+                            Self::request_pdf_page(&self.pdf_worker, pdf, pdf.current_page);
                         }
                         cx.notify();
                     }
                 }
-                PdfWorkerResponse::Rendered { key, bitmap } => {
+                PdfWorkerResponse::PageRendered { key, result } => {
                     if let Some(pdf) = &mut self.pdf_state
                         && pdf.generation == key.generation
                     {
-                        pdf.insert_cached_page(key, bitmap);
+                        pdf.finish_page_request(key);
+                        let is_current = key == pdf.page_key(pdf.current_page);
+                        match result {
+                            Ok(bitmap) => {
+                                pdf.insert_cached_page(key, bitmap);
+                                if is_current {
+                                    pdf.error = None;
+                                }
+                            }
+                            Err(message) if is_current => pdf.error = Some(message),
+                            Err(_) => {}
+                        }
                         cx.notify();
                     }
                 }
@@ -1698,12 +1702,7 @@ impl Render for TypesetWorkspace {
                     .pdf_state
                     .as_ref()
                     .map(|pdf| {
-                        let key = PdfCacheKey {
-                            generation: pdf.generation,
-                            page_index: pdf.current_page,
-                            zoom_milli: (pdf.zoom * 1000.0) as u32,
-                            rotation: pdf.rotation,
-                        };
+                        let key = pdf.page_key(pdf.current_page);
                         let image = pdf.cache.get(&key).map(|bitmap| {
                             (
                                 Arc::clone(&bitmap.image),

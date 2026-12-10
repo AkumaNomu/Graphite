@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -69,6 +69,7 @@ pub struct PdfViewerState {
     pub search_query: String,
     pub search_hits: Vec<usize>,
     pub cache: HashMap<PdfCacheKey, PdfPageBitmap>,
+    pending_pages: HashSet<PdfCacheKey>,
     pub cache_bytes: usize,
     pub generation: u64,
     pub error: Option<String>,
@@ -87,10 +88,28 @@ impl PdfViewerState {
             search_query: String::new(),
             search_hits: Vec::new(),
             cache: HashMap::new(),
+            pending_pages: HashSet::new(),
             cache_bytes: 0,
             generation,
             error: None,
         }
+    }
+
+    pub fn queue_page(&mut self, key: PdfCacheKey) -> bool {
+        !self.cache.contains_key(&key) && self.pending_pages.insert(key)
+    }
+
+    pub fn page_key(&self, page_index: usize) -> PdfCacheKey {
+        PdfCacheKey {
+            generation: self.generation,
+            page_index,
+            zoom_milli: (self.zoom * 1000.0) as u32,
+            rotation: self.rotation,
+        }
+    }
+
+    pub fn finish_page_request(&mut self, key: PdfCacheKey) {
+        self.pending_pages.remove(&key);
     }
 
     pub fn insert_cached_page(&mut self, key: PdfCacheKey, bitmap: PdfPageBitmap) {
@@ -122,5 +141,31 @@ impl PdfViewerState {
             PdfRotation::Deg180 => PdfRotation::Deg270,
             PdfRotation::Deg270 => PdfRotation::Deg0,
         };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn requests_uncached_pages_once_until_the_renderer_replies() {
+        let mut viewer = PdfViewerState::new(PathBuf::from("example.pdf"), "fp".into(), 1);
+        let original = viewer.page_key(0);
+        assert!(viewer.queue_page(original));
+        assert!(!viewer.queue_page(original));
+
+        viewer.zoom = 1.3;
+        let zoomed = viewer.page_key(0);
+        assert!(viewer.queue_page(zoomed));
+        assert!(!viewer.queue_page(zoomed));
+
+        viewer.finish_page_request(original);
+        assert!(viewer.queue_page(original));
+        assert!(!viewer.queue_page(zoomed));
+
+        viewer.finish_page_request(zoomed);
+        viewer.insert_cached_page(zoomed, PdfPageBitmap::from_rgba(1, 1, vec![0; 4]).unwrap());
+        assert!(!viewer.queue_page(zoomed));
     }
 }
