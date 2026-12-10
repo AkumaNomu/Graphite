@@ -1663,7 +1663,11 @@ impl AtlasWorkspace {
                             } else {
                                 theme.text_muted
                             })
-                            .child("←")
+                            .child(render_icon(
+                                IconKind::ChevronLeft,
+                                scale_px(12.0, ui_scale),
+                                if can_back { theme.text_primary } else { theme.text_muted },
+                            ))
                             .on_click(cx.listener(|this, _, _, cx| this.go_back(cx))),
                     )
                     .child(
@@ -1681,7 +1685,11 @@ impl AtlasWorkspace {
                             } else {
                                 theme.text_muted
                             })
-                            .child("→")
+                            .child(render_icon(
+                                IconKind::ChevronRight,
+                                scale_px(12.0, ui_scale),
+                                if can_fwd { theme.text_primary } else { theme.text_muted },
+                            ))
                             .on_click(cx.listener(|this, _, _, cx| this.go_forward(cx))),
                     )
                     .child(
@@ -1834,7 +1842,11 @@ impl AtlasWorkspace {
                             .cursor_pointer()
                             .text_size(scale_px(11.0, ui_scale))
                             .text_color(theme.accent_contrast)
-                            .child("+ New")
+                            .flex()
+                            .items_center()
+                            .gap(scale_px(4.0, ui_scale))
+                            .child(render_icon(IconKind::Plus, scale_px(12.0, ui_scale), theme.accent_contrast))
+                            .child("New")
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.quick_create_open = true;
                                 this.quick_create_error = None;

@@ -15,6 +15,7 @@ use crate::atlas::presentation::{SemanticZoomTier, semantic_zoom_tier};
 use crate::atlas::projection::CARD_WIDTH_STANDARD;
 use crate::atlas::session::PageDisplayMode;
 use crate::atlas::viewport::{BoardRect, Viewport};
+use crate::ui::icons::{IconKind, lucide_svg};
 
 #[derive(Clone, Copy)]
 pub struct MinimapLayout {
@@ -349,17 +350,29 @@ pub fn render_board_canvas(
                     size: size(px(fw), px(header_h)),
                 };
                 window.paint_quad(gpui::fill(header_bounds, hsla(0.0, 0.0, 0.11, 0.85)));
-                let frame_title = if frame.collapsed {
-                    format!("▸ {} [collapsed]", frame.label)
+                let (kind, icon_path) = if frame.collapsed {
+                    (IconKind::ChevronRight, "lucide/chevron-right")
                 } else {
-                    format!("▾ {}", frame.label)
+                    (IconKind::ChevronDown, "lucide/chevron-down")
                 };
+                let icon_size = px(12.0 * z);
+                let icon_bounds = Bounds {
+                    origin: p0 + gpui::point(px(11.0 * z), px(9.0 * z)),
+                    size: size(icon_size, icon_size),
+                };
+                if let Err(error) = window.paint_svg(
+                    icon_bounds,
+                    icon_path.into(),
+                    Some(lucide_svg(kind).as_bytes()),
+                    gpui::TransformationMatrix::unit(),
+                    theme.text_secondary,
+                    cx,
+                ) {
+                    log::debug!("Could not paint frame disclosure icon: {error}");
+                }
                 paint_canvas_text(
-                    &frame_title,
-                    gpui::point(
-                        px(f32::from(p0.x) + 12.0 * z),
-                        px(f32::from(p0.y) + 8.0 * z),
-                    ),
+                    &frame.label,
+                    p0 + gpui::point(px(27.0 * z), px(8.0 * z)),
                     11.5 * z,
                     theme.text_secondary,
                     FontWeight::SEMIBOLD,

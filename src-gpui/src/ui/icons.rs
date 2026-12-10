@@ -9,6 +9,7 @@ pub enum IconKind {
     Maximize,
     Restore,
     Close,
+    ChevronLeft,
     ChevronRight,
     ChevronDown,
     Trash,
@@ -36,7 +37,7 @@ pub enum IconKind {
     Plus,
 }
 
-fn lucide_svg(kind: IconKind) -> &'static str {
+pub(crate) fn lucide_svg(kind: IconKind) -> &'static str {
     match kind {
         IconKind::Layers => include_str!("../../assets/lucide/layers.svg"),
         IconKind::Rail => include_str!("../../assets/lucide/panel-left.svg"),
@@ -46,6 +47,7 @@ fn lucide_svg(kind: IconKind) -> &'static str {
         IconKind::Maximize => include_str!("../../assets/lucide/square.svg"),
         IconKind::Restore => include_str!("../../assets/lucide/panels-top-left.svg"),
         IconKind::Close => include_str!("../../assets/lucide/x.svg"),
+        IconKind::ChevronLeft => include_str!("../../assets/lucide/chevron-left.svg"),
         IconKind::ChevronRight => include_str!("../../assets/lucide/chevron-right.svg"),
         IconKind::ChevronDown => include_str!("../../assets/lucide/chevron-down.svg"),
         IconKind::Trash => include_str!("../../assets/lucide/trash.svg"),
