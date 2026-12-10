@@ -157,7 +157,7 @@ export function validateSafeSidecarPath(rawPath: string): string | null {
     return "Sidecar path traversal ('..') is forbidden.";
   }
   if (!/\.(json|mdx?|markdown|mmd)$/i.test(trimmed)) {
-    return "Sidecar path must reference a .json, .mdx, .md, or .mmd file.";
+    return "Sidecar path must reference a .json, .mdx, .md, .markdown, or .mmd file.";
   }
   return null;
 }

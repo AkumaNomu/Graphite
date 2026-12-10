@@ -54,7 +54,9 @@ test("workspace-viz blocks parse valid specs, reject traversal/schema errors, an
 });
 
 test("validateSafeSidecarPath blocks absolute, scheme, and parent traversal paths", () => {
-  assert.equal(validateSafeSidecarPath("diagrams/arch.json"), null);
+  for (const extension of ["json", "mdx", "md", "markdown", "mmd"]) {
+    assert.equal(validateSafeSidecarPath(`diagrams/arch.${extension}`), null);
+  }
   assert.ok(validateSafeSidecarPath("../secret.json")?.includes("traversal"));
   assert.ok(
     validateSafeSidecarPath("C:\\temp\\bad.json")?.includes("relative"),
@@ -64,7 +66,7 @@ test("validateSafeSidecarPath blocks absolute, scheme, and parent traversal path
     validateSafeSidecarPath("file://local/a.json")?.includes("schemes"),
   );
   assert.ok(
-    validateSafeSidecarPath("bad.exe")?.includes(".json, .md, or .mmd"),
+    validateSafeSidecarPath("bad.exe")?.includes("Sidecar path must reference"),
   );
 
   const missingSpec = parseWorkspaceVizPayload(
