@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -34,6 +35,7 @@ use crate::atlas::session::{AtlasScope, AtlasSessionController, PageDisplayMode}
 use crate::atlas::skills::{SkillPreview, is_skill_resource, skill_content};
 use crate::atlas::viewport::Viewport;
 use crate::platform::dialogs::{DialogOutcome, pick_folder, pick_open_file};
+use crate::typeset::prose::{ProseDraft, ProseTarget};
 use crate::ui::text_input::TextInput;
 
 #[derive(Debug, Clone)]
@@ -46,6 +48,7 @@ pub struct AtlasErrorDetail {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SkillEditorMode {
+    InPlace,
     Edit,
     Split,
     #[default]
@@ -226,6 +229,7 @@ pub struct AtlasWorkspace {
     pub skill_editor_identity: Option<String>,
     pub skill_editor_base: Option<graphite_core::vault::VaultResource>,
     pub skill_preview: SkillPreview,
+    pub skill_prose: Option<ProseDraft>,
     pub settings_manifest_name: Entity<TextInput>,
     pub settings_manifest_entry: Entity<TextInput>,
     pub saved_layout: Option<VaultCanvasLayout>,
@@ -346,6 +350,7 @@ impl AtlasWorkspace {
             skill_editor_identity: None,
             skill_editor_base: None,
             skill_preview: SkillPreview::default(),
+            skill_prose: None,
             settings_manifest_name,
             settings_manifest_entry,
             saved_layout: None,
@@ -553,6 +558,10 @@ impl AtlasWorkspace {
     }
 
     pub fn save_resource_edit(&mut self, cx: &mut Context<Self>) {
+        if self.scope == AtlasScope::Skills {
+            self.save_skill_content(cx);
+            return;
+        }
         let Some(edit) = self.inline_edit.clone() else {
             return;
         };
@@ -894,6 +903,11 @@ impl AtlasWorkspace {
     }
 
     pub fn dismiss_overlays(&mut self, cx: &mut Context<Self>) {
+        if self.skill_prose.take().is_some() {
+            self.layer_error = None;
+            cx.notify();
+            return;
+        }
         if self.palette_open {
             self.palette_open = false;
             cx.notify();
@@ -1069,6 +1083,12 @@ impl AtlasWorkspace {
     }
 
     pub fn open_vault_path(&mut self, path: &Path, cx: &mut Context<Self>) {
+        if self.skill_draft_dirty(cx) {
+            self.layer_error =
+                Some("Save or discard the skill draft before opening another vault.".into());
+            cx.notify();
+            return;
+        }
         if self.loading || self.board_busy {
             return;
         }
@@ -1197,6 +1217,7 @@ impl AtlasWorkspace {
         self.asset_previews.clear();
         self.skill_editor_identity = None;
         self.skill_editor_base = None;
+        self.skill_prose = None;
         self.skill_editor_mode = SkillEditorMode::default();
         self.skill_preview = SkillPreview::default();
         self.conflict_review = None;
@@ -2639,9 +2660,13 @@ impl AtlasWorkspace {
     }
 
     pub fn skill_draft_dirty(&self, cx: &gpui::App) -> bool {
-        self.skill_editor_base
+        self.skill_prose
             .as_ref()
-            .is_some_and(|base| self.skill_editor_input.read(cx).text() != skill_content(base))
+            .is_some_and(|draft| draft.is_changed(cx))
+            || self
+                .skill_editor_base
+                .as_ref()
+                .is_some_and(|base| self.skill_editor_input.read(cx).text() != skill_content(base))
     }
 
     pub fn load_skill(&mut self, identity: &str, cx: &mut Context<Self>) {
@@ -2656,11 +2681,15 @@ impl AtlasWorkspace {
             .update(cx, |input, cx| input.set_text(skill_content(resource), cx));
         self.skill_editor_identity = Some(resource.identity.clone());
         self.skill_editor_base = Some(resource.clone());
+        self.skill_prose = None;
         self.layer_error = None;
         cx.notify();
     }
 
     pub fn save_skill_content(&mut self, cx: &mut Context<Self>) {
+        if !self.apply_skill_prose(cx) {
+            return;
+        }
         let (Some(snapshot), Some(base)) = (&self.snapshot, &self.skill_editor_base) else {
             return;
         };
@@ -2689,6 +2718,72 @@ impl AtlasWorkspace {
             Err(error) => self.layer_error = Some(format!("Could not save skill: {error}")),
         }
         cx.notify();
+    }
+
+    pub fn set_skill_editor_mode(
+        &mut self,
+        identity: &str,
+        mode: SkillEditorMode,
+        cx: &mut Context<Self>,
+    ) {
+        if self.skill_editor_mode == SkillEditorMode::InPlace && !self.apply_skill_prose(cx) {
+            return;
+        }
+        self.select_skill(identity, cx);
+        if self.skill_editor_identity.as_deref() == Some(identity) {
+            self.skill_editor_mode = mode;
+            cx.notify();
+        }
+    }
+
+    pub fn begin_skill_prose(
+        &mut self,
+        range: Range<usize>,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.skill_prose.is_some() {
+            return;
+        }
+        let raw = self.skill_editor_input.read(cx).text();
+        let Some(target) = ProseTarget::find(raw, range, text) else {
+            self.layer_error =
+                Some("This text uses Markdown structure that requires source editing.".into());
+            cx.notify();
+            return;
+        };
+        self.skill_prose = Some(ProseDraft::begin(
+            target,
+            |_, cx| cx.notify(),
+            |this: &mut Self, cx| {
+                this.apply_skill_prose(cx);
+            },
+            window,
+            cx,
+        ));
+        cx.notify();
+    }
+
+    fn apply_skill_prose(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(edit) = &self.skill_prose else {
+            return true;
+        };
+        if edit.is_changed(cx) {
+            let raw = self.skill_editor_input.read(cx).text();
+            let Some(content) = edit.rewrite(raw, cx) else {
+                self.layer_error =
+                    Some("Enter text that keeps the current Markdown block intact.".into());
+                cx.notify();
+                return false;
+            };
+            self.skill_editor_input
+                .update(cx, |input, cx| input.set_text(content, cx));
+        }
+        self.skill_prose = None;
+        self.layer_error = None;
+        cx.notify();
+        true
     }
 
     pub fn save_manifest_settings(&mut self, cx: &mut Context<Self>) {

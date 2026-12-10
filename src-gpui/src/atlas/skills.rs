@@ -5,7 +5,9 @@ use graphite_core::ui_preferences::UiPreferences;
 use graphite_core::vault::VaultResource;
 
 use crate::app::theme::GraphiteTheme;
-use crate::typeset::reader::{TypesetDocumentCache, render_document_blocks_cached};
+use crate::typeset::reader::{
+    ReaderCallbacks, TypesetDocumentCache, render_document_blocks_cached,
+};
 
 #[derive(Default)]
 pub struct SkillPreview {
@@ -19,6 +21,7 @@ impl SkillPreview {
         markdown: &str,
         prefs: &UiPreferences,
         theme: &GraphiteTheme,
+        callbacks: &ReaderCallbacks,
     ) -> AnyElement {
         let mut slot = self.cache.borrow_mut();
         if let Some((title, content, cache)) = slot.as_ref()
@@ -32,6 +35,7 @@ impl SkillPreview {
                 &prefs.typeset_typography,
                 prefs.ui_scale,
                 theme,
+                callbacks,
             );
         }
         let cache = TypesetDocumentCache::build(&resource.identity, markdown, &resource.name, None);
@@ -41,6 +45,7 @@ impl SkillPreview {
             &prefs.typeset_typography,
             prefs.ui_scale,
             theme,
+            callbacks,
         );
         *slot = Some((resource.name.clone(), markdown.to_owned(), cache));
         preview

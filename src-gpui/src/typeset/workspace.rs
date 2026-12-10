@@ -35,7 +35,7 @@ use crate::typeset::palette::{
 use crate::typeset::pdf::{PdfCacheKey, PdfViewerState};
 use crate::typeset::pdf_worker::{PdfWorkerHandle, PdfWorkerRequest, PdfWorkerResponse};
 use crate::typeset::playback::TracePlayer;
-use crate::typeset::prose::ProseTarget;
+use crate::typeset::prose::{ProseDraft, ProseTarget};
 use crate::typeset::reader::{ReaderCallbacks, TraceAction, TypesetDocumentCache, hash_content};
 use crate::typeset::session::{load_persisted_tabs, persist_tabs, recent_document_paths};
 use crate::typeset::smooth_scroll::{
@@ -54,9 +54,7 @@ use crate::ui::text_input::{TextInput, render_input_box};
 
 struct ActiveProseEdit {
     tab_id: String,
-    target: ProseTarget,
-    input: Entity<TextInput>,
-    _subscription: gpui::Subscription,
+    draft: ProseDraft,
 }
 
 pub struct TypesetWorkspace {
@@ -979,31 +977,20 @@ impl TypesetWorkspace {
             return;
         };
         let tab_id = tab.id.clone();
-        let workspace = cx.entity().downgrade();
-        let input = cx.new(|cx| {
-            let mut input = TextInput::new(cx, "");
-            input.set_text(text, cx);
-            input.on_submit = Some(Box::new(move |_, _, cx| {
-                let workspace = workspace.clone();
-                cx.defer(move |cx| {
-                    let _ = workspace.update(cx, |workspace, cx| workspace.save_prose(cx));
-                });
-            }));
-            input
-        });
-        let focus = input.read(cx).focus_handle.clone();
-        let subscription = cx.observe(&input, |this, _, cx| {
-            this.list_state
-                .remeasure_items(0..this.list_state.item_count());
-            cx.notify();
-        });
-        self.prose_edit = Some(ActiveProseEdit {
-            tab_id,
+        let draft = ProseDraft::begin(
             target,
-            input,
-            _subscription: subscription,
-        });
-        window.focus(&focus, cx);
+            |this: &mut Self, cx| {
+                this.list_state
+                    .remeasure_items(0..this.list_state.item_count());
+                cx.notify();
+            },
+            |this, cx| {
+                this.save_prose(cx);
+            },
+            window,
+            cx,
+        );
+        self.prose_edit = Some(ActiveProseEdit { tab_id, draft });
         cx.notify();
     }
 
@@ -1014,13 +1001,12 @@ impl TypesetWorkspace {
         let Some(tab) = self.active_tab().filter(|tab| tab.id == edit.tab_id) else {
             return false;
         };
-        let text = edit.input.read(cx).text();
-        if edit.target.original_text == text {
+        if !edit.draft.is_changed(cx) {
             self.prose_edit = None;
             cx.notify();
             return true;
         }
-        let Some(content) = edit.target.rewrite(&tab.content, text) else {
+        let Some(content) = edit.draft.rewrite(&tab.content, cx) else {
             self.error = Some("Enter text that keeps the current Markdown block intact.".into());
             cx.notify();
             return false;
@@ -2235,7 +2221,7 @@ impl Render for TypesetWorkspace {
                     prose_input: self
                         .prose_edit
                         .as_ref()
-                        .map(|edit| (edit.target.block.clone(), edit.input.clone())),
+                        .map(|edit| (edit.draft.target.block.clone(), edit.draft.input.clone())),
                     on_begin_prose_edit: self.prose_mode.then(|| {
                         Arc::new(
                             move |range, text, window: &mut Window, cx: &mut gpui::App| {

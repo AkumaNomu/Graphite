@@ -26,6 +26,7 @@ use crate::atlas::session::{AtlasScope, PageDisplayMode};
 use crate::atlas::skills::{is_skill_resource, skill_content};
 use crate::atlas::workspace::{AtlasWorkspace, CachedAssetPreview, SkillEditorMode};
 use crate::platform::cursor::{AtlasCursor, set_atlas_cursor};
+use crate::typeset::reader::ReaderCallbacks;
 use crate::ui::controls::icon_button;
 use crate::ui::icons::{IconKind, render_icon};
 use crate::ui::overlays::modal_backdrop;
@@ -2503,7 +2504,22 @@ impl AtlasWorkspace {
                             } else {
                                 skill_content(sk)
                             };
-                            self.skill_preview.render(sk, text, &prefs, theme)
+                            let mut callbacks = ReaderCallbacks::default();
+                            if mode == SkillEditorMode::InPlace {
+                                let owner = cx.entity().downgrade();
+                                callbacks.prose_input = self
+                                    .skill_prose
+                                    .as_ref()
+                                    .map(|draft| (draft.target.block.clone(), draft.input.clone()));
+                                callbacks.on_begin_prose_edit =
+                                    Some(Arc::new(move |range, text, window, cx| {
+                                        let _ = owner.update(cx, |ws, cx| {
+                                            ws.begin_skill_prose(range, &text, window, cx)
+                                        });
+                                    }));
+                            }
+                            self.skill_preview
+                                .render(sk, text, &prefs, theme, &callbacks)
                         });
                         el.child(
                             div()
@@ -2521,6 +2537,15 @@ impl AtlasWorkspace {
                                         .flex()
                                         .items_center()
                                         .gap(scale_px(6.0, ui_scale))
+                                        .child(self.skill_mode_btn(
+                                            "Edit text",
+                                            SkillEditorMode::InPlace,
+                                            mode,
+                                            &sk.identity,
+                                            ui_scale,
+                                            theme,
+                                            cx,
+                                        ))
                                         .child(self.skill_mode_btn(
                                             "Source",
                                             SkillEditorMode::Edit,
@@ -2657,11 +2682,7 @@ impl AtlasWorkspace {
             })
             .child(label)
             .on_click(cx.listener(move |this, _, _, cx| {
-                this.select_skill(&identity, cx);
-                if this.skill_editor_identity.as_deref() == Some(identity.as_str()) {
-                    this.skill_editor_mode = mode;
-                    cx.notify();
-                }
+                this.set_skill_editor_mode(&identity, mode, cx);
             }))
             .into_any_element()
     }

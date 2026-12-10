@@ -1,9 +1,9 @@
 use std::ops::Range;
 
 use gpui::{
-    App, Bounds, Element, ElementId, ElementInputHandler, Entity, GlobalElementId,
-    InspectorElementId, LayoutId, MouseButton, Pixels, StyledText, Window, fill, hsla, point, px,
-    size,
+    App, AppContext, Bounds, Context, Element, ElementId, ElementInputHandler, Entity,
+    GlobalElementId, InspectorElementId, LayoutId, MouseButton, Pixels, StyledText, Window, fill,
+    hsla, point, px, size,
 };
 use pulldown_cmark::{Event, Options, Parser};
 
@@ -16,6 +16,51 @@ pub struct ProseTarget {
     pub block: Range<usize>,
     pub text: Range<usize>,
     pub original_text: String,
+}
+
+pub struct ProseDraft {
+    pub target: ProseTarget,
+    pub input: Entity<TextInput>,
+    _subscription: gpui::Subscription,
+}
+
+impl ProseDraft {
+    pub fn begin<T: 'static>(
+        target: ProseTarget,
+        on_change: fn(&mut T, &mut Context<T>),
+        on_submit: fn(&mut T, &mut Context<T>),
+        window: &mut Window,
+        cx: &mut Context<T>,
+    ) -> Self {
+        let owner = cx.entity().downgrade();
+        let input = cx.new(|cx| {
+            let mut input = TextInput::new(cx, "");
+            input.set_text(&target.original_text, cx);
+            input.on_submit = Some(Box::new(move |_, _, cx| {
+                let owner = owner.clone();
+                cx.defer(move |cx| {
+                    let _ = owner.update(cx, on_submit);
+                });
+            }));
+            input
+        });
+        let focus = input.read(cx).focus_handle.clone();
+        window.focus(&focus, cx);
+        let subscription = cx.observe(&input, move |owner, _, cx| on_change(owner, cx));
+        Self {
+            target,
+            input,
+            _subscription: subscription,
+        }
+    }
+
+    pub fn is_changed(&self, cx: &App) -> bool {
+        self.target.original_text != self.input.read(cx).text()
+    }
+
+    pub fn rewrite(&self, source: &str, cx: &App) -> Option<String> {
+        self.target.rewrite(source, self.input.read(cx).text())
+    }
 }
 
 impl ProseTarget {

@@ -576,7 +576,9 @@ pub fn render_document_blocks(
         mermaid_images,
         data_images,
     };
-    render_document_blocks_cached(&cache, width_pref, typography, ui_scale, theme)
+    render_document_blocks_cached(
+        &cache, width_pref, typography, ui_scale, theme, &ReaderCallbacks::default(),
+    )
 }
 
 pub fn render_document_blocks_cached(
@@ -585,6 +587,7 @@ pub fn render_document_blocks_cached(
     typography: &TypesetTypographyPreferences,
     ui_scale: u32,
     theme: &GraphiteTheme,
+    callbacks: &ReaderCallbacks,
 ) -> AnyElement {
     let max_w = document_max_width_px(width_pref, 1100.0);
     let base_font = scale_px(typography.font_size as f32, ui_scale);
@@ -600,10 +603,9 @@ pub fn render_document_blocks_cached(
         .flex_col()
         .gap(scale_px(16.0, ui_scale));
 
-    let callbacks = ReaderCallbacks::default();
     for block in &doc.blocks {
         container = container.child(render_block(
-            block, cache, base_font, typography, theme, ui_scale, &callbacks,
+            block, cache, base_font, typography, theme, ui_scale, callbacks,
         ));
     }
 
