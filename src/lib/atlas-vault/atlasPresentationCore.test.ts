@@ -98,6 +98,41 @@ test("overview collections are derived and do not create resource entries", () =
   );
 });
 
+test("the Skills count, resource list, and projection use the same selection", () => {
+  const resources = [
+    resource("documentation", "reader-guide"),
+    resource("documentation", "skill-triage"),
+    resource("documentation", "editing", [], { category: "skill" }),
+    {
+      ...resource("documentation", "review"),
+      relativePath: "skills/review.json",
+    },
+    resource("requirement", "skill-required"),
+  ];
+  const identities = [
+    "documentation:skill-triage",
+    "documentation:editing",
+    "documentation:review",
+  ];
+  assert.equal(
+    deriveAtlasCollections(resources).find((card) => card.id === "skills")
+      ?.count,
+    3,
+  );
+  assert.deepEqual(
+    resourcesInAtlasCollection(resources, "skills").map(
+      (item) => item.identity,
+    ),
+    identities,
+  );
+  assert.deepEqual(
+    projectAtlasScopeGraph(graphFor(resources), "skills", resources).nodes.map(
+      (item) => item.identity,
+    ),
+    identities,
+  );
+});
+
 test("page scope retains navigation edges and filters component and asset links", () => {
   const resources = [
     resource("page", "home", ["page:settings", "component:header"]),

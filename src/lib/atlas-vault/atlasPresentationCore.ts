@@ -73,14 +73,29 @@ export interface AtlasCollectionCard {
   readonly staleCount: number;
 }
 
+function isSkill(resource: BlueprintResource): boolean {
+  return (
+    resource.kind === "documentation" &&
+    (resource.value.category === "skill" ||
+      resource.relativePath.startsWith("skills/") ||
+      resource.id.startsWith("skill-"))
+  );
+}
+
+function collectionMembers(
+  resources: readonly BlueprintResource[],
+  collection: (typeof ATLAS_COLLECTIONS)[number],
+): readonly BlueprintResource[] {
+  if (collection.id === "skills") return resources.filter(isSkill);
+  const kinds: readonly string[] = collection.kinds;
+  return resources.filter((resource) => kinds.includes(resource.kind));
+}
+
 export function deriveAtlasCollections(
   resources: readonly BlueprintResource[],
 ): readonly AtlasCollectionCard[] {
   return ATLAS_COLLECTIONS.map((collection) => {
-    const kinds: readonly string[] = collection.kinds;
-    const members = resources.filter((resource) =>
-      kinds.includes(resource.kind),
-    );
+    const members = collectionMembers(resources, collection);
     return {
       id: collection.id,
       name: collection.name,
@@ -96,9 +111,7 @@ export function resourcesInAtlasCollection(
   collectionId: AtlasCollectionId,
 ): readonly BlueprintResource[] {
   const collection = ATLAS_COLLECTIONS.find((item) => item.id === collectionId);
-  if (!collection) return [];
-  const kinds: readonly string[] = collection.kinds;
-  return resources.filter((resource) => kinds.includes(resource.kind));
+  return collection ? collectionMembers(resources, collection) : [];
 }
 
 const SCOPE_KINDS: Readonly<Record<AtlasCollectionId, readonly string[]>> = {
@@ -127,7 +140,11 @@ export function projectAtlasScopeGraph(
   );
   const included = new Set(
     graph.nodes
-      .filter((node) => SCOPE_KINDS[scope].includes(node.kind))
+      .filter((node) => {
+        if (scope !== "skills") return SCOPE_KINDS[scope].includes(node.kind);
+        const resource = sourceByIdentity.get(node.identity);
+        return resource !== undefined && isSkill(resource);
+      })
       .map((node) => node.identity),
   );
 

@@ -5,6 +5,7 @@
     typesetPreferences,
   } from "../../../app/typesetPreferences.svelte.ts";
   import { readDocumentWidth } from "../../../app/uiPreferences.svelte.ts";
+  import { resourcesInAtlasCollection } from "../../../lib/atlas-vault/atlasPresentationCore.ts";
   import type { DocumentWidthPreference } from "../../../lib/ipc/types.ts";
   import type { BlueprintResource } from "../../../lib/ipc/vault.ts";
   import DocumentViewer from "../../../lib/renderer/DocumentViewer.svelte";
@@ -20,15 +21,7 @@
 
   let { resources, onCreateSkill, onSaveSkill }: Props = $props();
 
-  const skills = $derived(
-    resources.filter(
-      (r) =>
-        r.kind === "documentation" &&
-        (r.value.category === "skill" ||
-          r.relativePath.startsWith("skills/") ||
-          r.id.startsWith("skill-")),
-    ),
-  );
+  const skills = $derived(resourcesInAtlasCollection(resources, "skills"));
 
   let selectedSkillId = $state("");
   let mode = $state<"split" | "source" | "preview">("preview");
