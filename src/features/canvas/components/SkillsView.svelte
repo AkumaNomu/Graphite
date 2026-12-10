@@ -44,6 +44,7 @@
   let draftDescription = $state("");
   let draftContent = $state("");
   let draftBase = $state.raw<BlueprintResource | null>(null);
+  let focusedTextEdit = $state(false);
 
   function descriptionOf(skill: BlueprintResource): string {
     return typeof skill.value.description === "string"
@@ -78,7 +79,7 @@
   );
 
   $effect(() => {
-    if (saving || dirty) return;
+    if (saving || dirty || focusedTextEdit) return;
     if (
       draftBase?.identity !== activeSkill?.identity ||
       draftBase?.fingerprint !== activeSkill?.fingerprint
@@ -291,6 +292,7 @@
               editText={editText && !saving}
               onEditText={(content) => (draftContent = content)}
               onSaveText={() => void handleSave()}
+              onEditFocusChange={(focused) => (focusedTextEdit = focused)}
             />
           </div>
         {/if}

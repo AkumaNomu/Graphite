@@ -29,6 +29,7 @@
     editText?: boolean;
     onEditText?: (source: string) => void;
     onSaveText?: () => void;
+    onEditFocusChange?: (focused: boolean) => void;
   }
 
   let {
@@ -44,6 +45,7 @@
     editText = false,
     onEditText,
     onSaveText,
+    onEditFocusChange,
   }: Props = $props();
 
   let containerEl = $state<HTMLDivElement | null>(null);
@@ -87,6 +89,7 @@
   function finishRun(element: HTMLElement, save: boolean): boolean {
     if (activeRun !== element) return true;
     activeRun = null;
+    onEditFocusChange?.(false);
     const id = element.dataset.graphiteProse ?? "";
     const editor = rendered.markdownEdit;
     const original = editor?.runs.get(id)?.text;
@@ -286,7 +289,10 @@
       class="graphite-doc"
       onclick={handleContainerClick}
       onfocusin={(event) => {
-        if (editText) activeRun = textRun(event.target);
+        if (editText) {
+          activeRun = textRun(event.target);
+          onEditFocusChange?.(activeRun !== null);
+        }
       }}
       onfocusout={(event) => {
         const run = textRun(event.target);
