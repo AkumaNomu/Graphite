@@ -4,7 +4,7 @@ December 10 update. Vault indexing assigns each file's fingerprint as it inserts
 
 GPUI PDF raster workers convert pixels to a render-ready image once per cache entry. The view reuses that image across frames and queues a given uncached page, zoom, and rotation only once while its render is pending. The raster dimensions and cache stay within the existing bitmap budget. Measure PDF zooming and page changes on a large document to quantify the effect.
 
-GPUI Typeset reads new files, reloads, and reopened PDF tabs on workers. A queue preserves tab order for multi-file opens. Generation and tab checks discard results that arrive after another document takes over.
+GPUI Typeset reads new files, reloads, and reopened PDF tabs on workers. A queue preserves tab order for multi-file opens. Generation and tab checks discard results that arrive after another document takes over. Typing in the rendered Markdown editor remeasures the edited block and retains measurements for the rest of the document.
 
 December 9 update. GPUI prepares Markdown on a worker with a generation check, reuses the Mermaid raster, and limits text input undo snapshots by bytes. Atlas commits board changes on a worker, virtualizes the resource rail, reuses unaffected direct routes while dragging, and keeps selection changes from invalidating the scene. The remaining entries describe the December 7 audit and still require fresh measurements.
 

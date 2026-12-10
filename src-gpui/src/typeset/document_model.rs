@@ -109,6 +109,24 @@ pub enum Block {
     },
 }
 
+impl Block {
+    pub fn source_range(&self) -> &Range<usize> {
+        match self {
+            Self::Heading { source_range, .. }
+            | Self::Paragraph { source_range, .. }
+            | Self::BlockQuote { source_range, .. }
+            | Self::List { source_range, .. }
+            | Self::CodeFence { source_range, .. }
+            | Self::MathDisplay { source_range, .. }
+            | Self::Mermaid { source_range, .. }
+            | Self::VizBlock { source_range, .. }
+            | Self::Table { source_range, .. }
+            | Self::ThematicBreak { source_range }
+            | Self::InertHtml { source_range, .. } => source_range,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct TableCell {
     pub inlines: Vec<Inline>,

@@ -55,6 +55,7 @@ use crate::ui::text_input::{TextInput, render_input_box};
 
 struct ActiveProseEdit {
     tab_id: String,
+    block_index: usize,
     draft: ProseDraft,
 }
 
@@ -629,7 +630,12 @@ impl TypesetWorkspace {
     }
 
     pub fn close_palette(&mut self, cx: &mut Context<Self>) {
-        let mut changed = self.prose_edit.take().is_some();
+        let mut changed = false;
+        if let Some(edit) = self.prose_edit.take() {
+            self.list_state
+                .remeasure_items(edit.block_index..edit.block_index + 1);
+            changed = true;
+        }
         if self.palette_open {
             self.palette_open = false;
             self.palette_index = 0;
@@ -1063,13 +1069,21 @@ impl TypesetWorkspace {
         else {
             return;
         };
-        if !self
+        let Some(cache) = self
             .render_cache
             .as_ref()
-            .is_some_and(|cache| cache.content_hash == hash_content(&tab.content))
-        {
+            .filter(|cache| cache.content_hash == hash_content(&tab.content))
+        else {
             return;
-        }
+        };
+        let Some(block_index) = cache
+            .doc
+            .blocks
+            .iter()
+            .position(|block| block.source_range().contains(&hit.block.start))
+        else {
+            return;
+        };
         let Some(target) =
             ProseTarget::find(&tab.content, hit.block, hit.context, hit.run, &hit.text)
         else {
@@ -1084,9 +1098,11 @@ impl TypesetWorkspace {
             target,
             hit.cursor,
             |this: &mut Self, cx| {
-                this.list_state
-                    .remeasure_items(0..this.list_state.item_count());
-                cx.notify();
+                if let Some(edit) = &this.prose_edit {
+                    this.list_state
+                        .remeasure_items(edit.block_index..edit.block_index + 1);
+                    cx.notify();
+                }
             },
             |this, cx| {
                 this.save_prose(cx);
@@ -1094,7 +1110,11 @@ impl TypesetWorkspace {
             window,
             cx,
         );
-        self.prose_edit = Some(ActiveProseEdit { tab_id, draft });
+        self.prose_edit = Some(ActiveProseEdit {
+            tab_id,
+            block_index,
+            draft,
+        });
         cx.notify();
     }
 
