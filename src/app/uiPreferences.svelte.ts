@@ -224,3 +224,10 @@ function createUiPreferencesBridge() {
 }
 
 export const uiPreferencesBridge = createUiPreferencesBridge();
+
+export async function readDocumentWidth(): Promise<DocumentWidthPreference> {
+  if (isWindowsUiBridgePlatform()) {
+    return (await uiPreferencesBridge.ensureLoaded()).documentWidth;
+  }
+  return readLegacyBrowserPreferences().documentWidth ?? "standard";
+}

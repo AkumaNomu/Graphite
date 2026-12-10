@@ -8,6 +8,7 @@
   } from "../../app/typesetPreferences.svelte.ts";
   import {
     isWindowsUiBridgePlatform,
+    readDocumentWidth,
     uiPreferencesBridge,
   } from "../../app/uiPreferences.svelte.ts";
   import Button from "../../components/Button.svelte";
@@ -60,23 +61,7 @@
   const title = $derived(docs.activeTab?.title ?? "");
   const isMarkdown = $derived(/\.(?:md|mdx|markdown|mdown|mkd)$/i.test(title));
   onMount(async () => {
-    if (isWindowsUiBridgePlatform()) {
-      const prefs = await uiPreferencesBridge.ensureLoaded();
-      documentWidth = prefs.documentWidth;
-    } else {
-      try {
-        const savedWidth = localStorage.getItem("graphite:document-width");
-        if (
-          savedWidth === "narrow" ||
-          savedWidth === "standard" ||
-          savedWidth === "wide" ||
-          savedWidth === "full"
-        )
-          documentWidth = savedWidth;
-      } catch {
-        // Preferences are optional; defaults keep the document usable if storage is unavailable.
-      }
-    }
+    documentWidth = await readDocumentWidth();
     preferencesReady = true;
     typesetPreferences.load();
     await docs.initialize();

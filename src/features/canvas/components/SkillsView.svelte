@@ -1,4 +1,11 @@
 <script lang="ts">
+  import { onMount } from "svelte";
+  import {
+    typesetFontStack,
+    typesetPreferences,
+  } from "../../../app/typesetPreferences.svelte.ts";
+  import { readDocumentWidth } from "../../../app/uiPreferences.svelte.ts";
+  import type { DocumentWidthPreference } from "../../../lib/ipc/types.ts";
   import type { BlueprintResource } from "../../../lib/ipc/vault.ts";
   import DocumentViewer from "../../../lib/renderer/DocumentViewer.svelte";
 
@@ -28,6 +35,12 @@
   let newSkillName = $state("");
   let creating = $state(false);
   let saving = $state(false);
+  let documentWidth = $state<DocumentWidthPreference>("standard");
+
+  onMount(() => {
+    typesetPreferences.load();
+    void readDocumentWidth().then((width) => (documentWidth = width));
+  });
 
   const activeSkill = $derived(
     skills.find((s) => s.identity === selectedSkillId) ?? skills[0] ?? null,
@@ -228,7 +241,14 @@
           ></textarea>
         {/if}
         {#if mode !== "edit"}
-          <div class="skills-preview-pane">
+          <div
+            class="skills-preview-pane"
+            style:--typeset-font-family={typesetFontStack(
+              typesetPreferences.fontFamily,
+            )}
+            style:--typeset-font-size={`${typesetPreferences.fontSize}px`}
+            style:--typeset-line-height={typesetPreferences.lineHeight}
+          >
             <DocumentViewer
               source={{
                 content: draftContent || "_No rules written yet._",
@@ -237,6 +257,8 @@
                 allowRemoteImages: false,
                 untrusted: true,
               }}
+              readingWidth={documentWidth}
+              showFrontmatter={false}
             />
           </div>
         {/if}
@@ -366,7 +388,7 @@
     height: 100%;
   }
   .skills-panes.mode-split {
-    grid-template-columns: 1fr 1fr;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
   .skills-panes.mode-edit,
   .skills-panes.mode-preview {
@@ -381,7 +403,7 @@
     border-right: 1px solid var(--border-subtle, #262626);
     border-radius: 0;
     padding: 16px;
-    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-family: var(--font-mono);
     font-size: 13px;
     line-height: 1.55;
     background: #080808;
