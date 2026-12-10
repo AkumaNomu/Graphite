@@ -53,6 +53,7 @@ pnpm verify
 - `pnpm tauri build` — Build `src-tauri/target/release/graphite.exe` and Windows installers (MSI/NSIS).
 - `cargo build --release --manifest-path cli/Cargo.toml` — Build `cli/target/release/graphite-cli.exe`.
 - `graphite-cli --json inspect-vault <root>` — Inventory resources, source locations, references, and diagnostics for agent-assisted blueprint work. See [CLI and Local Integrations](docs/cli-and-integrations.md).
+- `graphite-cli preview-plan <root> <plan.json>` — Validate a proposed blueprint change and render a Markdown review for Typeset. See [the proposal schema and workflow](docs/cli-and-integrations.md#external-coding-agents-codex-claude-code-opencode-scripts).
 - `cargo test --manifest-path src-gpui/Cargo.toml --locked` — Run GPUI unit and integration tests on Windows.
 - `scripts/windows/package-gpui.ps1` — Stage PDFium (`chromium/7881`), build locked GPUI & CLI release binaries, and build NSIS installers (GPUI candidate + Tauri bridge rollback).
 - `pnpm verify` — Run `svelte-check`, `tsc`, Prettier format check, Node TS unit tests (`src/**/*.test.ts`), `rustfmt --check`, `clippy --all-targets -- -D warnings`, and Rust unit/stress tests across both `src-tauri` and `cli`.
