@@ -5,6 +5,7 @@ use std::sync::Arc;
 use gpui::RenderImage;
 
 pub const MAX_PDF_BITMAP_CACHE_BYTES: usize = 128 * 1024 * 1024;
+pub const PDF_BASE_RASTER_WIDTH: f32 = 840.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum PdfRotation {

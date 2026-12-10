@@ -90,11 +90,19 @@ fn render_pdf_page(
     };
     const MAX_WIDTH: i32 = 4096;
     const MAX_HEIGHT: i32 = (MAX_PDF_BITMAP_CACHE_BYTES / (MAX_WIDTH as usize * 4)) as i32;
-    let config = PdfRenderConfig::new()
-        .set_target_width(target_width_px.clamp(120, MAX_WIDTH))
-        .set_maximum_width(MAX_WIDTH)
-        .set_maximum_height(MAX_HEIGHT)
-        .rotate(rotation, true);
+    let width = target_width_px.clamp(120, MAX_WIDTH);
+    let config = PdfRenderConfig::new();
+    let config = match key.rotation {
+        PdfRotation::Deg90 | PdfRotation::Deg270 => config
+            .set_target_height(width)
+            .set_maximum_width(MAX_HEIGHT)
+            .set_maximum_height(MAX_WIDTH),
+        _ => config
+            .set_target_width(width)
+            .set_maximum_width(MAX_WIDTH)
+            .set_maximum_height(MAX_HEIGHT),
+    }
+    .rotate(rotation, true);
     let bitmap = page
         .render_with_config(&config)
         .map_err(|err| format!("PDF page render error: {err:?}"))?;

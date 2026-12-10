@@ -2,7 +2,9 @@
 
 December 10 update. Vault indexing assigns each file's fingerprint as it inserts resources, including collection members and virtual tokens. This removes a scan of the accumulated resource map for every file. One paired Windows release run at 2,000 resources measured 1,133 ms before and 411 ms after, with identical snapshot sizes. Repeat the paired run before treating the timings as a baseline.
 
-GPUI PDF raster workers convert pixels to a render-ready image once per cache entry. The view reuses that image across frames and queues a given uncached page, zoom, and rotation only once while its render is pending. The raster dimensions and cache stay within the existing bitmap budget. Measure PDF zooming and page changes on a large document to quantify the effect.
+GPUI PDF raster workers convert pixels to a render-ready image once per cache entry. The view reuses that image across frames and queues a given uncached page, zoom, and rotation only once while its render is pending. Five paired Windows runs against a synthetic 120-page PDF batched ten requests for the same three 840 px rasters before completion. The median request-and-raster time was 92.8 ms for 30 rasters and 9.3 ms for three. This measures redundant raster work in a burst. Interactive frame times, image-heavy documents, and frequent changes to zoom still need measurement.
+
+Windows PDFium smoke confirmed page navigation, rotated Fit Width, and search on the same fixture. All four rotations produced the requested 960 px display width in a worker test. Zoomed pages scroll within the view while the toolbar retains the window width.
 
 GPUI Typeset reads new files, reloads, and reopened PDF tabs on workers. A queue preserves tab order for multi-file opens. Generation and tab checks discard results that arrive after another document takes over. Typing in the rendered Markdown editor remeasures the edited block and retains measurements for the rest of the document.
 

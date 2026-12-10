@@ -33,7 +33,7 @@ use crate::typeset::outline::OutlineState;
 use crate::typeset::palette::{
     TypesetCommand, TypesetPaletteEntry, TypesetPaletteKind, build_typeset_palette_entries,
 };
-use crate::typeset::pdf::PdfViewerState;
+use crate::typeset::pdf::{PDF_BASE_RASTER_WIDTH, PdfViewerState};
 use crate::typeset::pdf_worker::{PdfWorkerHandle, PdfWorkerRequest, PdfWorkerResponse};
 use crate::typeset::playback::TracePlayer;
 use crate::typeset::prose::{ProseDraft, ProseHit, ProseTarget};
@@ -1340,7 +1340,7 @@ impl TypesetWorkspace {
         if pdf.queue_page(key)
             && !worker.send(PdfWorkerRequest::RenderPage {
                 key,
-                target_width_px: (840.0 * pdf.zoom).clamp(240.0, 2400.0) as i32,
+                target_width_px: (PDF_BASE_RASTER_WIDTH * pdf.zoom).clamp(240.0, 2400.0) as i32,
             })
         {
             pdf.finish_page_request(key);
@@ -1781,7 +1781,14 @@ impl Render for TypesetWorkspace {
                 outline: pdf_outline,
                 search_hits,
             } => {
-                let fit_zoom = ((viewport_width - 80.0).max(320.0) / 840.0).clamp(0.4, 3.0);
+                let page_padding = scale_px(20.0, ui_scale);
+                let outline_width = if self.pdf_outline_open && !pdf_outline.is_empty() {
+                    f32::from(scale_px(240.0, ui_scale))
+                } else {
+                    0.0
+                };
+                let page_width = viewport_width - outline_width - 2.0 * f32::from(page_padding);
+                let fit_zoom = (page_width / PDF_BASE_RASTER_WIDTH).clamp(0.4, 3.0);
                 let h_ext = cx.entity().clone();
                 let h_jump_page = cx.entity().clone();
                 let h_zout = cx.entity().clone();
@@ -1797,10 +1804,13 @@ impl Render for TypesetWorkspace {
 
                 div()
                         .size_full()
+                        .min_w_0()
                         .flex()
                         .flex_col()
                         .child(
                             div()
+                                .w_full()
+                                .min_w_0()
                                 .px(scale_px(12.0, ui_scale))
                                 .py(scale_px(6.0, ui_scale))
                                 .bg(theme.bg_surface)
@@ -1809,6 +1819,7 @@ impl Render for TypesetWorkspace {
                                 .flex()
                                 .items_center()
                                 .justify_between()
+                                .flex_wrap()
                                 .gap(scale_px(8.0, ui_scale))
                                 .child(
                                     div()
@@ -2124,12 +2135,14 @@ impl Render for TypesetWorkspace {
                             div()
                                 .flex_1()
                                 .min_h_0()
+                                .min_w_0()
                                 .flex()
                                 .when(self.pdf_outline_open && !pdf_outline.is_empty(), |row| {
                                     row.child(
                                         div()
                                             .id("pdf-outline-drawer")
                                             .w(scale_px(240.0, ui_scale))
+                                            .flex_shrink_0()
                                             .h_full()
                                             .overflow_y_scroll()
                                             .p(scale_px(10.0, ui_scale))
@@ -2164,14 +2177,14 @@ impl Render for TypesetWorkspace {
                                     div()
                                         .id("pdf-page-scroll")
                                         .flex_1()
+                                        .min_w_0()
                                         .h_full()
                                         .overflow_y_scroll()
                                         .overflow_x_scroll()
-                                        .p(scale_px(20.0, ui_scale))
+                                        .p(page_padding)
                                         .flex()
-                                        .justify_center()
                                         .children(pdf_image.map(|(image, width, height)| {
-                                            img(image).w(px(width)).h(px(height))
+                                            img(image).flex_shrink_0().mx_auto().w(px(width)).h(px(height))
                                         })),
                                 ),
                         )
@@ -3183,6 +3196,7 @@ impl Render for TypesetWorkspace {
                         div()
                             .id("typeset-body-slot")
                             .flex_1()
+                            .min_w_0()
                             .min_h_0()
                             .h_full()
                             .child(body),
