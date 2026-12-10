@@ -2,6 +2,8 @@
 
 GPUI Typeset accepts multiple files through its native Open dialog and supported document paths dropped on the workspace. Check these interactions on the target desktop; unit tests do not exercise native dialogs or drag-and-drop.
 
+To test in-place editing, open a saved Markdown file in GPUI and select **Edit text** in the status bar. Check that its headings, paragraphs, and neighboring blocks keep their positions when you enter the mode. Click a plain heading or paragraph, type, and save with Enter or Ctrl+S. Escape cancels the active edit. Edit the file externally between typing and saving to exercise conflict handling.
+
 ## Current Workspace Surface
 
 The title bar exposes Atlas (`canvas`) and Typeset (`documents`). The shared Settings page is registered as a destination and opened by the gear in either workspace, without adding a permanent workspace tab. Legacy modules may remain for compatibility or shared rendering. The interface uses a fixed dark palette; old `appearance` settings are ignored and removed when settings are next written.

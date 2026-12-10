@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -34,6 +35,7 @@ use crate::typeset::palette::{
 use crate::typeset::pdf::{PdfCacheKey, PdfViewerState};
 use crate::typeset::pdf_worker::{PdfWorkerHandle, PdfWorkerRequest, PdfWorkerResponse};
 use crate::typeset::playback::TracePlayer;
+use crate::typeset::prose::ProseTarget;
 use crate::typeset::reader::{ReaderCallbacks, TraceAction, TypesetDocumentCache, hash_content};
 use crate::typeset::session::{load_persisted_tabs, persist_tabs, recent_document_paths};
 use crate::typeset::smooth_scroll::{
@@ -50,6 +52,13 @@ use crate::ui::icons::{IconKind, render_icon};
 use crate::ui::overlays::{menu_row, modal_backdrop};
 use crate::ui::text_input::{TextInput, render_input_box};
 
+struct ActiveProseEdit {
+    tab_id: String,
+    target: ProseTarget,
+    input: Entity<TextInput>,
+    _subscription: gpui::Subscription,
+}
+
 pub struct TypesetWorkspace {
     pub state: Arc<AppState>,
     pub tabs: Vec<TypesetTab>,
@@ -61,6 +70,8 @@ pub struct TypesetWorkspace {
     pub error: Option<String>,
     pub render_cache: Option<Arc<TypesetDocumentCache>>,
     render_generation: u64,
+    prose_mode: bool,
+    prose_edit: Option<ActiveProseEdit>,
     pub list_state: ListState,
     pub text_scroll_handle: ScrollHandle,
     pub smooth_scroll: SmoothScrollController,
@@ -114,6 +125,8 @@ impl TypesetWorkspace {
             pdf_generation: 0,
             error: None,
             render_cache: None,
+            prose_mode: false,
+            prose_edit: None,
             render_generation: 0,
             list_state: ListState::new(0, ListAlignment::Top, px(240.0)),
             text_scroll_handle: ScrollHandle::new(),
@@ -200,6 +213,11 @@ impl TypesetWorkspace {
     }
 
     fn reload_active(&mut self, cx: &mut Context<Self>) {
+        if self.prose_edit.is_some() {
+            self.error = Some("Save or cancel the text edit before reloading.".into());
+            cx.notify();
+            return;
+        }
         let Some(tab) = self.active_tab().cloned() else {
             return;
         };
@@ -262,6 +280,9 @@ impl TypesetWorkspace {
         self.metadata_popover_open = false;
         if self.active_tab_id.as_deref() == Some(tab_id) {
             self.check_active_tab_disk_status(cx);
+            return;
+        }
+        if !self.save_prose(cx) {
             return;
         }
         self.active_tab_id = Some(tab_id.to_string());
@@ -398,6 +419,13 @@ impl TypesetWorkspace {
     }
 
     pub fn close_other_tabs(&mut self, keep_id: &str, cx: &mut Context<Self>) {
+        if self
+            .active_tab()
+            .is_some_and(|tab| tab.id != keep_id && !tab.pinned)
+            && !self.save_prose(cx)
+        {
+            return;
+        }
         let mut kept = Vec::new();
         for (idx, tab) in self.tabs.drain(..).enumerate() {
             if tab.id == keep_id || tab.pinned {
@@ -430,6 +458,13 @@ impl TypesetWorkspace {
         let Some(pos) = self.tabs.iter().position(|t| t.id == anchor_id) else {
             return;
         };
+        if self.tabs[pos + 1..]
+            .iter()
+            .any(|tab| Some(&tab.id) == self.active_tab_id.as_ref() && !tab.pinned)
+            && !self.save_prose(cx)
+        {
+            return;
+        }
         let mut kept = Vec::new();
         for (idx, tab) in self.tabs.drain(..).enumerate() {
             if idx <= pos || tab.pinned {
@@ -505,6 +540,9 @@ impl TypesetWorkspace {
     }
 
     pub fn reopen_last_closed(&mut self, cx: &mut Context<Self>) {
+        if !self.recently_closed.is_empty() && !self.save_prose(cx) {
+            return;
+        }
         let Some((index, mut tab)) = self.recently_closed.pop() else {
             return;
         };
@@ -540,7 +578,7 @@ impl TypesetWorkspace {
     }
 
     pub fn close_palette(&mut self, cx: &mut Context<Self>) {
-        let mut changed = false;
+        let mut changed = self.prose_edit.take().is_some();
         if self.palette_open {
             self.palette_open = false;
             self.palette_index = 0;
@@ -646,6 +684,9 @@ impl TypesetWorkspace {
     }
 
     pub fn open_file_path(&mut self, path: &Path, cx: &mut Context<Self>) {
+        if !self.save_prose(cx) {
+            return;
+        }
         let canonical = canonicalize_for_open(path);
         if let Some(existing) = self
             .tabs
@@ -739,6 +780,9 @@ impl TypesetWorkspace {
     }
 
     pub fn close_tab(&mut self, tab_id: &str, cx: &mut Context<Self>) {
+        if self.active_tab_id.as_deref() == Some(tab_id) && !self.save_prose(cx) {
+            return;
+        }
         if let Some(idx) = self.tabs.iter().position(|t| t.id == tab_id) {
             let tab = self.tabs.remove(idx);
             self.recently_closed.push((idx, tab));
@@ -783,6 +827,10 @@ impl TypesetWorkspace {
     }
 
     fn sync_active_tab_artifacts(&mut self, cx: &mut Context<Self>) {
+        self.refresh_active_tab_artifacts(false, cx);
+    }
+
+    fn refresh_active_tab_artifacts(&mut self, retain_layout: bool, cx: &mut Context<Self>) {
         self.render_generation = self.render_generation.wrapping_add(1);
         let generation = self.render_generation;
         self.smooth_scroll.cancel();
@@ -827,10 +875,12 @@ impl TypesetWorkspace {
             self.pdf_state = None;
         }
         if tab.is_markdown() {
-            self.outline.headings.clear();
-            self.outline.active_slug = None;
-            self.render_cache = None;
-            self.list_state.reset(0);
+            if !retain_layout {
+                self.outline.headings.clear();
+                self.outline.active_slug = None;
+                self.render_cache = None;
+                self.list_state.reset(0);
+            }
             let tab_id = tab.id.clone();
             let content = tab.content.clone();
             let title = tab.title.clone();
@@ -863,7 +913,17 @@ impl TypesetWorkspace {
                             ws.trace_players.insert(source_range.start, player);
                         }
                     }
-                    ws.list_state.reset(cache.block_count());
+                    if retain_layout {
+                        if ws.list_state.item_count() == cache.block_count() {
+                            ws.list_state.remeasure();
+                        } else {
+                            let offset = ws.list_state.logical_scroll_top();
+                            ws.list_state.reset(cache.block_count());
+                            ws.list_state.scroll_to(offset);
+                        }
+                    } else {
+                        ws.list_state.reset(cache.block_count());
+                    }
                     ws.render_cache = Some(Arc::new(cache));
                     cx.notify();
                 });
@@ -874,6 +934,126 @@ impl TypesetWorkspace {
             self.render_cache = None;
             self.list_state.reset(0);
         }
+    }
+
+    fn toggle_prose_mode(&mut self, cx: &mut Context<Self>) {
+        if self.prose_mode && !self.save_prose(cx) {
+            return;
+        }
+        self.prose_mode = !self.prose_mode;
+        if self.prose_mode {
+            self.set_status_notice("Click plain text to edit. Enter saves. Escape cancels.", cx);
+        }
+        cx.notify();
+    }
+
+    fn begin_prose_edit(
+        &mut self,
+        range: Range<usize>,
+        text: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.prose_edit.is_some() {
+            self.set_status_notice("Press Enter to save this edit or Escape to cancel.", cx);
+            return;
+        }
+        let Some(tab) = self
+            .active_tab()
+            .filter(|tab| tab.path.is_some() && tab.fingerprint.is_some() && !tab.dirty)
+        else {
+            return;
+        };
+        if !self
+            .render_cache
+            .as_ref()
+            .is_some_and(|cache| cache.content_hash == hash_content(&tab.content))
+        {
+            return;
+        }
+        let Some(target) = ProseTarget::find(&tab.content, range, &text) else {
+            self.set_status_notice(
+                "This text uses Markdown structure that requires source editing.",
+                cx,
+            );
+            return;
+        };
+        let tab_id = tab.id.clone();
+        let workspace = cx.entity().downgrade();
+        let input = cx.new(|cx| {
+            let mut input = TextInput::new(cx, "");
+            input.set_text(text, cx);
+            input.on_submit = Some(Box::new(move |_, _, cx| {
+                let workspace = workspace.clone();
+                cx.defer(move |cx| {
+                    let _ = workspace.update(cx, |workspace, cx| workspace.save_prose(cx));
+                });
+            }));
+            input
+        });
+        let focus = input.read(cx).focus_handle.clone();
+        let subscription = cx.observe(&input, |this, _, cx| {
+            this.list_state
+                .remeasure_items(0..this.list_state.item_count());
+            cx.notify();
+        });
+        self.prose_edit = Some(ActiveProseEdit {
+            tab_id,
+            target,
+            input,
+            _subscription: subscription,
+        });
+        window.focus(&focus, cx);
+        cx.notify();
+    }
+
+    pub fn save_prose(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(edit) = self.prose_edit.as_ref() else {
+            return true;
+        };
+        let Some(tab) = self.active_tab().filter(|tab| tab.id == edit.tab_id) else {
+            return false;
+        };
+        let text = edit.input.read(cx).text();
+        if edit.target.original_text == text {
+            self.prose_edit = None;
+            cx.notify();
+            return true;
+        }
+        let Some(content) = edit.target.rewrite(&tab.content, text) else {
+            self.error = Some("Enter text that keeps the current Markdown block intact.".into());
+            cx.notify();
+            return false;
+        };
+        let (Some(path), Some(fingerprint)) = (&tab.path, &tab.fingerprint) else {
+            return false;
+        };
+        let saved = match save_text_file(
+            path,
+            &content,
+            Some(fingerprint),
+            tab.line_ending,
+            tab.has_bom,
+            false,
+        ) {
+            Ok(saved) => saved,
+            Err(error) => {
+                self.error = Some(format!("Could not save text: {error}"));
+                cx.notify();
+                return false;
+            }
+        };
+        if let Some(tab) = self.active_tab_mut() {
+            tab.saved_content.clone_from(&content);
+            tab.content = content;
+            tab.fingerprint = Some(saved.fingerprint);
+            tab.external_conflict = false;
+        }
+        self.prose_edit = None;
+        self.error = None;
+        self.refresh_active_tab_artifacts(true, cx);
+        self.set_status_notice("Text saved", cx);
+        true
     }
 
     fn toggle_checkbox(&mut self, tab_id: &str, marker_start: usize, cx: &mut Context<Self>) {
@@ -1941,9 +2121,13 @@ impl Render for TypesetWorkspace {
                 let ws_jump = cx.entity().clone();
                 let ws_trace = cx.entity().clone();
                 let ws_checkbox = cx.entity().clone();
+                let prose_owner = cx.entity().downgrade();
+                let prose_mode = self.prose_mode;
                 let checkbox_tab = self
                     .active_tab()
-                    .filter(|tab| tab.path.is_some() && tab.fingerprint.is_some() && !tab.dirty)
+                    .filter(|tab| {
+                        !prose_mode && tab.path.is_some() && tab.fingerprint.is_some() && !tab.dirty
+                    })
                     .map(|tab| tab.id.clone());
                 let callbacks = ReaderCallbacks {
                     viewport_width,
@@ -2047,6 +2231,19 @@ impl Render for TypesetWorkspace {
                                 ws.toggle_checkbox(&id, task_ix, cx);
                             });
                         }) as _
+                    }),
+                    prose_input: self
+                        .prose_edit
+                        .as_ref()
+                        .map(|edit| (edit.target.block.clone(), edit.input.clone())),
+                    on_begin_prose_edit: self.prose_mode.then(|| {
+                        Arc::new(
+                            move |range, text, window: &mut Window, cx: &mut gpui::App| {
+                                let _ = prose_owner.update(cx, |ws, cx| {
+                                    ws.begin_prose_edit(range, text, window, cx)
+                                });
+                            },
+                        ) as _
                     }),
                 };
                 let list_el = list(list_state.clone(), move |ix, _window, _cx| {
@@ -2616,6 +2813,30 @@ impl Render for TypesetWorkspace {
                         ),
                     )
                 })
+                .when(
+                    tab.is_markdown()
+                        && tab.path.is_some()
+                        && tab.fingerprint.is_some()
+                        && !tab.dirty,
+                    |bar| {
+                        bar.child(
+                            action_button(
+                                "typeset-edit-prose",
+                                "Edit text",
+                                if self.prose_mode {
+                                    ButtonVariant::Secondary
+                                } else {
+                                    ButtonVariant::Ghost
+                                },
+                                ButtonSize::Sm,
+                                false,
+                                &theme,
+                                ui_scale,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| this.toggle_prose_mode(cx))),
+                        )
+                    },
+                )
                 .child(kind)
                 .when(tab.kind != DocumentKind::Pdf, |bar| {
                     bar.child(format!("{words} words"))

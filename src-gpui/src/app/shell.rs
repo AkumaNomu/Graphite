@@ -182,6 +182,10 @@ impl GraphiteShell {
                     allow_close = false;
                     return;
                 }
+                if !shell.typeset.update(cx, |typeset, cx| typeset.save_prose(cx)) {
+                    allow_close = false;
+                    return;
+                }
                 shell.drain_pending_saves(cx);
                 if close_to_tray && tray_active {
                     let hwnd = shell.main_hwnd.or_else(active_window_raw_hwnd);
@@ -378,6 +382,9 @@ impl GraphiteShell {
     pub fn request_close_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.atlas.read(cx).board_busy {
             self.show_toast("Please wait for the board to finish saving", cx);
+            return;
+        }
+        if !self.typeset.update(cx, |typeset, cx| typeset.save_prose(cx)) {
             return;
         }
         let geom = geometry_from_gpui_window(window);
@@ -613,6 +620,9 @@ impl GraphiteShell {
                 TrayAction::ExitGraphite => {
                     if self.atlas.read(cx).board_busy {
                         self.show_toast("Please wait for the board to finish saving", cx);
+                        continue;
+                    }
+                    if !self.typeset.update(cx, |typeset, cx| typeset.save_prose(cx)) {
                         continue;
                     }
                     let geom = geometry_from_gpui_window(window);
@@ -933,6 +943,8 @@ impl Render for GraphiteShell {
                 if this.active_workspace == Workspace::Atlas {
                     this.atlas.update(cx, |at, cx| at.save_resource_edit(cx));
                     this.drain_pending_saves(cx);
+                } else if this.active_workspace == Workspace::Typeset {
+                    this.typeset.update(cx, |typeset, cx| typeset.save_prose(cx));
                 }
             }))
             .on_action(cx.listener(|this, _: &AtlasSelectTool, _, cx| {
@@ -1134,6 +1146,9 @@ impl Render for GraphiteShell {
             .on_action(cx.listener(|this, _: &QuitApplication, window, cx| {
                 if this.atlas.read(cx).board_busy {
                     this.show_toast("Please wait for the board to finish saving", cx);
+                    return;
+                }
+                if !this.typeset.update(cx, |typeset, cx| typeset.save_prose(cx)) {
                     return;
                 }
                 let geom = geometry_from_gpui_window(window);

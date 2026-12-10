@@ -14,6 +14,7 @@ pub mod pdf;
 pub mod pdf_worker;
 pub mod playback;
 pub mod plot;
+pub mod prose;
 pub mod reader;
 pub mod session;
 pub mod smooth_scroll;

@@ -478,6 +478,8 @@ GPUI and Tauri use the bundled Cantarell family for the shell and as the Typeset
 
 GPUI Typeset task checkboxes reference the exact source marker, including inside nested lists and quotes. Toggling a saved document writes through the shared fingerprint-checked document service and updates the displayed marker in the existing layout.
 
+GPUI Typeset can edit plain prose runs in headings and paragraphs. The focused editor uses the reader's styled text layout for caret and selection painting. The save path rewrites the source span, checks that the replacement renders as the same block kind, and saves against the document fingerprint. Cache refresh retains the reader's scroll position.
+
 ## Offline vault inventory
 
 `graphite-cli inspect-vault` calls the shared core manifest reader and resource scanner. It returns the manifest, resource locations and outgoing references, and source diagnostics. The scan runs without a desktop session, file watcher, or writes to the vault.

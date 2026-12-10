@@ -79,6 +79,22 @@ impl TextInput {
         &self.text[range]
     }
 
+    pub fn cursor_offset(&self) -> usize {
+        self.cursor
+    }
+
+    pub fn select_offset(&mut self, offset: usize, extend: bool, cx: &mut Context<Self>) {
+        let mut offset = offset.min(self.text.len());
+        while !self.text.is_char_boundary(offset) {
+            offset -= 1;
+        }
+        self.cursor = offset;
+        if !extend {
+            self.anchor = offset;
+        }
+        cx.notify();
+    }
+
     fn push_undo(&mut self) {
         self.undo_stack.push(EditSnapshot {
             text: self.text.clone(),
@@ -233,6 +249,25 @@ impl TextInput {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.edit_key_down(event, window, cx, true);
+    }
+
+    pub fn handle_rendered_key_down(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.edit_key_down(event, window, cx, false);
+    }
+
+    fn edit_key_down(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        accept_key_char: bool,
+    ) {
         let mods = event.keystroke.modifiers;
         let key = event.keystroke.key.as_str();
 
@@ -317,7 +352,8 @@ impl TextInput {
                 }
             }
             _ => {
-                if !mods.control
+                if accept_key_char
+                    && !mods.control
                     && !mods.alt
                     && let Some(ch) = &event.keystroke.key_char
                     && !ch.chars().any(char::is_control)

@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -23,8 +24,10 @@ use crate::typeset::math::render_math_tex;
 use crate::typeset::mermaid::render_mermaid_diagram;
 use crate::typeset::playback::TracePlayer;
 use crate::typeset::plot::PlotSeries;
+use crate::typeset::prose::EditableProse;
 use crate::typeset::viz::{ParsedVizSpec, parse_viz_block, parse_viz_block_with_dir};
 use crate::ui::icons::{IconKind, render_icon};
+use crate::ui::text_input::TextInput;
 
 pub type CachedRasterImage = Result<(Arc<RenderImage>, f32, f32), String>;
 
@@ -46,6 +49,8 @@ pub enum TraceAction {
     CycleSpeed,
     SetStep(usize),
 }
+
+type BeginProseEdit = dyn Fn(Range<usize>, String, &mut gpui::Window, &mut gpui::App) + Send + Sync;
 
 #[derive(Clone)]
 pub struct ReaderCallbacks {
@@ -84,6 +89,8 @@ pub struct ReaderCallbacks {
         Option<Arc<dyn Fn(usize, TraceAction, &mut gpui::Window, &mut gpui::App) + Send + Sync>>,
     pub on_toggle_checkbox:
         Option<Arc<dyn Fn(usize, &mut gpui::Window, &mut gpui::App) + Send + Sync>>,
+    pub prose_input: Option<(Range<usize>, gpui::Entity<TextInput>)>,
+    pub on_begin_prose_edit: Option<Arc<BeginProseEdit>>,
 }
 
 impl Default for ReaderCallbacks {
@@ -109,6 +116,8 @@ impl Default for ReaderCallbacks {
             on_jump_block: None,
             on_trace_action: None,
             on_toggle_checkbox: None,
+            prose_input: None,
+            on_begin_prose_edit: None,
         }
     }
 }
@@ -765,7 +774,7 @@ fn render_block(
     let lh = gpui::relative(typography.line_height as f32);
     let font_fam = typography.font_family.as_str();
     match block {
-        Block::Heading { level, inlines, .. } => {
+        Block::Heading { level, inlines, source_range, .. } => {
             let (scale, top_pad, bot_pad) = match level {
                 1 => (1.85, 4.0, 12.0),
                 2 => (1.42, 36.0, 12.0),
@@ -779,8 +788,9 @@ fn render_block(
                 .text_size(base_font * scale)
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(body_text_color)
-                .child(render_inlines_with_math(
+                .child(render_prose(
                     inlines,
+                    source_range,
                     cache,
                     body_text_color,
                     FontWeight::SEMIBOLD,
@@ -790,7 +800,7 @@ fn render_block(
                 ))
                 .into_any_element()
         }
-        Block::Paragraph { inlines, .. } => {
+        Block::Paragraph { inlines, source_range } => {
             if inlines.len() == 1
                 && let Inline::Image { alt, src } = &inlines[0]
             {
@@ -800,8 +810,9 @@ fn render_block(
                 .text_size(base_font)
                 .line_height(lh)
                 .text_color(body_text_color)
-                .child(render_inlines_with_math(
+                .child(render_prose(
                     inlines,
+                    source_range,
                     cache,
                     body_text_color,
                     FontWeight::NORMAL,
@@ -2290,6 +2301,97 @@ fn has_interactive_or_math_inlines(inlines: &[Inline]) -> bool {
             Inline::MathInline(_) | Inline::Link { .. } | Inline::FootnoteRef(_) | Inline::Code(_)
         )
     })
+}
+
+fn render_prose(
+    inlines: &[Inline],
+    source_range: &Range<usize>,
+    cache: &TypesetDocumentCache,
+    color: Hsla,
+    weight: FontWeight,
+    family: &str,
+    theme: &GraphiteTheme,
+    callbacks: &ReaderCallbacks,
+) -> AnyElement {
+    if let Some((range, input)) = &callbacks.prose_input
+        && range == source_range
+    {
+        return ProseInput {
+            input: input.clone(),
+            color,
+            weight,
+            family: family.to_owned(),
+        }
+        .into_any_element();
+    }
+    let content = render_inlines_with_math(inlines, cache, color, weight, family, theme, callbacks);
+    div()
+        .when_some(
+            callbacks.on_begin_prose_edit.as_ref().zip(match inlines {
+                [Inline::Text(text)] => Some(text),
+                _ => None,
+            }),
+            |el, (begin, text)| {
+                let begin = Arc::clone(begin);
+                let range = source_range.clone();
+                let text = text.clone();
+                el.cursor(gpui::CursorStyle::IBeam).on_mouse_down(
+                    MouseButton::Left,
+                    move |_, window, cx| {
+                        begin(range.clone(), text.clone(), window, cx);
+                    },
+                )
+            },
+        )
+        .child(content)
+        .into_any_element()
+}
+
+#[derive(IntoElement)]
+struct ProseInput {
+    input: gpui::Entity<TextInput>,
+    color: Hsla,
+    weight: FontWeight,
+    family: String,
+}
+
+impl gpui::RenderOnce for ProseInput {
+    fn render(self, _window: &mut gpui::Window, cx: &mut gpui::App) -> impl IntoElement {
+        let input = self.input.read(cx);
+        let focus = input.focus_handle.clone();
+        let text = if input.text().is_empty() {
+            "\u{200b}"
+        } else {
+            input.text()
+        };
+        let styled =
+            StyledText::new(SharedString::from(text.to_owned())).with_runs(vec![TextRun {
+                len: text.len(),
+                font: Font {
+                    family: self.family.into(),
+                    weight: self.weight,
+                    ..Font::default()
+                },
+                color: self.color,
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            }]);
+        let keys = self.input.clone();
+        div()
+            .track_focus(&focus)
+            .key_context("TextInput")
+            .cursor(gpui::CursorStyle::IBeam)
+            .on_key_down(move |event, window, cx| {
+                keys.update(cx, |input, cx| {
+                    input.handle_rendered_key_down(event, window, cx)
+                });
+            })
+            .child(EditableProse {
+                input: self.input,
+                styled,
+            })
+    }
 }
 
 fn render_inlines_with_math(
