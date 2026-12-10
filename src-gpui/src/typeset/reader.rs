@@ -31,6 +31,9 @@ use crate::ui::text_input::TextInput;
 
 pub type CachedRasterImage = Result<(Arc<RenderImage>, f32, f32), String>;
 
+const READER_BLOCK_GAP: f32 = 14.0;
+const READER_CONTENT_INSET: f32 = 24.0;
+
 const READER_CARD_BG: u32 = 0x121418;
 const READER_HEADER_BG: u32 = 0x16181d;
 const READER_TABLE_HEADER_BG: u32 = 0x16181d;
@@ -239,7 +242,7 @@ impl TypesetDocumentCache {
         let bottom_pad = if ix + 1 >= total {
             scale_px(36.0, ui_scale)
         } else {
-            scale_px(14.0, ui_scale)
+            scale_px(READER_BLOCK_GAP, ui_scale)
         };
 
         let block_row = div()
@@ -249,8 +252,7 @@ impl TypesetDocumentCache {
             .w_full()
             .max_w(px(max_w))
             .font_family(typography.font_family.clone())
-            .px(scale_px(10.0, ui_scale))
-            .py(scale_px(4.0, ui_scale))
+            .px(scale_px(READER_CONTENT_INSET, ui_scale))
             .rounded(px(6.0))
             .child(inner);
 
@@ -596,10 +598,10 @@ pub fn render_document_blocks_cached(
         .max_w(px(max_w))
         .mx_auto()
         .py(scale_px(28.0, ui_scale))
-        .px(scale_px(24.0, ui_scale))
+        .px(scale_px(READER_CONTENT_INSET, ui_scale))
         .flex()
         .flex_col()
-        .gap(scale_px(16.0, ui_scale));
+        .gap(scale_px(READER_BLOCK_GAP, ui_scale));
 
     for block in &doc.blocks {
         container = container.child(render_block(
@@ -776,11 +778,11 @@ fn render_block(
     match block {
         Block::Heading { level, inlines, source_range, .. } => {
             let (scale, top_pad, bot_pad) = match level {
-                1 => (1.85, 4.0, 12.0),
-                2 => (1.42, 36.0, 12.0),
-                3 => (1.20, 22.0, 10.0),
-                4 => (1.08, 12.0, 6.0),
-                _ => (1.0, 8.0, 4.0),
+                1 => (1.85, 4.0, 8.0),
+                2 => (1.42, 22.0, 4.0),
+                3 => (1.20, 14.0, 3.0),
+                4 => (1.08, 10.0, 2.0),
+                _ => (1.0, 8.0, 2.0),
             };
             div()
                 .pt(scale_px(top_pad, ui_scale))
