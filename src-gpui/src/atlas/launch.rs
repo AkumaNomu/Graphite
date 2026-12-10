@@ -6,12 +6,20 @@ use gpui::{
 use serde::{Deserialize, Serialize};
 
 use crate::app::theme::{GraphiteTheme, scale_px};
-use crate::ui::brand::render_graphite_lockup;
+use crate::ui::brand::{render_ambient_spotlight, render_graphite_isometric_lockup};
 use crate::ui::controls::{error_banner, icon_button};
 use crate::ui::icons::{IconKind, render_icon};
 use crate::ui::text_input::{TextInput, render_input_box};
 
 const MAX_RECENT_VAULTS: usize = 10;
+
+fn display_vault_name(name: &str) -> String {
+    if name.eq_ignore_ascii_case("Polebook") {
+        "L'Pole".to_string()
+    } else {
+        name.to_string()
+    }
+}
 
 struct LaunchTooltip(&'static str);
 
@@ -86,7 +94,9 @@ pub fn load_recent_vaults(store_path: &std::path::Path) -> Vec<RecentVault> {
             .and_then(|value| value.get("name")?.as_str().map(str::to_owned))
             .filter(|name| !name.trim().is_empty());
         if let Some(name) = manifest_name {
-            vault.name = name;
+            vault.name = display_vault_name(&name);
+        } else {
+            vault.name = display_vault_name(&vault.name);
         }
         if unique.iter().all(|existing| existing.path != vault.path) {
             unique.push(vault);
@@ -139,7 +149,7 @@ pub fn remember_recent_vault(
     vaults.insert(
         0,
         RecentVault {
-            name: name.to_string(),
+            name: display_vault_name(name),
             path,
         },
     );
@@ -190,15 +200,15 @@ pub fn render_launch_screen(
     on_cancel_rename: impl Fn(&mut Window, &mut App) + 'static + Clone,
 ) -> AnyElement {
     let recent_rows = recent_vaults.iter().map(|vault| {
-        let open = on_open_recent.clone();
+        let open_name = on_open_recent.clone();
         let remove = on_remove_recent.clone();
         let begin_rename = on_begin_rename.clone();
         let save_rename = on_save_rename.clone();
         let cancel_rename = on_cancel_rename.clone();
-        let open_path = vault.path.clone();
         let remove_path = vault.path.clone();
         let rename_path_owned = vault.path.clone();
         let save_path = vault.path.clone();
+        let name_path = vault.path.clone();
         let is_renaming = rename_path == Some(vault.path.as_str());
         let name = if is_renaming {
             div()
@@ -212,8 +222,9 @@ pub fn render_launch_screen(
                 .id(format!("recent-name-{}", vault.path))
                 .flex_1()
                 .min_w_0()
-                .text_size(scale_px(13.0, ui_scale))
+                .text_size(scale_px(15.0, ui_scale))
                 .text_color(theme.text_primary)
+                .font_weight(gpui::FontWeight::SEMIBOLD)
                 .child(vault.name.clone())
                 .into_any_element()
         };
@@ -232,6 +243,7 @@ pub fn render_launch_screen(
                         ui_scale,
                     )
                     .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                        cx.stop_propagation();
                         if !loading {
                             save_rename(save_path.clone(), window, cx);
                         }
@@ -247,6 +259,7 @@ pub fn render_launch_screen(
                         ui_scale,
                     )
                     .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                        cx.stop_propagation();
                         cancel_rename(window, cx);
                     }),
                 )
@@ -262,25 +275,13 @@ pub fn render_launch_screen(
                     ui_scale,
                 )
                 .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                    cx.stop_propagation();
                     if !loading {
                         begin_rename(rename_path_owned.clone(), current_name.clone(), window, cx);
                     }
                 }),
             )
         };
-        let open_control = launch_icon_button(
-            format!("recent-open-{}", vault.path),
-            "Open vault",
-            IconKind::Folder,
-            theme.text_secondary,
-            theme,
-            ui_scale,
-        )
-        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-            if !loading {
-                open(open_path.clone(), window, cx);
-            }
-        });
         let remove_control = launch_icon_button(
             format!("recent-remove-{}", vault.path),
             "Remove suggestion",
@@ -290,46 +291,68 @@ pub fn render_launch_screen(
             ui_scale,
         )
         .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+            cx.stop_propagation();
             if !loading {
                 remove(remove_path.clone(), window, cx);
             }
         });
+        let directory_path = div()
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .text_ellipsis()
+            .text_size(scale_px(10.5, ui_scale))
+            .text_color(theme.text_muted)
+            .child(vault.path.clone());
+        let name_area = if is_renaming {
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(scale_px(1.0, ui_scale))
+                .child(name)
+                .child(directory_path)
+                .into_any_element()
+        } else {
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(scale_px(1.0, ui_scale))
+                .rounded(px(4.0))
+                .child(name)
+                .child(directory_path)
+                .into_any_element()
+        };
         div()
+            .id(format!("recent-vault-open-{}", vault.path))
             .flex()
             .items_center()
             .justify_between()
-            .gap(scale_px(10.0, ui_scale))
+            .gap(scale_px(8.0, ui_scale))
+            .px(scale_px(10.0, ui_scale))
             .py(scale_px(8.0, ui_scale))
-            .border_b_1()
+            .rounded(px(6.0))
+            .cursor_pointer()
+            .bg(theme.bg_surface)
+            .border_1()
             .border_color(theme.border_subtle)
+            .hover(|s| s.border_color(theme.border_strong).bg(theme.bg_elevated))
+            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                if !loading && !is_renaming {
+                    open_name(name_path.clone(), window, cx);
+                }
+            })
+            .child(name_area)
             .child(
                 div()
-                    .flex_1()
-                    .min_w_0()
                     .flex()
-                    .flex_col()
+                    .items_center()
                     .gap(scale_px(4.0, ui_scale))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(scale_px(4.0, ui_scale))
-                            .child(name)
-                            .child(edit_controls),
-                    )
-                    .child(
-                        div()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .text_size(scale_px(10.5, ui_scale))
-                            .text_color(theme.text_muted)
-                            .child(vault.path.clone()),
-                    ),
+                    .child(edit_controls)
+                    .when(!is_renaming, |actions| actions.child(remove_control)),
             )
-            .when(!is_renaming, |row| {
-                row.child(open_control).child(remove_control)
-            })
     });
 
     let open_button = launch_icon_button(
@@ -369,7 +392,10 @@ pub fn render_launch_screen(
 
     div()
         .size_full()
+        .relative()
         .bg(theme.bg_canvas)
+        .child(crate::ui::background::dotted_background(theme.bg_canvas))
+        .child(render_ambient_spotlight())
         .flex()
         .items_center()
         .justify_center()
@@ -380,29 +406,9 @@ pub fn render_launch_screen(
                 .flex()
                 .flex_col()
                 .gap(scale_px(18.0, ui_scale))
-                .child(
-                    div()
-                        .w_full()
-                        .flex()
-                        .justify_center()
-                        .child(render_graphite_lockup(
-                            scale_px(40.0, ui_scale),
-                            theme.text_primary,
-                        )),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(scale_px(12.0, ui_scale))
-                        .child(
-                            div()
-                                .text_size(scale_px(13.0, ui_scale))
-                                .text_color(theme.text_secondary)
-                                .child("Local vaults"),
-                        ),
-                )
+                .child(div().w_full().flex().justify_center().child(
+                    render_graphite_isometric_lockup(scale_px(108.0, ui_scale), theme.text_primary),
+                ))
                 .when_some(error, |el, msg| {
                     el.child(error_banner("Could not open vault", msg, theme, ui_scale))
                 })
@@ -413,8 +419,6 @@ pub fn render_launch_screen(
                     el.child(
                         div()
                             .py(scale_px(12.0, ui_scale))
-                            .border_t_1()
-                            .border_color(theme.border_subtle)
                             .text_size(scale_px(12.0, ui_scale))
                             .text_color(theme.text_muted)
                             .child("No recent vaults."),
@@ -426,6 +430,7 @@ pub fn render_launch_screen(
                             .id("recent-vault-list")
                             .flex()
                             .flex_col()
+                            .gap(scale_px(8.0, ui_scale))
                             .children(recent_rows),
                     )
                 })
@@ -436,8 +441,6 @@ pub fn render_launch_screen(
                         .justify_center()
                         .gap(scale_px(10.0, ui_scale))
                         .pt(scale_px(14.0, ui_scale))
-                        .border_t_1()
-                        .border_color(theme.border_subtle)
                         .child(open_button)
                         .child(new_button),
                 ),
@@ -462,6 +465,7 @@ mod tests {
 
     #[test]
     fn recent_vaults_are_ordered_and_removable_without_deleting_folders() {
+        assert_eq!(display_vault_name("Polebook"), "L'Pole");
         let root = isolated_dir();
         let config = root.join("config");
         let first = root.join("first-vault");

@@ -4,6 +4,9 @@
   "id": "polebook",
   "name": "Polebook (L’Pole)",
   "description": "Complete blueprint vault for the Polebook campus platform (sourced from Lpole): catch-all routes, discovery, events, profiles, auth, moderation, mobile API, data models, and project skills.",
-  "platforms": ["web", "mobile"],
+  "platforms": [
+    "web",
+    "mobile"
+  ],
   "entry": "page:home"
 }

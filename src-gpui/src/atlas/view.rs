@@ -16,7 +16,7 @@ use crate::atlas::component_editor::ComponentEditorTab;
 use crate::atlas::design::{
     collect_token_map, design_color, design_preview_fields, is_design_resource, resolve_token_value, token_alias,
 };
-use crate::atlas::diagnostics::collect_atlas_diagnostics;
+use crate::atlas::diagnostics::{DiagnosticSeverity, collect_atlas_diagnostics};
 use crate::atlas::gestures::ActiveGesture;
 use crate::atlas::inspector::{InspectorContext, render_inspector_panel};
 use crate::atlas::launch::render_launch_screen;
@@ -90,6 +90,10 @@ impl Render for AtlasWorkspace {
         }
 
         if self.snapshot.is_none() {
+            let this_anim = cx.entity().clone();
+            window.on_next_frame(move |_, cx| {
+                this_anim.update(cx, |_, cx| cx.notify());
+            });
             let loading = self.loading;
             let err = self.error.clone();
             let rename_error = self.recent_vault_error.clone();
@@ -187,13 +191,388 @@ impl Render for AtlasWorkspace {
                 }))
                 .flex()
                 .flex_col()
-                .p(scale_px(10.0, ui_scale))
-                .gap(scale_px(8.0, ui_scale))
+                .p(scale_px(12.0, ui_scale))
+                .gap(scale_px(14.0, ui_scale))
+                .child(render_input_box(&self.rail_search, &theme))
                 .child(
                     div()
+                        .flex_shrink_0()
+                        .flex()
+                        .flex_col()
+                        .gap(scale_px(2.0, ui_scale))
+                        .child(
+                            div()
+                                .px(scale_px(8.0, ui_scale))
+                                .text_size(scale_px(11.0, ui_scale))
+                                .text_color(theme.text_secondary)
+                                .child("Show on board"),
+                        )
+                        .children(BOARD_LAYERS.into_iter().map(|(id, label, layer)| {
+                            let checked = *layer(&mut preferences);
+                            div()
+                                .id(id)
+                                .px(scale_px(8.0, ui_scale))
+                                .h(scale_px(30.0, ui_scale))
+                                .flex()
+                                .items_center()
+                                .gap(scale_px(8.0, ui_scale))
+                                .rounded(px(4.0))
+                                .cursor_pointer()
+                                .text_size(scale_px(12.0, ui_scale))
+                                .text_color(theme.text_primary)
+                                .hover(|s| s.bg(theme.bg_subtle))
+                                .child(
+                                    div()
+                                        .size(scale_px(14.0, ui_scale))
+                                        .border_1()
+                                        .border_color(theme.border_strong)
+                                        .rounded(px(3.0))
+                                        .when(checked, |el| {
+                                            el.bg(theme.accent).child(render_icon(
+                                                IconKind::Check,
+                                                scale_px(12.0, ui_scale),
+                                                theme.accent_contrast,
+                                            ))
+                                        }),
+                                )
+                                .child(label)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.toggle_board_layer(layer, cx);
+                                }))
+                        })),
+                )
+                .child(
+                    div()
+                        .id("atlas-rail-scroll")
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .flex()
+                        .flex_col()
+                        .gap(scale_px(8.0, ui_scale))
+                        .when(self.rail_mode == RailMode::Resources, |el| {
+                            let rail_query = self.rail_search.read(cx).text();
+                            let filtered = filter_resources(&snap.resources, rail_query, None);
+
+                            #[derive(Clone)]
+                            enum RailRow {
+                                Header(String, usize, bool),
+                                Item {
+                                    id: String,
+                                    name: String,
+                                    detail: String,
+                                    badge: String,
+                                    accent: gpui::Hsla,
+                                },
+                            }
+
+                            let mut rows: Vec<RailRow> = Vec::new();
+                            let groups: [(&str, &[&str]); 5] = [
+                                ("PAGES", &["page"]),
+                                ("COMPONENTS", &["component"]),
+                                ("DATA & API", &["data", "model", "endpoint", "state", "flow"]),
+                                ("DESIGN & ASSETS", &["token", "tokens", "theme", "asset"]),
+                                ("DOCS & REQS", &["documentation", "requirement", "relationship"]),
+                            ];
+
+                            let entry_id = snap.entry.as_deref();
+                            for (group_label, kinds) in groups {
+                                let members: Vec<_> = filtered
+                                    .iter()
+                                    .filter(|r| kinds.contains(&r.kind.as_str()))
+                                    .collect();
+                                if members.is_empty() {
+                                    continue;
+                                }
+                                let collapsed = self.collapsed_rail_groups.contains(group_label);
+                                rows.push(RailRow::Header(
+                                    group_label.to_string(),
+                                    members.len(),
+                                    collapsed,
+                                ));
+                                if collapsed {
+                                    continue;
+                                }
+                                for res in members {
+                                    let accent = match res.kind.as_str() {
+                                        "page" | "component" => theme.accent,
+                                        "data" | "model" | "endpoint" | "state" | "flow" => {
+                                            gpui::rgb(0xf59e0b).into()
+                                        }
+                                        "token" | "tokens" | "theme" => gpui::rgb(0xa78bfa).into(),
+                                        "asset" => gpui::rgb(0x22c55e).into(),
+                                        _ => theme.text_muted,
+                                    };
+                                    let is_entry = entry_id == Some(res.identity.as_str());
+                                    let badge = if is_entry {
+                                        "ENTRY"
+                                    } else {
+                                        match res.kind.as_str() {
+                                            "page" => "PAGE",
+                                            "component" => "COMP",
+                                            "data" => "DATA",
+                                            "model" => "MODEL",
+                                            "endpoint" => "API",
+                                            "state" => "STATE",
+                                            "flow" => "FLOW",
+                                            "token" | "tokens" | "theme" => "TOKEN",
+                                            "asset" => "ASSET",
+                                            "documentation" => "DOC",
+                                            "requirement" => "REQ",
+                                            "relationship" => "LINK",
+                                            _ => "ITEM",
+                                        }
+                                    }
+                                    .to_string();
+                                    let detail = if res.kind == "page" {
+                                        res.value
+                                            .get("route")
+                                            .and_then(|v| v.as_str())
+                                            .unwrap_or("overlay")
+                                            .to_string()
+                                    } else {
+                                        res.relative_path.clone()
+                                    };
+                                    rows.push(RailRow::Item {
+                                        id: res.identity.clone(),
+                                        name: res.name.clone(),
+                                        detail,
+                                        badge,
+                                        accent,
+                                    });
+                                }
+                            }
+
+                            let selected = self.selected.clone();
+                            let handle = this_sel.clone();
+                            let group_handle = this_sel.clone();
+                            let list_theme = theme.clone();
+                            let count = rows.len();
+                            el.child(
+                                uniform_list(
+                                    "atlas-resource-list",
+                                    count,
+                                    move |range, _window, _cx| {
+                                        range
+                                            .map(|index| match &rows[index] {
+                                                RailRow::Header(title, n, collapsed) => {
+                                                    let group_key = title.clone();
+                                                    let toggle_handle = group_handle.clone();
+                                                    div()
+                                                        .id(gpui::SharedString::from(format!(
+                                                            "rail-group-{group_key}"
+                                                        )))
+                                                        .w_full()
+                                                        .h(scale_px(32.0, ui_scale))
+                                                        .px(scale_px(6.0, ui_scale))
+                                                        .mt(px(10.0))
+                                                        .rounded(px(4.0))
+                                                        .border_b_1()
+                                                        .border_color(list_theme.border_subtle)
+                                                        .cursor_pointer()
+                                                        .hover(|s| s.bg(list_theme.bg_subtle))
+                                                        .flex()
+                                                        .items_center()
+                                                        .justify_between()
+                                                        .gap(px(6.0))
+                                                        .text_size(scale_px(10.0, ui_scale))
+                                                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                                                        .text_color(list_theme.text_muted)
+                                                        .on_mouse_down(
+                                                            MouseButton::Left,
+                                                            move |_, _, cx| {
+                                                                toggle_handle.update(cx, |ws, cx| {
+                                                                    if !ws
+                                                                        .collapsed_rail_groups
+                                                                        .remove(&group_key)
+                                                                    {
+                                                                        ws.collapsed_rail_groups
+                                                                            .insert(
+                                                                                group_key.clone(),
+                                                                            );
+                                                                    }
+                                                                    cx.notify();
+                                                                });
+                                                            },
+                                                        )
+                                                        .child(render_icon(
+                                                            if *collapsed {
+                                                                IconKind::ChevronRight
+                                                            } else {
+                                                                IconKind::ChevronDown
+                                                            },
+                                                            scale_px(12.0, ui_scale),
+                                                            list_theme.text_muted,
+                                                        ))
+                                                        .child(
+                                                            div()
+                                                                .flex_1()
+                                                                .min_w_0()
+                                                                .child(title.clone()),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .min_w(px(20.0))
+                                                                .px(px(5.0))
+                                                                .py(px(2.0))
+                                                                .rounded(px(4.0))
+                                                                .bg(list_theme.bg_subtle)
+                                                                .text_size(scale_px(9.0, ui_scale))
+                                                                .text_color(
+                                                                    list_theme.text_secondary,
+                                                                )
+                                                                .flex()
+                                                                .justify_center()
+                                                                .child(format!("{n}")),
+                                                        )
+                                                        .into_any_element()
+                                                }
+                                                RailRow::Item {
+                                                    id,
+                                                    name,
+                                                    detail,
+                                                    badge,
+                                                    accent,
+                                                } => {
+                                                    let id = id.clone();
+                                                    let is_sel = selected.contains(&id);
+                                                    let handle = handle.clone();
+                                                    div()
+                                                        .id(gpui::SharedString::from(format!(
+                                                            "rail-{index}-{id}"
+                                                        )))
+                                                        .w_full()
+                                                        .min_w_0()
+                                                        .h(scale_px(54.0, ui_scale))
+                                                        .px(scale_px(8.0, ui_scale))
+                                                        .py(px(6.0))
+                                                        .my(px(5.0))
+                                                        .rounded(px(4.0))
+                                                        .cursor_pointer()
+                                                        .flex()
+                                                        .items_center()
+                                                        .gap(px(8.0))
+                                                        .when(is_sel, |el| {
+                                                            el.bg(list_theme.accent_subtle)
+                                                                .border_l_2()
+                                                                .border_color(list_theme.accent)
+                                                        })
+                                                        .hover(|el| el.bg(list_theme.bg_subtle))
+                                                        .on_mouse_down(
+                                                            MouseButton::Left,
+                                                            move |_, _, cx| {
+                                                                handle.update(cx, |ws, cx| {
+                                                                    ws.select_and_focus_resource(
+                                                                        &id, true, cx,
+                                                                    );
+                                                                });
+                                                            },
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .w(px(3.0))
+                                                                .h(px(20.0))
+                                                                .rounded(px(2.0))
+                                                                .bg(*accent),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .flex_1()
+                                                                .min_w_0()
+                                                                .flex()
+                                                                .flex_col()
+                                                                .justify_center()
+                                                                .child(
+                                                                    div()
+                                                                        .w_full()
+                                                                        .min_w_0()
+                                                                        .flex()
+                                                                        .items_center()
+                                                                        .justify_between()
+                                                                        .gap(px(4.0))
+                                                                        .child(
+                                                                            div()
+                                                                                .flex_1()
+                                                                                .min_w_0()
+                                                                                .overflow_hidden()
+                                                                                .whitespace_nowrap()
+                                                                                .text_ellipsis()
+                                                                                .text_size(scale_px(
+                                                                                    12.0, ui_scale,
+                                                                                ))
+                                                                                .text_color(
+                                                                                    list_theme
+                                                                                        .text_primary,
+                                                                                )
+                                                                                .child(name.clone()),
+                                                                        )
+                                                                        .child(
+                                                                            div()
+                                                                                .flex_shrink_0()
+                                                                                .px(px(4.0))
+                                                                                .py(px(1.0))
+                                                                                .rounded(px(3.0))
+                                                                                .bg(list_theme
+                                                                                    .bg_canvas)
+                                                                                .text_size(scale_px(
+                                                                                    9.0, ui_scale,
+                                                                                ))
+                                                                                .text_color(*accent)
+                                                                                .child(badge.clone()),
+                                                                        ),
+                                                                )
+                                                                .child(
+                                                                    div()
+                                                                        .w_full()
+                                                                        .min_w_0()
+                                                                        .overflow_hidden()
+                                                                        .whitespace_nowrap()
+                                                                        .text_ellipsis()
+                                                                        .text_size(scale_px(
+                                                                            10.0, ui_scale,
+                                                                        ))
+                                                                        .text_color(
+                                                                            list_theme.text_muted,
+                                                                        )
+                                                                        .child(detail.clone()),
+                                                                ),
+                                                        )
+                                                        .into_any_element()
+                                                }
+                                            })
+                                            .collect::<Vec<_>>()
+                                    },
+                                )
+                                .flex_1()
+                                .min_h_0()
+                                .w_full(),
+                            )
+                        })
+                        .when(self.rail_mode == RailMode::Diagnostics, |el| {
+                            el.children(diag_items.iter().take(40).map(|d| {
+                                let color = if d.severity == DiagnosticSeverity::Error {
+                                    theme.status_error
+                                } else {
+                                    theme.status_warning
+                                };
+                                div()
+                                    .p(scale_px(6.0, ui_scale))
+                                    .rounded(px(4.0))
+                                    .bg(theme.bg_elevated)
+                                    .text_size(scale_px(11.0, ui_scale))
+                                    .text_color(color)
+                                    .child(format!("{}: {}", d.code, d.message))
+                            }))
+                        }),
+                )
+                .child(
+                    div()
+                        .pt(scale_px(8.0, ui_scale))
+                        .border_t_1()
+                        .border_color(theme.border_subtle)
                         .flex()
                         .items_center()
-                        .gap(scale_px(4.0, ui_scale))
+                        .gap(scale_px(6.0, ui_scale))
                         .child(
                             icon_button(
                                 "rail-tab-resources",
@@ -246,398 +625,6 @@ impl Render for AtlasWorkspace {
                                 },
                             ),
                         ),
-                )
-                .child(render_input_box(&self.rail_search, &theme))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(scale_px(4.0, ui_scale))
-                        .child(
-                            div()
-                                .id("rail-add-page")
-                                .flex_1()
-                                .px(scale_px(6.0, ui_scale))
-                                .py(scale_px(4.0, ui_scale))
-                                .rounded(px(4.0))
-                                .bg(theme.bg_elevated)
-                                .border_1()
-                                .border_color(theme.border_subtle)
-                                .cursor_pointer()
-                                .hover(|s| s.bg(theme.bg_subtle).border_color(theme.border_strong))
-                                .text_size(scale_px(11.0, ui_scale))
-                                .text_color(theme.text_primary)
-                                .child("+ Page")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.create_page(cx);
-                                })),
-                        )
-                        .child(
-                            div()
-                                .id("rail-add-component")
-                                .flex_1()
-                                .px(scale_px(6.0, ui_scale))
-                                .py(scale_px(4.0, ui_scale))
-                                .rounded(px(4.0))
-                                .bg(theme.bg_elevated)
-                                .border_1()
-                                .border_color(theme.border_subtle)
-                                .cursor_pointer()
-                                .hover(|s| s.bg(theme.bg_subtle).border_color(theme.border_strong))
-                                .text_size(scale_px(11.0, ui_scale))
-                                .text_color(theme.text_primary)
-                                .child("+ Component")
-                                .on_click(cx.listener(|this, _, _, cx| this.create_component(cx))),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .gap(px(4.0))
-                        .children(
-                            [
-                                (None, "All"),
-                                (Some("page"), "Pages"),
-                                (Some("component"), "Components"),
-                                (Some("data"), "Data"),
-                                (Some("token"), "Design"),
-                                (Some("asset"), "Assets"),
-                                (Some("documentation"), "Docs"),
-                            ]
-                            .into_iter()
-                            .map(|(kind_opt, label)| {
-                                let active = self.rail_kind_filter.as_deref() == kind_opt;
-                                let next_kind = kind_opt.map(str::to_string);
-                                div()
-                                    .id(gpui::SharedString::from(format!("rail-flt-{label}")))
-                                    .px(px(6.0))
-                                    .py(px(2.0))
-                                    .rounded(px(4.0))
-                                    .cursor_pointer()
-                                    .when(active, |el| {
-                                        el.bg(theme.accent_subtle)
-                                            .border_1()
-                                            .border_color(theme.accent)
-                                    })
-                                    .when(!active, |el| {
-                                        el.bg(theme.bg_canvas)
-                                            .border_1()
-                                            .border_color(theme.border_subtle)
-                                    })
-                                    .hover(|s| s.bg(theme.bg_subtle))
-                                    .text_size(scale_px(10.5, ui_scale))
-                                    .text_color(if active {
-                                        theme.accent_hover
-                                    } else {
-                                        theme.text_secondary
-                                    })
-                                    .child(label)
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.rail_kind_filter = next_kind.clone();
-                                        cx.notify();
-                                    }))
-                            }),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .flex()
-                        .flex_col()
-                        .gap(scale_px(2.0, ui_scale))
-                        .child(
-                            div()
-                                .px(scale_px(8.0, ui_scale))
-                                .text_size(scale_px(11.0, ui_scale))
-                                .text_color(theme.text_secondary)
-                                .child("Show on board"),
-                        )
-                        .children(BOARD_LAYERS.into_iter().map(|(id, label, layer)| {
-                            let checked = *layer(&mut preferences);
-                            div()
-                                .id(id)
-                                .px(scale_px(8.0, ui_scale))
-                                .h(scale_px(24.0, ui_scale))
-                                .flex()
-                                .items_center()
-                                .gap(scale_px(8.0, ui_scale))
-                                .rounded(px(4.0))
-                                .cursor_pointer()
-                                .text_size(scale_px(12.0, ui_scale))
-                                .text_color(theme.text_primary)
-                                .hover(|s| s.bg(theme.bg_subtle))
-                                .child(
-                                    div()
-                                        .size(scale_px(14.0, ui_scale))
-                                        .border_1()
-                                        .border_color(theme.border_strong)
-                                        .rounded(px(3.0))
-                                        .when(checked, |el| {
-                                            el.bg(theme.accent).child(render_icon(
-                                                IconKind::Check,
-                                                scale_px(12.0, ui_scale),
-                                                theme.accent_contrast,
-                                            ))
-                                        }),
-                                )
-                                .child(label)
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.toggle_board_layer(layer, cx);
-                                }))
-                        })),
-                )
-                .child(
-                    div()
-                        .id("atlas-rail-scroll")
-                        .flex_1()
-                        .min_h_0()
-                        .overflow_y_scroll()
-                        .flex()
-                        .flex_col()
-                        .gap(px(2.0))
-                        .when(self.rail_mode == RailMode::Resources, |el| {
-                            let rail_query = self.rail_search.read(cx).text();
-                            let kind_filter = self.rail_kind_filter.as_deref();
-                            let matches_filter = |kind: &str| -> bool {
-                                match kind_filter {
-                                    None => true,
-                                    Some("data") => matches!(
-                                        kind,
-                                        "data" | "model" | "endpoint" | "state" | "flow"
-                                    ),
-                                    Some("token") => {
-                                        matches!(kind, "token" | "tokens" | "theme")
-                                    }
-                                    Some("documentation") => matches!(
-                                        kind,
-                                        "documentation" | "requirement" | "relationship"
-                                    ),
-                                    Some(k) => kind == k,
-                                }
-                            };
-                            let filtered: Vec<_> = filter_resources(&snap.resources, rail_query, None)
-                                .into_iter()
-                                .filter(|r| matches_filter(&r.kind))
-                                .collect();
-
-                            #[derive(Clone)]
-                            enum RailRow {
-                                Header(String, usize),
-                                Item {
-                                    id: String,
-                                    name: String,
-                                    detail: String,
-                                    badge: String,
-                                    accent: gpui::Hsla,
-                                },
-                            }
-
-                            let mut rows: Vec<RailRow> = Vec::new();
-                            let groups: [(&str, &[&str]); 5] = [
-                                ("PAGES", &["page"]),
-                                ("COMPONENTS", &["component"]),
-                                ("DATA & API", &["data", "model", "endpoint", "state", "flow"]),
-                                ("DESIGN & ASSETS", &["token", "tokens", "theme", "asset"]),
-                                ("DOCS & REQS", &["documentation", "requirement", "relationship"]),
-                            ];
-
-                            let entry_id = snap.entry.as_deref();
-                            for (group_label, kinds) in groups {
-                                let members: Vec<_> = filtered
-                                    .iter()
-                                    .filter(|r| kinds.contains(&r.kind.as_str()))
-                                    .collect();
-                                if members.is_empty() {
-                                    continue;
-                                }
-                                rows.push(RailRow::Header(group_label.to_string(), members.len()));
-                                for res in members {
-                                    let accent = match res.kind.as_str() {
-                                        "page" => gpui::rgb(0x58a6ff).into(),
-                                        "component" => gpui::rgb(0x38bdf8).into(),
-                                        "data" | "model" | "endpoint" | "state" | "flow" => {
-                                            gpui::rgb(0xf59e0b).into()
-                                        }
-                                        "token" | "tokens" | "theme" => gpui::rgb(0xa78bfa).into(),
-                                        "asset" => gpui::rgb(0x22c55e).into(),
-                                        _ => theme.text_muted,
-                                    };
-                                    let is_entry = entry_id == Some(res.identity.as_str());
-                                    let badge = if is_entry {
-                                        "ENTRY".to_string()
-                                    } else {
-                                        res.kind.to_ascii_uppercase()
-                                    };
-                                    let detail = if res.kind == "page" {
-                                        res.value
-                                            .get("route")
-                                            .and_then(|v| v.as_str())
-                                            .unwrap_or("overlay")
-                                            .to_string()
-                                    } else {
-                                        res.relative_path.clone()
-                                    };
-                                    rows.push(RailRow::Item {
-                                        id: res.identity.clone(),
-                                        name: res.name.clone(),
-                                        detail,
-                                        badge,
-                                        accent,
-                                    });
-                                }
-                            }
-
-                            let selected = self.selected.clone();
-                            let handle = this_sel.clone();
-                            let list_theme = theme.clone();
-                            let count = rows.len();
-                            el.child(
-                                uniform_list(
-                                    "atlas-resource-list",
-                                    count,
-                                    move |range, _window, _cx| {
-                                        range
-                                            .map(|index| match &rows[index] {
-                                                RailRow::Header(title, n) => div()
-                                                    .h(scale_px(28.0, ui_scale))
-                                                    .px(scale_px(6.0, ui_scale))
-                                                    .mt(px(8.0))
-                                                    .border_b_1()
-                                                    .border_color(list_theme.border_subtle)
-                                                    .flex()
-                                                    .items_center()
-                                                    .justify_between()
-                                                    .text_size(scale_px(10.0, ui_scale))
-                                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                                    .text_color(list_theme.text_muted)
-                                                    .child(title.clone())
-                                                    .child(format!("{n}"))
-                                                    .into_any_element(),
-                                                RailRow::Item {
-                                                    id,
-                                                    name,
-                                                    detail,
-                                                    badge,
-                                                    accent,
-                                                } => {
-                                                    let id = id.clone();
-                                                    let is_sel = selected.contains(&id);
-                                                    let handle = handle.clone();
-                                                    div()
-                                                        .id(gpui::SharedString::from(format!(
-                                                            "rail-{index}-{id}"
-                                                        )))
-                                                        .h(scale_px(46.0, ui_scale))
-                                                        .px(scale_px(8.0, ui_scale))
-                                                        .py(px(4.0))
-                                                        .rounded(px(4.0))
-                                                        .cursor_pointer()
-                                                        .flex()
-                                                        .items_center()
-                                                        .gap(px(8.0))
-                                                        .when(is_sel, |el| {
-                                                            el.bg(list_theme.accent_subtle)
-                                                                .border_l_2()
-                                                                .border_color(list_theme.accent)
-                                                        })
-                                                        .hover(|el| el.bg(list_theme.bg_subtle))
-                                                        .on_mouse_down(
-                                                            MouseButton::Left,
-                                                            move |_, _, cx| {
-                                                                handle.update(cx, |ws, cx| {
-                                                                    ws.select_and_focus_resource(
-                                                                        &id, true, cx,
-                                                                    );
-                                                                });
-                                                            },
-                                                        )
-                                                        .child(
-                                                            div()
-                                                                .w(px(3.0))
-                                                                .h(px(20.0))
-                                                                .rounded(px(2.0))
-                                                                .bg(*accent),
-                                                        )
-                                                        .child(
-                                                            div()
-                                                                .flex_1()
-                                                                .min_w_0()
-                                                                .flex()
-                                                                .flex_col()
-                                                                .justify_center()
-                                                                .child(
-                                                                    div()
-                                                                        .flex()
-                                                                        .items_center()
-                                                                        .justify_between()
-                                                                        .gap(px(4.0))
-                                                                        .child(
-                                                                            div()
-                                                                                .flex_1()
-                                                                                .min_w_0()
-                                                                                .overflow_hidden()
-                                                                                .whitespace_nowrap()
-                                                                                .text_ellipsis()
-                                                                                .text_size(scale_px(
-                                                                                    12.0, ui_scale,
-                                                                                ))
-                                                                                .text_color(
-                                                                                    list_theme
-                                                                                        .text_primary,
-                                                                                )
-                                                                                .child(name.clone()),
-                                                                        )
-                                                                        .child(
-                                                                            div()
-                                                                                .px(px(4.0))
-                                                                                .py(px(1.0))
-                                                                                .rounded(px(3.0))
-                                                                                .bg(list_theme
-                                                                                    .bg_canvas)
-                                                                                .text_size(scale_px(
-                                                                                    9.0, ui_scale,
-                                                                                ))
-                                                                                .text_color(*accent)
-                                                                                .child(badge.clone()),
-                                                                        ),
-                                                                )
-                                                                .child(
-                                                                    div()
-                                                                        .overflow_hidden()
-                                                                        .whitespace_nowrap()
-                                                                        .text_ellipsis()
-                                                                        .text_size(scale_px(
-                                                                            10.0, ui_scale,
-                                                                        ))
-                                                                        .text_color(
-                                                                            list_theme.text_muted,
-                                                                        )
-                                                                        .child(detail.clone()),
-                                                                ),
-                                                        )
-                                                        .into_any_element()
-                                                }
-                                            })
-                                            .collect::<Vec<_>>()
-                                    },
-                                )
-                                .flex_1()
-                                .min_h_0()
-                                .w_full(),
-                            )
-                        })
-                        .when(self.rail_mode == RailMode::Diagnostics, |el| {
-                            el.children(diags.iter().take(40).map(|d| {
-                                div()
-                                    .p(scale_px(6.0, ui_scale))
-                                    .rounded(px(4.0))
-                                    .bg(theme.bg_elevated)
-                                    .text_size(scale_px(11.0, ui_scale))
-                                    .text_color(theme.status_warning)
-                                    .child(format!("{}: {}", d.code, d.message))
-                            }))
-                        }),
                 )
                 .into_any_element()
                 .into()
@@ -780,7 +767,7 @@ impl Render for AtlasWorkspace {
                             "atlas-select-tool",
                             render_icon(
                                 IconKind::Select,
-                                scale_px(12.0, ui_scale),
+                                icon_sz,
                                 if !self.pan_tool {
                                     active_icon
                                 } else {
@@ -793,6 +780,8 @@ impl Render for AtlasWorkspace {
                         )
                         .w(icon_hit)
                         .h(icon_hit)
+                        .tooltip(|_, cx| cx.new(|_| AtlasToolbarTooltip("Select (V)")).into())
+                        .tooltip_show_delay(Duration::ZERO)
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.set_pan_tool(false, cx);
                         })),
@@ -815,6 +804,8 @@ impl Render for AtlasWorkspace {
                         )
                         .w(icon_hit)
                         .h(icon_hit)
+                        .tooltip(|_, cx| cx.new(|_| AtlasToolbarTooltip("Pan (H)")).into())
+                        .tooltip_show_delay(Duration::ZERO)
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.set_pan_tool(true, cx);
                         })),
@@ -844,6 +835,8 @@ impl Render for AtlasWorkspace {
                         )
                         .w(icon_hit)
                         .h(icon_hit)
+                        .tooltip(|_, cx| cx.new(|_| AtlasToolbarTooltip("Show all layers")).into())
+                        .tooltip_show_delay(Duration::ZERO)
                         .on_mouse_down(
                             MouseButton::Left,
                             move |_, _, cx| {
@@ -858,7 +851,7 @@ impl Render for AtlasWorkspace {
                         icon_button(
                             "atlas-lens-pages",
                             render_icon(
-                                IconKind::Frame,
+                                IconKind::File,
                                 icon_sz,
                                 if self.lens == AtlasLens::Pages {
                                     active_icon
@@ -884,69 +877,6 @@ impl Render for AtlasWorkspace {
                     )
                     .child(
                         icon_button(
-                            "atlas-fit-btn",
-                            render_icon(IconKind::Maximize2, icon_sz, inactive_icon),
-                            false,
-                            &theme,
-                            ui_scale,
-                        )
-                        .w(icon_hit)
-                        .h(icon_hit)
-                        .tooltip(|_, cx| {
-                            gpui::AnyView::from(
-                                cx.new(|_| AtlasToolbarTooltip("Fit to screen (Shift+1)")),
-                            )
-                        })
-                        .tooltip_show_delay(Duration::ZERO)
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            move |_, _, cx| {
-                                this_fit.update(cx, |ws, cx| ws.fit_all_cards(cx));
-                            },
-                        ),
-                    )
-                    .child(
-                        icon_button(
-                            "atlas-center-selection",
-                            render_icon(IconKind::Crosshair, icon_sz, inactive_icon),
-                            false,
-                            &theme,
-                            ui_scale,
-                        )
-                        .w(icon_hit)
-                        .h(icon_hit)
-                        .tooltip(|_, cx| {
-                            gpui::AnyView::from(
-                                cx.new(|_| AtlasToolbarTooltip("Center selection (Shift+2)")),
-                            )
-                        })
-                        .tooltip_show_delay(Duration::ZERO)
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            move |_, _, cx| {
-                                this_center_selection.update(cx, |ws, cx| ws.center_selection(cx));
-                            },
-                        ),
-                    )
-                    .child(
-                        icon_button(
-                            "atlas-center-entry",
-                            render_icon(IconKind::Entry, icon_sz, inactive_icon),
-                            false,
-                            &theme,
-                            ui_scale,
-                        )
-                        .w(icon_hit)
-                        .h(icon_hit)
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            move |_, _, cx| {
-                                this_entry.update(cx, |ws, cx| ws.center_entry(cx));
-                            },
-                        ),
-                    )
-                    .child(
-                        icon_button(
                             "atlas-arrange-btn",
                             render_icon(IconKind::Arrange, icon_sz, inactive_icon),
                             false,
@@ -955,11 +885,58 @@ impl Render for AtlasWorkspace {
                         )
                         .w(icon_hit)
                         .h(icon_hit)
+                        .tooltip(|_, cx| cx.new(|_| AtlasToolbarTooltip("Arrange board")).into())
+                        .tooltip_show_delay(Duration::ZERO)
                         .on_mouse_down(
                             MouseButton::Left,
                             move |_, _, cx| {
                                 this_arrange.update(cx, |ws, cx| ws.arrange_board_async(cx));
                             },
+                        ),
+                    ),
+            )
+            .child(dock_divider())
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(scale_px(4.0, ui_scale))
+                    .child(
+                        icon_button(
+                            "atlas-toolbar-undo-btn",
+                            render_icon(IconKind::Undo, icon_sz, inactive_icon),
+                            false,
+                            &theme,
+                            ui_scale,
+                        )
+                        .w(icon_hit)
+                        .h(icon_hit)
+                        .tooltip(|_, cx| cx.new(|_| AtlasToolbarTooltip("Undo (Ctrl+Z)")).into())
+                        .tooltip_show_delay(Duration::ZERO)
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, _, cx| {
+                                this.undo_edit(cx);
+                            }),
+                        ),
+                    )
+                    .child(
+                        icon_button(
+                            "atlas-toolbar-redo-btn",
+                            render_icon(IconKind::Redo, icon_sz, inactive_icon),
+                            false,
+                            &theme,
+                            ui_scale,
+                        )
+                        .w(icon_hit)
+                        .h(icon_hit)
+                        .tooltip(|_, cx| cx.new(|_| AtlasToolbarTooltip("Redo (Ctrl+Y)")).into())
+                        .tooltip_show_delay(Duration::ZERO)
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, _, cx| {
+                                this.redo_edit(cx);
+                            }),
                         ),
                     ),
             );
@@ -978,6 +955,61 @@ impl Render for AtlasWorkspace {
             .gap(scale_px(2.0, ui_scale))
             .child(
                 icon_button(
+                    "atlas-fit-btn",
+                    render_icon(IconKind::Maximize2, icon_sz, inactive_icon),
+                    false,
+                    &theme,
+                    ui_scale,
+                )
+                .w(icon_hit)
+                .h(icon_hit)
+                .tooltip(|_, cx| {
+                    gpui::AnyView::from(cx.new(|_| AtlasToolbarTooltip("Fit to screen (Shift+1)")))
+                })
+                .tooltip_show_delay(Duration::ZERO)
+                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                    this_fit.update(cx, |ws, cx| ws.fit_all_cards(cx));
+                }),
+            )
+            .child(
+                icon_button(
+                    "atlas-center-selection",
+                    render_icon(IconKind::Crosshair, icon_sz, inactive_icon),
+                    false,
+                    &theme,
+                    ui_scale,
+                )
+                .w(icon_hit)
+                .h(icon_hit)
+                .tooltip(|_, cx| {
+                    gpui::AnyView::from(
+                        cx.new(|_| AtlasToolbarTooltip("Center selection (Shift+2)")),
+                    )
+                })
+                .tooltip_show_delay(Duration::ZERO)
+                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                    this_center_selection.update(cx, |ws, cx| ws.center_selection(cx));
+                }),
+            )
+            .child(
+                icon_button(
+                    "atlas-center-entry",
+                    render_icon(IconKind::Entry, icon_sz, inactive_icon),
+                    false,
+                    &theme,
+                    ui_scale,
+                )
+                .w(icon_hit)
+                .h(icon_hit)
+                .tooltip(|_, cx| cx.new(|_| AtlasToolbarTooltip("Center entry")).into())
+                .tooltip_show_delay(Duration::ZERO)
+                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                    this_entry.update(cx, |ws, cx| ws.center_entry(cx));
+                }),
+            )
+            .child(dock_divider())
+            .child(
+                icon_button(
                     "atlas-zoom-out",
                     render_icon(IconKind::ZoomOut, icon_sz, inactive_icon),
                     false,
@@ -986,6 +1018,8 @@ impl Render for AtlasWorkspace {
                 )
                 .w(icon_hit)
                 .h(icon_hit)
+                .tooltip(|_, cx| cx.new(|_| AtlasToolbarTooltip("Zoom out")).into())
+                .tooltip_show_delay(Duration::ZERO)
                 .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                     this_zoom_out.update(cx, |ws, cx| {
                         ws.viewport.zoom_around_screen_point(
@@ -1012,6 +1046,8 @@ impl Render for AtlasWorkspace {
                     .text_color(theme.text_primary)
                     .font_features(gpui::FontFeatures(Arc::new(vec![("tnum".into(), 1)])))
                     .child(format!("{:.0}%", self.viewport.zoom * 100.0))
+                    .tooltip(|_, cx| cx.new(|_| AtlasToolbarTooltip("Zoom presets")).into())
+                    .tooltip_show_delay(Duration::ZERO)
                     .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                         this_zoom_presets.update(cx, |ws, cx| {
                             ws.zoom_presets_open = !ws.zoom_presets_open;
@@ -1029,6 +1065,8 @@ impl Render for AtlasWorkspace {
                 )
                 .w(icon_hit)
                 .h(icon_hit)
+                .tooltip(|_, cx| cx.new(|_| AtlasToolbarTooltip("Zoom in")).into())
+                .tooltip_show_delay(Duration::ZERO)
                 .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                     this_zoom_in.update(cx, |ws, cx| {
                         ws.viewport.zoom_around_screen_point(
@@ -1063,14 +1101,16 @@ impl Render for AtlasWorkspace {
             .id("atlas-board-surface")
             .size_full()
             .on_mouse_move(cx.listener(|this, _ev: &MouseMoveEvent, _window, _cx| {
-                if this.pan_tool {
-                    let cursor = if matches!(this.gesture, ActiveGesture::Pan { .. }) {
+                let cursor = match this.gesture {
+                    ActiveGesture::Pan { .. } | ActiveGesture::DragCards { .. } => {
                         AtlasCursor::Dragging
-                    } else {
-                        AtlasCursor::OpenHand
-                    };
-                    set_atlas_cursor(cursor);
-                }
+                    }
+                    ActiveGesture::LinkPort { .. } => AtlasCursor::Crosshair,
+                    _ if this.connect_tool => AtlasCursor::Crosshair,
+                    _ if this.pan_tool => AtlasCursor::OpenHand,
+                    _ => AtlasCursor::Select,
+                };
+                set_atlas_cursor(cursor);
             }))
             .child(board_canvas);
 
@@ -1080,13 +1120,6 @@ impl Render for AtlasWorkspace {
             .flex_1()
             .h_full()
             .overflow_hidden()
-            .when(self.pan_tool, |el| {
-                if matches!(self.gesture, ActiveGesture::Pan { .. }) {
-                    el.cursor_grabbing()
-                } else {
-                    el.cursor_grab()
-                }
-            })
             .on_scroll(cx.listener(|this, ev: &ScrollEvent, _window, cx| {
                 let delta_y = ev.delta.pixel_delta(px(16.0)).y;
                 let (origin_x, origin_y) = this
@@ -1145,6 +1178,16 @@ impl Render for AtlasWorkspace {
                     let sx = sx - origin_x;
                     let sy = sy - origin_y;
                     let (bx, by) = this.viewport.screen_to_board(sx, sy);
+                    let cursor = match this.gesture {
+                        ActiveGesture::Pan { .. } | ActiveGesture::DragCards { .. } => {
+                            AtlasCursor::Dragging
+                        }
+                        ActiveGesture::LinkPort { .. } => AtlasCursor::Crosshair,
+                        _ if this.connect_tool => AtlasCursor::Crosshair,
+                        _ if this.pan_tool => AtlasCursor::OpenHand,
+                        _ => AtlasCursor::Select,
+                    };
+                    set_atlas_cursor(cursor);
                     if this.connect_tool {
                         if crate::atlas::presentation::semantic_zoom_tier(
                             this.viewport.zoom,
@@ -1222,6 +1265,41 @@ impl Render for AtlasWorkspace {
                     cx.notify();
                 }),
             )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, ev: &MouseDownEvent, _window, cx| {
+                    if this.board_busy
+                        || !matches!(this.scope, AtlasScope::Board | AtlasScope::DesignSystem)
+                    {
+                        return;
+                    }
+                    let (origin_x, origin_y) = this
+                        .canvas_origin
+                        .lock()
+                        .map(|origin| *origin)
+                        .unwrap_or_default();
+                    let (bx, by) = this.viewport.screen_to_board(
+                        f32::from(ev.position.x) - origin_x,
+                        f32::from(ev.position.y) - origin_y,
+                    );
+                    if this
+                        .current_scene()
+                        .is_some_and(|scene| scene.hit_test_card(bx, by).is_some())
+                    {
+                        return;
+                    }
+                    this.quick_create_kind = if this.scope == AtlasScope::DesignSystem {
+                        "token".to_string()
+                    } else {
+                        "page".to_string()
+                    };
+                    this.quick_create_name
+                        .update(cx, |input, cx| input.set_text("", cx));
+                    this.quick_create_error = None;
+                    this.quick_create_open = true;
+                    cx.notify();
+                }),
+            )
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _window, cx| {
                 let (origin_x, origin_y) = this
                     .canvas_origin
@@ -1240,6 +1318,16 @@ impl Render for AtlasWorkspace {
                 } else {
                     this.hovered_identity.clone()
                 };
+                let cursor = match this.gesture {
+                    ActiveGesture::Pan { .. } | ActiveGesture::DragCards { .. } => {
+                        AtlasCursor::Dragging
+                    }
+                    ActiveGesture::LinkPort { .. } => AtlasCursor::Crosshair,
+                    _ if this.connect_tool => AtlasCursor::Crosshair,
+                    _ if this.pan_tool => AtlasCursor::OpenHand,
+                    _ => AtlasCursor::Select,
+                };
+                set_atlas_cursor(cursor);
                 match &mut this.gesture {
                     ActiveGesture::Pan {
                         start_screen_x,
@@ -1330,15 +1418,15 @@ impl Render for AtlasWorkspace {
                         this.selected.extend(scene.cards_in_marquee(rect));
                         this.inspector_open = !this.selected.is_empty();
                     }
-                    let was_panning = matches!(this.gesture, ActiveGesture::Pan { .. });
                     this.gesture = ActiveGesture::None;
-                    if was_panning {
-                        set_atlas_cursor(if this.pan_tool {
-                            AtlasCursor::OpenHand
-                        } else {
-                            AtlasCursor::Default
-                        });
-                    }
+                    let cursor = if this.connect_tool {
+                        AtlasCursor::Crosshair
+                    } else if this.pan_tool {
+                        AtlasCursor::OpenHand
+                    } else {
+                        AtlasCursor::Select
+                    };
+                    set_atlas_cursor(cursor);
                     cx.notify();
                 }),
             )
@@ -1360,7 +1448,7 @@ impl Render for AtlasWorkspace {
                 InspectorContext {
                     resource: Some(selected_res),
                     resources: &snap.resources,
-                    diagnostics: diags,
+                    diagnostics: &snap.diagnostics,
                     component_tab: self.component_tab,
                     ui_scale,
                     component_picker_open: self.component_picker_open,
@@ -1528,8 +1616,7 @@ impl Render for AtlasWorkspace {
             None
         };
 
-        let header_bar =
-            self.render_vault_header(snap, diag_items.len(), ui_scale, dens, &theme, cx);
+        let header_bar = self.render_vault_header(snap, ui_scale, dens, &theme, cx);
         let tab_strip = self.render_open_tabs_strip(snap, ui_scale, &theme, cx);
         let scope_body = match &self.scope {
             AtlasScope::Board | AtlasScope::Collection(_) | AtlasScope::Resource(_) => {
@@ -1589,15 +1676,12 @@ impl AtlasWorkspace {
     fn render_vault_header(
         &self,
         snap: &graphite_core::vault::VaultSnapshot,
-        diag_count: usize,
         ui_scale: u32,
         dens: f32,
         theme: &GraphiteTheme,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let h_px = scale_px((36.0 * dens).max(28.0), ui_scale);
-        let can_back = !self.session.history_back.is_empty();
-        let can_fwd = !self.session.history_forward.is_empty();
         let current_lens_idx = AtlasLens::ALL
             .iter()
             .position(|l| *l == self.lens)
@@ -1609,8 +1693,6 @@ impl AtlasWorkspace {
             .iter()
             .filter(|d| d.recovery_id.is_some())
             .count();
-        let this_undo = cx.entity().clone();
-        let this_redo = cx.entity().clone();
 
         div()
             .id("atlas-vault-header")
@@ -1647,91 +1729,9 @@ impl AtlasWorkspace {
                     })
                     .child(
                         div()
-                            .id("hdr-back")
-                            .px(scale_px(5.0, ui_scale))
-                            .py(scale_px(3.0, ui_scale))
-                            .rounded(px(4.0))
-                            .when(can_back, |el| {
-                                el.cursor_pointer().hover(|s| s.bg(theme.bg_subtle))
-                            })
-                            .text_size(scale_px(11.5, ui_scale))
-                            .text_color(if can_back {
-                                theme.text_primary
-                            } else {
-                                theme.text_muted
-                            })
-                            .child(render_icon(
-                                IconKind::ChevronLeft,
-                                scale_px(12.0, ui_scale),
-                                if can_back { theme.text_primary } else { theme.text_muted },
-                            ))
-                            .on_click(cx.listener(|this, _, _, cx| this.go_back(cx))),
-                    )
-                    .child(
-                        div()
-                            .id("hdr-fwd")
-                            .px(scale_px(5.0, ui_scale))
-                            .py(scale_px(3.0, ui_scale))
-                            .rounded(px(4.0))
-                            .when(can_fwd, |el| {
-                                el.cursor_pointer().hover(|s| s.bg(theme.bg_subtle))
-                            })
-                            .text_size(scale_px(11.5, ui_scale))
-                            .text_color(if can_fwd {
-                                theme.text_primary
-                            } else {
-                                theme.text_muted
-                            })
-                            .child(render_icon(
-                                IconKind::ChevronRight,
-                                scale_px(12.0, ui_scale),
-                                if can_fwd { theme.text_primary } else { theme.text_muted },
-                            ))
-                            .on_click(cx.listener(|this, _, _, cx| this.go_forward(cx))),
-                    )
-                    .child(
-                        div()
                             .text_size(scale_px(12.5, ui_scale))
                             .text_color(theme.text_primary)
                             .child(format!("{} · r{}", snap.name, snap.revision)),
-                    )
-                    .child(
-                        icon_button(
-                            "atlas-header-undo-btn",
-                            render_icon(
-                                IconKind::Undo,
-                                scale_px(20.0, ui_scale),
-                                theme.text_secondary,
-                            ),
-                            false,
-                            theme,
-                            ui_scale,
-                        )
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            move |_, _, cx| {
-                                this_undo.update(cx, |ws, cx| ws.undo_edit(cx));
-                            },
-                        ),
-                    )
-                    .child(
-                        icon_button(
-                            "atlas-header-redo-btn",
-                            render_icon(
-                                IconKind::Redo,
-                                scale_px(20.0, ui_scale),
-                                theme.text_secondary,
-                            ),
-                            false,
-                            theme,
-                            ui_scale,
-                        )
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            move |_, _, cx| {
-                                this_redo.update(cx, |ws, cx| ws.redo_edit(cx));
-                            },
-                        ),
                     )
                     .child(self.scope_chip("Board", AtlasScope::Board, ui_scale, theme, cx))
                     .child(self.scope_chip("Design", AtlasScope::DesignSystem, ui_scale, theme, cx))
@@ -1891,29 +1891,6 @@ impl AtlasWorkspace {
                                 })),
                         )
                     })
-                    .child(
-                        div()
-                            .id("hdr-diags")
-                            .px(scale_px(7.0, ui_scale))
-                            .py(scale_px(3.0, ui_scale))
-                            .rounded(px(4.0))
-                            .when(diag_count > 0, |el| el.bg(gpui::rgb(0x3a1d1d)))
-                            .cursor_pointer()
-                            .hover(|s| s.bg(theme.bg_subtle))
-                            .text_size(scale_px(11.0, ui_scale))
-                            .text_color(if diag_count > 0 {
-                                gpui::rgb(0xff6b6b).into()
-                            } else {
-                                theme.text_muted
-                            })
-                            .child(format!("Diag ({diag_count})"))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.rail_open = true;
-                                this.rail_pinned = true;
-                                this.rail_mode = RailMode::Diagnostics;
-                                cx.notify();
-                            })),
-                    )
                     .when(self.error_detail.is_some(), |el| {
                         el.child(
                             div()

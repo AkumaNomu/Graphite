@@ -1504,7 +1504,6 @@ impl Render for TypesetWorkspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.drain_pdf_worker(cx);
         let mut theme = GraphiteTheme::default();
-        theme.bg_canvas = gpui::rgb(0x0c0d10).into();
         theme.text_primary = gpui::rgb(0xd8dee9).into();
         let prefs = self.state.storage.ui_preferences.get().unwrap_or_default();
         let ui_scale = prefs.ui_scale;
@@ -3136,6 +3135,7 @@ impl Render for TypesetWorkspace {
             .flex()
             .flex_col()
             .bg(theme.bg_canvas)
+            .child(crate::ui::background::dotted_background(theme.bg_canvas))
             .child(tab_bar)
             .when_some(self.error.as_ref(), |el, msg| {
                 el.child(

@@ -13,8 +13,12 @@ pub struct CubicWireGeometry {
 /// Computes a smooth horizontal-tangent cubic Bezier route between two board-space ports.
 pub fn route_cubic_wire(start_x: f32, start_y: f32, end_x: f32, end_y: f32) -> CubicWireGeometry {
     let dx = (end_x - start_x).abs();
-    let handle = (dx * 0.48).clamp(48.0, 220.0);
     let dir = if end_x >= start_x { 1.0 } else { -1.0 };
+    let handle = if end_x >= start_x {
+        (dx * 0.42).clamp(40.0, 180.0)
+    } else {
+        (dx * 0.25).clamp(18.0, 64.0)
+    };
     CubicWireGeometry {
         start_x,
         start_y,
@@ -46,16 +50,18 @@ pub fn route_cubic_wire_avoiding(
     }
     let mut lanes = vec![direct.ctrl1_y, direct.ctrl2_y];
     for obstacle in obstacles {
-        lanes.push(obstacle.y - 40.0);
-        lanes.push(obstacle.y + obstacle.height + 40.0);
+        lanes.push(obstacle.y - 56.0);
+        lanes.push(obstacle.y + obstacle.height + 56.0);
+        lanes.push(obstacle.y - 96.0);
+        lanes.push(obstacle.y + obstacle.height + 96.0);
     }
-    lanes.push(obstacles.iter().map(|o| o.y).fold(f32::INFINITY, f32::min) - 40.0);
+    lanes.push(obstacles.iter().map(|o| o.y).fold(f32::INFINITY, f32::min) - 64.0);
     lanes.push(
         obstacles
             .iter()
             .map(|o| o.y + o.height)
             .fold(f32::NEG_INFINITY, f32::max)
-            + 40.0,
+            + 64.0,
     );
 
     let mut best = direct;
@@ -84,7 +90,7 @@ fn route_score(route: CubicWireGeometry, obstacles: &[BoardRect]) -> f32 {
         length += (point.0 - prev.0).hypot(point.1 - prev.1);
         prev = point;
     }
-    collisions as f32 * 10_000.0 + length
+    collisions as f32 * 100_000.0 + length
 }
 
 fn route_collision_count(route: CubicWireGeometry, obstacles: &[BoardRect]) -> usize {

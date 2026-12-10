@@ -16,7 +16,7 @@ pub fn render_mermaid_diagram(source: &str) -> Result<RenderedDiagram, String> {
         "themeVariables": {
             "background": "#0c0d10",
             "primaryColor": "#16181d",
-            "primaryBorderColor": "#58a6ff",
+            "primaryBorderColor": "#b94a50",
             "primaryTextColor": "#d8dee9",
             "lineColor": "#8e95a2",
             "secondaryColor": "#202733",

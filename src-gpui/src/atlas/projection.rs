@@ -81,7 +81,8 @@ pub fn project_graph(
     let mut resources: Vec<&VaultResource> = snapshot
         .resources
         .iter()
-        .filter(|r| resource_matches_lens(r, lens))
+        // Flow specs remain available in the resource rail without becoming canvas cards.
+        .filter(|r| r.kind != "flow" && resource_matches_lens(r, lens))
         .collect();
 
     // Deterministic ordering: entry page first, then pages, components, tokens, assets, others, by identity.

@@ -1,3 +1,4 @@
+pub mod background;
 pub mod brand;
 pub mod controls;
 pub mod icons;

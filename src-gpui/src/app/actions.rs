@@ -1,6 +1,6 @@
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, rc::Rc};
 
-use gpui::{App, KeyBinding, actions};
+use gpui::{App, KeyBinding, KeyBindingContextPredicate, actions};
 use graphite_core::storage::settings::AppSettings;
 
 actions!(
@@ -63,213 +63,510 @@ pub struct CustomizableShortcutDef {
     pub label: &'static str,
     pub default_combo: &'static str,
     pub category: &'static str,
+    pub context: Option<&'static str>,
+    action: ShortcutAction,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ReferenceShortcutDef {
-    pub label: &'static str,
-    pub combo: &'static str,
-    pub category: &'static str,
-    pub description: Option<&'static str>,
+enum ShortcutAction {
+    SwitchToAtlas,
+    SwitchToTypeset,
+    OpenSettings,
+    ToggleRail,
+    OpenCommandPalette,
+    GlobalSearch,
+    NewStickyNote,
+    ToggleFocusMode,
+    OpenActive,
+    SaveActive,
+    AtlasSelectTool,
+    AtlasPanTool,
+    AtlasTemporaryPan,
+    AtlasConnectTool,
+    AtlasInsertTool,
+    AtlasGroupSelection,
+    AtlasAddNote,
+    AtlasToggleMinimap,
+    AtlasZoomIn,
+    AtlasZoomOut,
+    AtlasZoomReset,
+    AtlasFitAll,
+    AtlasCenterSelection,
+    AtlasCenterEntry,
+    AtlasPanLeft,
+    AtlasPanRight,
+    AtlasPanUp,
+    AtlasPanDown,
+    AtlasUndo,
+    AtlasRedo,
+    PaletteNext,
+    PalettePrevious,
+    PaletteConfirm,
+    TypesetToggleOutline,
+    TypesetFileMenu,
+    TypesetCloseTab,
+    TypesetReopenTab,
+    TypesetNextTab,
+    TypesetPreviousTab,
+    CaptureVisibleScreenshot,
+    CaptureFullPageScreenshot,
+    QuitApplication,
+    CloseActiveModal,
+    FocusNext,
+    FocusPrev,
+}
+
+macro_rules! shortcut {
+    ($id:literal, $label:literal, $key:literal, $category:literal, $ctx:expr, $action:ident) => {
+        CustomizableShortcutDef {
+            id: $id,
+            label: $label,
+            default_combo: $key,
+            category: $category,
+            context: $ctx,
+            action: ShortcutAction::$action,
+        }
+    };
 }
 
 pub const CUSTOMIZABLE_SHORTCUTS: &[CustomizableShortcutDef] = &[
-    CustomizableShortcutDef {
-        id: "command_palette",
-        label: "Open Command Palette",
-        default_combo: "Ctrl+K",
-        category: "General",
-    },
-    CustomizableShortcutDef {
-        id: "quick_search",
-        label: "Global Search",
-        default_combo: "Ctrl+Shift+F",
-        category: "General",
-    },
-    CustomizableShortcutDef {
-        id: "toggle_sidebar",
-        label: "Toggle Sidebar",
-        default_combo: "Ctrl+B",
-        category: "Atlas",
-    },
-    CustomizableShortcutDef {
-        id: "new_quick_note",
-        label: "New Sticky Note",
-        default_combo: "Ctrl+Shift+N",
-        category: "Atlas",
-    },
-    CustomizableShortcutDef {
-        id: "focus_mode",
-        label: "Toggle Focus Mode (Hide Sidebar)",
-        default_combo: "F11",
-        category: "Atlas",
-    },
-    CustomizableShortcutDef {
-        id: "open_settings",
-        label: "Go to Settings",
-        default_combo: "Alt+7",
-        category: "General",
-    },
+    shortcut!(
+        "switch_atlas",
+        "Switch to Atlas",
+        "Ctrl+1",
+        "General",
+        None,
+        SwitchToAtlas
+    ),
+    shortcut!(
+        "switch_typeset",
+        "Switch to Typeset",
+        "Ctrl+2",
+        "General",
+        None,
+        SwitchToTypeset
+    ),
+    shortcut!(
+        "open_settings",
+        "Go to Settings",
+        "Alt+7",
+        "General",
+        None,
+        OpenSettings
+    ),
+    shortcut!(
+        "toggle_sidebar",
+        "Toggle Sidebar",
+        "Ctrl+B",
+        "Atlas",
+        None,
+        ToggleRail
+    ),
+    shortcut!(
+        "command_palette",
+        "Open Command Palette",
+        "Ctrl+K",
+        "General",
+        None,
+        OpenCommandPalette
+    ),
+    shortcut!(
+        "command_palette_alt",
+        "Open Command Palette (alternate)",
+        "Ctrl+P",
+        "General",
+        None,
+        OpenCommandPalette
+    ),
+    shortcut!(
+        "quick_search",
+        "Global Search",
+        "Ctrl+Shift+F",
+        "General",
+        None,
+        GlobalSearch
+    ),
+    shortcut!(
+        "new_quick_note",
+        "New Sticky Note",
+        "Ctrl+Shift+N",
+        "Atlas",
+        None,
+        NewStickyNote
+    ),
+    shortcut!(
+        "focus_mode",
+        "Toggle Focus Mode (Hide Sidebar)",
+        "F11",
+        "Atlas",
+        None,
+        ToggleFocusMode
+    ),
+    shortcut!(
+        "open_active",
+        "Open Active Item",
+        "Ctrl+O",
+        "Typeset",
+        None,
+        OpenActive
+    ),
+    shortcut!(
+        "save_active",
+        "Save Active Item",
+        "Ctrl+S",
+        "Typeset",
+        None,
+        SaveActive
+    ),
+    shortcut!(
+        "screenshot_window",
+        "Capture Window Screenshot",
+        "Ctrl+Shift+Y",
+        "General",
+        None,
+        CaptureVisibleScreenshot
+    ),
+    shortcut!(
+        "screenshot_page",
+        "Capture Full-page Screenshot",
+        "Ctrl+Shift+U",
+        "General",
+        None,
+        CaptureFullPageScreenshot
+    ),
+    shortcut!(
+        "quit_application",
+        "Quit Graphite",
+        "Ctrl+Q",
+        "General",
+        None,
+        QuitApplication
+    ),
+    shortcut!(
+        "close_modal",
+        "Close Dialog or Modal",
+        "Escape",
+        "General",
+        None,
+        CloseActiveModal
+    ),
+    shortcut!(
+        "focus_next",
+        "Focus Next Control",
+        "Tab",
+        "General",
+        None,
+        FocusNext
+    ),
+    shortcut!(
+        "focus_previous",
+        "Focus Previous Control",
+        "Shift+Tab",
+        "General",
+        None,
+        FocusPrev
+    ),
+    shortcut!(
+        "palette_next",
+        "Next Command",
+        "Down",
+        "General",
+        Some("CommandPalette"),
+        PaletteNext
+    ),
+    shortcut!(
+        "palette_previous",
+        "Previous Command",
+        "Up",
+        "General",
+        Some("CommandPalette"),
+        PalettePrevious
+    ),
+    shortcut!(
+        "palette_confirm",
+        "Run Command",
+        "Enter",
+        "General",
+        Some("CommandPalette"),
+        PaletteConfirm
+    ),
+    shortcut!(
+        "atlas_select",
+        "Select Tool",
+        "V",
+        "Atlas",
+        ATLAS_CANVAS,
+        AtlasSelectTool
+    ),
+    shortcut!(
+        "atlas_pan",
+        "Pan Tool",
+        "H",
+        "Atlas",
+        ATLAS_CANVAS,
+        AtlasPanTool
+    ),
+    shortcut!(
+        "atlas_temp_pan",
+        "Hold to Pan Board",
+        "Space",
+        "Atlas",
+        ATLAS_CANVAS,
+        AtlasTemporaryPan
+    ),
+    shortcut!(
+        "atlas_connect",
+        "Connect Tool",
+        "C",
+        "Atlas",
+        ATLAS_CANVAS,
+        AtlasConnectTool
+    ),
+    shortcut!(
+        "atlas_insert",
+        "Insert Tool",
+        "A",
+        "Atlas",
+        ATLAS_CANVAS,
+        AtlasInsertTool
+    ),
+    shortcut!(
+        "atlas_group",
+        "Group Selection",
+        "G",
+        "Atlas",
+        ATLAS_CANVAS,
+        AtlasGroupSelection
+    ),
+    shortcut!(
+        "atlas_add_note",
+        "New Sticky Note Tool",
+        "N",
+        "Atlas",
+        ATLAS_CANVAS,
+        AtlasAddNote
+    ),
+    shortcut!(
+        "atlas_minimap",
+        "Toggle Minimap",
+        "M",
+        "Atlas",
+        ATLAS_CANVAS,
+        AtlasToggleMinimap
+    ),
+    shortcut!(
+        "atlas_undo",
+        "Undo Atlas Change",
+        "Ctrl+Z",
+        "Atlas",
+        ATLAS_CANVAS,
+        AtlasUndo
+    ),
+    shortcut!(
+        "atlas_redo",
+        "Redo Atlas Change",
+        "Ctrl+Shift+Z",
+        "Atlas",
+        ATLAS_CANVAS,
+        AtlasRedo
+    ),
+    shortcut!(
+        "atlas_redo_alt",
+        "Redo Atlas Change (alternate)",
+        "Ctrl+Y",
+        "Atlas",
+        ATLAS_CANVAS,
+        AtlasRedo
+    ),
+    shortcut!(
+        "atlas_zoom_in",
+        "Zoom In",
+        "Ctrl+Plus",
+        "Atlas",
+        ATLAS_CANVAS,
+        AtlasZoomIn
+    ),
+    shortcut!(
+        "atlas_zoom_in_shift",
+        "Zoom In (alternate)",
+        "Ctrl+Shift+Plus",
+        "Atlas",
+        ATLAS_CANVAS,
+        AtlasZoomIn
+    ),
+    shortcut!(
+        "atlas_zoom_out",
+        "Zoom Out",
+        "Ctrl+-",
+        "Atlas",
+        ATLAS_CANVAS,
+        AtlasZoomOut
+    ),
+    shortcut!(
+        "atlas_zoom_reset",
+        "Reset Zoom",
+        "Ctrl+0",
+        "Atlas",
+        ATLAS_CANVAS,
+        AtlasZoomReset
+    ),
+    shortcut!(
+        "atlas_fit_all",
+        "Fit to Screen",
+        "Shift+1",
+        "Atlas",
+        ATLAS_CANVAS,
+        AtlasFitAll
+    ),
+    shortcut!(
+        "atlas_center_selection",
+        "Center Selection",
+        "Shift+2",
+        "Atlas",
+        ATLAS_CANVAS,
+        AtlasCenterSelection
+    ),
+    shortcut!(
+        "atlas_center_entry",
+        "Center on Entry",
+        "Home",
+        "Atlas",
+        ATLAS_CANVAS,
+        AtlasCenterEntry
+    ),
+    shortcut!(
+        "atlas_pan_left",
+        "Pan Board Left",
+        "Left",
+        "Atlas",
+        ATLAS_CANVAS,
+        AtlasPanLeft
+    ),
+    shortcut!(
+        "atlas_pan_right",
+        "Pan Board Right",
+        "Right",
+        "Atlas",
+        ATLAS_CANVAS,
+        AtlasPanRight
+    ),
+    shortcut!(
+        "atlas_pan_up",
+        "Pan Board Up",
+        "Up",
+        "Atlas",
+        ATLAS_CANVAS,
+        AtlasPanUp
+    ),
+    shortcut!(
+        "atlas_pan_down",
+        "Pan Board Down",
+        "Down",
+        "Atlas",
+        ATLAS_CANVAS,
+        AtlasPanDown
+    ),
+    shortcut!(
+        "typeset_outline",
+        "Toggle Document Outline",
+        "Ctrl+Shift+O",
+        "Typeset",
+        None,
+        TypesetToggleOutline
+    ),
+    shortcut!(
+        "typeset_file_menu",
+        "Open File Actions",
+        "Alt+F",
+        "Typeset",
+        None,
+        TypesetFileMenu
+    ),
+    shortcut!(
+        "typeset_close_tab",
+        "Close Document Tab",
+        "Ctrl+W",
+        "Typeset",
+        None,
+        TypesetCloseTab
+    ),
+    shortcut!(
+        "typeset_reopen_tab",
+        "Reopen Closed Document",
+        "Ctrl+Shift+T",
+        "Typeset",
+        None,
+        TypesetReopenTab
+    ),
+    shortcut!(
+        "typeset_next_tab",
+        "Next Document Tab",
+        "Ctrl+Tab",
+        "Typeset",
+        None,
+        TypesetNextTab
+    ),
+    shortcut!(
+        "typeset_previous_tab",
+        "Previous Document Tab",
+        "Ctrl+Shift+Tab",
+        "Typeset",
+        None,
+        TypesetPreviousTab
+    ),
 ];
 
-pub const REFERENCE_SHORTCUTS: &[ReferenceShortcutDef] = &[
-    ReferenceShortcutDef {
-        label: "Undo Atlas change",
-        combo: "Ctrl+Z",
-        category: "Atlas",
-        description: None,
-    },
-    ReferenceShortcutDef {
-        label: "Redo Atlas change",
-        combo: "Ctrl+Shift+Z",
-        category: "Atlas",
-        description: None,
-    },
-    ReferenceShortcutDef {
-        label: "Zoom in",
-        combo: "Ctrl++",
-        category: "Atlas",
-        description: None,
-    },
-    ReferenceShortcutDef {
-        label: "Zoom out",
-        combo: "Ctrl+-",
-        category: "Atlas",
-        description: None,
-    },
-    ReferenceShortcutDef {
-        label: "Reset zoom",
-        combo: "Ctrl+0",
-        category: "Atlas",
-        description: None,
-    },
-    ReferenceShortcutDef {
-        label: "Hold to pan board",
-        combo: "Space",
-        category: "Atlas",
-        description: None,
-    },
-    ReferenceShortcutDef {
-        label: "Fit to screen",
-        combo: "Shift+1",
-        category: "Atlas",
-        description: None,
-    },
-    ReferenceShortcutDef {
-        label: "Center selection",
-        combo: "Shift+2",
-        category: "Atlas",
-        description: None,
-    },
-    ReferenceShortcutDef {
-        label: "Center on entry",
-        combo: "Home",
-        category: "Atlas",
-        description: None,
-    },
-    ReferenceShortcutDef {
-        label: "Toggle minimap",
-        combo: "M",
-        category: "Atlas",
-        description: None,
-    },
-    ReferenceShortcutDef {
-        label: "Pan board",
-        combo: "Arrow keys",
-        category: "Atlas",
-        description: None,
-    },
-    ReferenceShortcutDef {
-        label: "Select tool",
-        combo: "V",
-        category: "Atlas",
-        description: None,
-    },
-    ReferenceShortcutDef {
-        label: "Pan tool",
-        combo: "H",
-        category: "Atlas",
-        description: None,
-    },
-    ReferenceShortcutDef {
-        label: "Connect tool",
-        combo: "C",
-        category: "Atlas",
-        description: None,
-    },
-    ReferenceShortcutDef {
-        label: "Insert tool",
-        combo: "A",
-        category: "Atlas",
-        description: None,
-    },
-    ReferenceShortcutDef {
-        label: "Group tool",
-        combo: "G",
-        category: "Atlas",
-        description: None,
-    },
-    ReferenceShortcutDef {
-        label: "Sticky note tool",
-        combo: "N",
-        category: "Atlas",
-        description: None,
-    },
-    ReferenceShortcutDef {
-        label: "Open document",
-        combo: "Ctrl+O",
-        category: "Typeset",
-        description: None,
-    },
-    ReferenceShortcutDef {
-        label: "Toggle document outline",
-        combo: "Ctrl+Shift+O",
-        category: "Typeset",
-        description: None,
-    },
-    ReferenceShortcutDef {
-        label: "Close document tab",
-        combo: "Ctrl+W",
-        category: "Typeset",
-        description: None,
-    },
-    ReferenceShortcutDef {
-        label: "Reopen closed document",
-        combo: "Ctrl+Shift+T",
-        category: "Typeset",
-        description: None,
-    },
-    ReferenceShortcutDef {
-        label: "Next document tab",
-        combo: "Ctrl+Tab",
-        category: "Typeset",
-        description: None,
-    },
-    ReferenceShortcutDef {
-        label: "Previous document tab",
-        combo: "Ctrl+Shift+Tab",
-        category: "Typeset",
-        description: None,
-    },
-    ReferenceShortcutDef {
-        label: "Open file actions",
-        combo: "Alt+F",
-        category: "Typeset",
-        description: None,
-    },
-    ReferenceShortcutDef {
-        label: "Full-page screenshot",
-        combo: "Ctrl+Shift+U",
-        category: "General",
-        description: None,
-    },
-    ReferenceShortcutDef {
-        label: "Window screenshot",
-        combo: "Ctrl+Shift+Y",
-        category: "General",
-        description: None,
-    },
-];
+impl ShortcutAction {
+    fn build(self) -> Box<dyn gpui::Action> {
+        match self {
+            Self::SwitchToAtlas => Box::new(SwitchToAtlas),
+            Self::SwitchToTypeset => Box::new(SwitchToTypeset),
+            Self::OpenSettings => Box::new(OpenSettings),
+            Self::ToggleRail => Box::new(ToggleRail),
+            Self::OpenCommandPalette => Box::new(OpenCommandPalette),
+            Self::GlobalSearch => Box::new(GlobalSearch),
+            Self::NewStickyNote => Box::new(NewStickyNote),
+            Self::ToggleFocusMode => Box::new(ToggleFocusMode),
+            Self::OpenActive => Box::new(OpenActive),
+            Self::SaveActive => Box::new(SaveActive),
+            Self::AtlasSelectTool => Box::new(AtlasSelectTool),
+            Self::AtlasPanTool => Box::new(AtlasPanTool),
+            Self::AtlasTemporaryPan => Box::new(AtlasTemporaryPan),
+            Self::AtlasConnectTool => Box::new(AtlasConnectTool),
+            Self::AtlasInsertTool => Box::new(AtlasInsertTool),
+            Self::AtlasGroupSelection => Box::new(AtlasGroupSelection),
+            Self::AtlasAddNote => Box::new(AtlasAddNote),
+            Self::AtlasToggleMinimap => Box::new(AtlasToggleMinimap),
+            Self::AtlasZoomIn => Box::new(AtlasZoomIn),
+            Self::AtlasZoomOut => Box::new(AtlasZoomOut),
+            Self::AtlasZoomReset => Box::new(AtlasZoomReset),
+            Self::AtlasFitAll => Box::new(AtlasFitAll),
+            Self::AtlasCenterSelection => Box::new(AtlasCenterSelection),
+            Self::AtlasCenterEntry => Box::new(AtlasCenterEntry),
+            Self::AtlasPanLeft => Box::new(AtlasPanLeft),
+            Self::AtlasPanRight => Box::new(AtlasPanRight),
+            Self::AtlasPanUp => Box::new(AtlasPanUp),
+            Self::AtlasPanDown => Box::new(AtlasPanDown),
+            Self::AtlasUndo => Box::new(AtlasUndo),
+            Self::AtlasRedo => Box::new(AtlasRedo),
+            Self::PaletteNext => Box::new(PaletteNext),
+            Self::PalettePrevious => Box::new(PalettePrevious),
+            Self::PaletteConfirm => Box::new(PaletteConfirm),
+            Self::TypesetToggleOutline => Box::new(TypesetToggleOutline),
+            Self::TypesetFileMenu => Box::new(TypesetFileMenu),
+            Self::TypesetCloseTab => Box::new(TypesetCloseTab),
+            Self::TypesetReopenTab => Box::new(TypesetReopenTab),
+            Self::TypesetNextTab => Box::new(TypesetNextTab),
+            Self::TypesetPreviousTab => Box::new(TypesetPreviousTab),
+            Self::CaptureVisibleScreenshot => Box::new(CaptureVisibleScreenshot),
+            Self::CaptureFullPageScreenshot => Box::new(CaptureFullPageScreenshot),
+            Self::QuitApplication => Box::new(QuitApplication),
+            Self::CloseActiveModal => Box::new(CloseActiveModal),
+            Self::FocusNext => Box::new(FocusNext),
+            Self::FocusPrev => Box::new(FocusPrev),
+        }
+    }
+}
 
 pub fn normalize_shortcut_combo(raw: &str) -> String {
     let mut has_ctrl = false;
@@ -286,6 +583,7 @@ pub fn normalize_shortcut_combo(raw: &str) -> String {
             "ctrl" | "control" => has_ctrl = true,
             "alt" | "option" => has_alt = true,
             "shift" => has_shift = true,
+            "+" | "=" | "plus" => key_token = "Plus".to_string(),
             _ => {
                 if part.len() == 1 {
                     key_token = part.to_ascii_uppercase();
@@ -338,7 +636,7 @@ pub fn combo_to_gpui_keystroke(combo: &str) -> Option<String> {
             let key = match tok.to_ascii_lowercase().as_str() {
                 "escape" | "esc" => "escape".to_string(),
                 "space" | " " => "space".to_string(),
-                "+" | "plus" => "=".to_string(),
+                "plus" => "=".to_string(),
                 other => other.to_string(),
             };
             parts.push(key);
@@ -367,81 +665,18 @@ pub fn resolve_effective_shortcuts(
 pub fn register_keybindings_from_settings(settings: &AppSettings, cx: &mut App) {
     let effective = resolve_effective_shortcuts(&settings.shortcuts);
     cx.clear_key_bindings();
-    let load_combo = |id: &str, fallback: &'static str, action: Box<dyn gpui::Action>| {
-        let combo = effective.get(id)?;
-        if combo.is_empty() {
-            return None;
-        }
-        let key = combo_to_gpui_keystroke(combo).unwrap_or_else(|| fallback.to_string());
-        Some(
-            KeyBinding::load(&key, action.boxed_clone(), None, false, None, cx).unwrap_or_else(
-                |_| {
-                    KeyBinding::load(fallback, action, None, false, None, cx)
-                        .expect("static fallback keybinding is valid")
-                },
-            ),
-        )
-    };
-
-    let customizable = [
-        load_combo("open_settings", "alt-7", Box::new(OpenSettings)),
-        load_combo("toggle_sidebar", "ctrl-b", Box::new(ToggleRail)),
-        load_combo("command_palette", "ctrl-k", Box::new(OpenCommandPalette)),
-        Some(KeyBinding::new("ctrl-p", OpenCommandPalette, None)),
-        load_combo("quick_search", "ctrl-shift-f", Box::new(GlobalSearch)),
-        load_combo("new_quick_note", "ctrl-shift-n", Box::new(NewStickyNote)),
-        load_combo("focus_mode", "f11", Box::new(ToggleFocusMode)),
-    ];
-    cx.bind_keys([
-        // Workspace switching and shell commands.
-        KeyBinding::new("ctrl-1", SwitchToAtlas, None),
-        KeyBinding::new("ctrl-2", SwitchToTypeset, None),
-    ]);
-    cx.bind_keys(customizable.into_iter().flatten());
-    cx.bind_keys([
-        KeyBinding::new("ctrl-o", OpenActive, None),
-        KeyBinding::new("ctrl-s", SaveActive, None),
-        KeyBinding::new("ctrl-shift-y", CaptureVisibleScreenshot, None),
-        KeyBinding::new("ctrl-shift-u", CaptureFullPageScreenshot, None),
-        KeyBinding::new("ctrl-q", QuitApplication, None),
-        KeyBinding::new("escape", CloseActiveModal, None),
-        KeyBinding::new("tab", FocusNext, None),
-        KeyBinding::new("shift-tab", FocusPrev, None),
-        // Command palette navigation.
-        KeyBinding::new("down", PaletteNext, None),
-        KeyBinding::new("up", PalettePrevious, None),
-        KeyBinding::new("enter", PaletteConfirm, None),
-        // Atlas canvas.
-        KeyBinding::new("v", AtlasSelectTool, ATLAS_CANVAS),
-        KeyBinding::new("h", AtlasPanTool, ATLAS_CANVAS),
-        KeyBinding::new("space", AtlasTemporaryPan, ATLAS_CANVAS),
-        KeyBinding::new("c", AtlasConnectTool, ATLAS_CANVAS),
-        KeyBinding::new("a", AtlasInsertTool, ATLAS_CANVAS),
-        KeyBinding::new("g", AtlasGroupSelection, ATLAS_CANVAS),
-        KeyBinding::new("n", AtlasAddNote, ATLAS_CANVAS),
-        KeyBinding::new("m", AtlasToggleMinimap, ATLAS_CANVAS),
-        KeyBinding::new("ctrl-z", AtlasUndo, ATLAS_CANVAS),
-        KeyBinding::new("ctrl-shift-z", AtlasRedo, ATLAS_CANVAS),
-        KeyBinding::new("ctrl-y", AtlasRedo, ATLAS_CANVAS),
-        KeyBinding::new("ctrl-=", AtlasZoomIn, ATLAS_CANVAS),
-        KeyBinding::new("ctrl-shift-=", AtlasZoomIn, ATLAS_CANVAS),
-        KeyBinding::new("ctrl--", AtlasZoomOut, ATLAS_CANVAS),
-        KeyBinding::new("ctrl-0", AtlasZoomReset, ATLAS_CANVAS),
-        KeyBinding::new("shift-1", AtlasFitAll, ATLAS_CANVAS),
-        KeyBinding::new("shift-2", AtlasCenterSelection, ATLAS_CANVAS),
-        KeyBinding::new("home", AtlasCenterEntry, ATLAS_CANVAS),
-        KeyBinding::new("left", AtlasPanLeft, ATLAS_CANVAS),
-        KeyBinding::new("right", AtlasPanRight, ATLAS_CANVAS),
-        KeyBinding::new("up", AtlasPanUp, ATLAS_CANVAS),
-        KeyBinding::new("down", AtlasPanDown, ATLAS_CANVAS),
-        // Typeset read-only reader.
-        KeyBinding::new("ctrl-shift-o", TypesetToggleOutline, None),
-        KeyBinding::new("alt-f", TypesetFileMenu, None),
-        KeyBinding::new("ctrl-w", TypesetCloseTab, None),
-        KeyBinding::new("ctrl-shift-t", TypesetReopenTab, None),
-        KeyBinding::new("ctrl-tab", TypesetNextTab, None),
-        KeyBinding::new("ctrl-shift-tab", TypesetPreviousTab, None),
-    ]);
+    let bindings = CUSTOMIZABLE_SHORTCUTS
+        .iter()
+        .filter_map(|def| {
+            let combo = effective.get(def.id)?;
+            let key = combo_to_gpui_keystroke(combo)?;
+            let context = def
+                .context
+                .and_then(|value| KeyBindingContextPredicate::parse(value).ok().map(Rc::new));
+            KeyBinding::load(&key, def.action.build(), context, false, None, cx).ok()
+        })
+        .collect::<Vec<_>>();
+    cx.bind_keys(bindings);
     cx.bind_keys([KeyBinding::new(
         "enter",
         crate::typeset::prose::CommitProseEdit,

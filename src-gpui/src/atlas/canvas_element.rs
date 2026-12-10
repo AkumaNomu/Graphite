@@ -220,31 +220,7 @@ fn kind_badge_label(kind: &str, is_entry: bool, is_overlay: bool) -> &'static st
     }
 }
 
-const GRID_TILE_CELLS: u32 = 10;
-
-fn dot_grid_tile(cell: u32) -> Arc<RenderImage> {
-    static TILE: OnceLock<Mutex<Option<(u32, Arc<RenderImage>)>>> = OnceLock::new();
-    let mut cache = TILE
-        .get_or_init(|| Mutex::new(None))
-        .lock()
-        .unwrap_or_else(|err| err.into_inner());
-    if let Some((cached_cell, image)) = &*cache
-        && *cached_cell == cell
-    {
-        return Arc::clone(image);
-    }
-    let dim = cell * GRID_TILE_CELLS;
-    let img = image::RgbaImage::from_fn(dim, dim, |x, y| {
-        image::Rgba(if x % cell < 2 && y % cell < 2 {
-            [100, 100, 100, 180]
-        } else {
-            [0; 4]
-        })
-    });
-    let image = Arc::new(RenderImage::new(vec![image::Frame::new(img)]));
-    *cache = Some((cell, Arc::clone(&image)));
-    image
-}
+use crate::ui::background::paint_dot_grid;
 
 /// Renders the Atlas board in one GPUI canvas element:
 /// 1. Background + dot grid
@@ -284,39 +260,14 @@ pub fn render_board_canvas(
             };
 
             // 1. Background + tiled dot grid
-            window.paint_quad(gpui::fill(bounds, theme.bg_canvas));
-            let mut cell_step = 24.0 * z;
-            while cell_step < 16.0 {
-                cell_step *= 2.0;
-            }
-            cell_step = cell_step.round();
-            let tile_px = cell_step * GRID_TILE_CELLS as f32;
-            let start_x = viewport.pan_x.rem_euclid(cell_step) - cell_step;
-            let start_y = viewport.pan_y.rem_euclid(cell_step) - cell_step;
-            let tile = dot_grid_tile(cell_step as u32);
-            let mut gx = start_x;
-            'grid: while gx < vw {
-                let mut gy = start_y;
-                while gy < vh {
-                    let tile_bounds = Bounds {
-                        origin: gpui::point(px(ox + gx), px(oy + gy)),
-                        size: size(px(tile_px), px(tile_px)),
-                    };
-                    if let Err(error) = window.paint_image(
-                        bounds,
-                        tile_bounds,
-                        Corners::default(),
-                        Arc::clone(&tile),
-                        0,
-                        false,
-                    ) {
-                        log::warn!("Could not paint Atlas grid: {error}");
-                        break 'grid;
-                    }
-                    gy += tile_px;
-                }
-                gx += tile_px;
-            }
+            paint_dot_grid(
+                bounds,
+                theme.bg_canvas,
+                viewport.pan_x,
+                viewport.pan_y,
+                z,
+                window,
+            );
 
             let vis = viewport.visible_board_rect(vw, vh, 160.0);
 
@@ -444,17 +395,13 @@ pub fn render_board_canvas(
                     hsla(0.0, 0.0, 0.62, 0.24)
                 };
                 {
-                    // Clean orthogonal step routing to avoid tangled curves behind cards
-                    let mid_x = if (g.end_x - g.start_x).abs() >= 24.0 {
-                        (g.start_x + g.end_x) * 0.5
-                    } else {
-                        g.start_x + 24.0
-                    };
                     let mut pb = PathBuilder::stroke(px(1.5));
                     pb.move_to(to_win(g.start_x, g.start_y));
-                    pb.line_to(to_win(mid_x, g.start_y));
-                    pb.line_to(to_win(mid_x, g.end_y));
-                    pb.line_to(to_win(g.end_x, g.end_y));
+                    pb.cubic_bezier_to(
+                        to_win(g.end_x, g.end_y),
+                        to_win(g.ctrl1_x, g.ctrl1_y),
+                        to_win(g.ctrl2_x, g.ctrl2_y),
+                    );
                     if let Ok(path) = pb.build() {
                         window.paint_path(path, wire_color);
                     }
@@ -944,7 +891,7 @@ pub fn render_board_canvas(
                 } else {
                     theme.border_strong
                 };
-                let target_x = g.end_x + 8.0;
+                let target_x = g.end_x;
                 let mut draw_port = |x: f32, y: f32| {
                     let center = to_win(x, y);
                     let radius = (4.0 * z).max(2.2);

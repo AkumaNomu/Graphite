@@ -108,17 +108,23 @@ impl BoardScene {
                     (base_start_y / 12.0).round() as i32,
                 );
                 let slot_idx = row_anchor_counts.entry(bucket_key).or_insert(0usize);
-                let fan_offset = (*slot_idx as f32) * 5.0;
+                let fan_offset = (*slot_idx as f32) * 12.0;
                 *slot_idx += 1;
                 let start_y = (base_start_y + fan_offset).min(from_c.y + from_c.height - 12.0);
                 let end_x = to_c.x;
                 let to_index = incoming_index.entry(w.to_identity.as_str()).or_default();
-                let end_y = to_c.y
-                    + 20.0
-                    + (to_c.height - 40.0).max(0.0) * (*to_index + 1) as f32
-                        / (incoming.get(w.to_identity.as_str()).copied().unwrap_or(0) + 1) as f32;
+                let to_count = incoming.get(w.to_identity.as_str()).copied().unwrap_or(0);
+                let usable_h = (to_c.height - 40.0).max(0.0);
+                let natural_step = usable_h / (to_count + 1) as f32;
+                let end_y = if natural_step >= 12.0 || to_count <= 1 {
+                    to_c.y + 20.0 + natural_step * (*to_index + 1) as f32
+                } else {
+                    let span = (to_count.saturating_sub(1) as f32) * 12.0;
+                    let top = to_c.y + ((to_c.height - span) * 0.5).max(16.0);
+                    (top + (*to_index as f32) * 12.0).min(to_c.y + to_c.height - 12.0)
+                };
                 *to_index += 1;
-                let direct = route_cubic_wire(start_x, start_y, end_x - 8.0, end_y);
+                let direct = route_cubic_wire(start_x, start_y, end_x, end_y);
                 if !drag_offsets.contains_key(&w.from_identity)
                     && !drag_offsets.contains_key(&w.to_identity)
                     && let Some(previous) = base_wires.get(w.id.as_str())
@@ -162,13 +168,7 @@ impl BoardScene {
                     is_conditional: w.is_conditional,
                     is_relationship: w.is_relationship,
                     is_dependency: w.is_dependency,
-                    geometry: route_cubic_wire_avoiding(
-                        start_x,
-                        start_y,
-                        end_x - 8.0,
-                        end_y,
-                        &obstacles,
-                    ),
+                    geometry: route_cubic_wire_avoiding(start_x, start_y, end_x, end_y, &obstacles),
                 });
             }
         }

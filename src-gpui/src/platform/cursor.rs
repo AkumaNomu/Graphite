@@ -4,8 +4,10 @@ use std::sync::OnceLock;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AtlasCursor {
     Default,
+    Select,
     OpenHand,
     Dragging,
+    Crosshair,
 }
 
 #[cfg(windows)]
@@ -20,7 +22,7 @@ fn load_cursor(svg: &str, name: &str, hotspot: (u16, u16)) -> Option<isize> {
     options.resources_dir = None;
     let tree = resvg::usvg::Tree::from_data(source.as_bytes(), &options).ok()?;
     let size = tree.size();
-    let scale = (32.0 / size.width().max(size.height()).max(1.0)).min(4.0);
+    let scale = (20.0 / size.width().max(size.height()).max(1.0)).min(4.0);
     let width = (size.width() * scale).ceil().clamp(1.0, 256.0) as u32;
     let height = (size.height() * scale).ceil().clamp(1.0, 256.0) as u32;
     let mut pixmap = resvg::tiny_skia::Pixmap::new(width, height)?;
@@ -56,6 +58,20 @@ fn load_cursor(svg: &str, name: &str, hotspot: (u16, u16)) -> Option<isize> {
 }
 
 #[cfg(windows)]
+fn select_cursor() -> Option<isize> {
+    static CURSOR: OnceLock<Option<isize>> = OnceLock::new();
+    CURSOR
+        .get_or_init(|| {
+            load_cursor(
+                include_str!("../../assets/lucide/mouse-pointer-2.svg"),
+                "select",
+                (3, 3),
+            )
+        })
+        .to_owned()
+}
+
+#[cfg(windows)]
 fn open_hand_cursor() -> Option<isize> {
     static CURSOR: OnceLock<Option<isize>> = OnceLock::new();
     CURSOR
@@ -63,7 +79,7 @@ fn open_hand_cursor() -> Option<isize> {
             load_cursor(
                 include_str!("../../assets/lucide/hand.svg"),
                 "open-hand",
-                (12, 12),
+                (10, 10),
             )
         })
         .to_owned()
@@ -77,7 +93,21 @@ fn dragging_cursor() -> Option<isize> {
             load_cursor(
                 include_str!("../../assets/lucide/move.svg"),
                 "dragging",
-                (16, 16),
+                (10, 10),
+            )
+        })
+        .to_owned()
+}
+
+#[cfg(windows)]
+fn crosshair_cursor() -> Option<isize> {
+    static CURSOR: OnceLock<Option<isize>> = OnceLock::new();
+    CURSOR
+        .get_or_init(|| {
+            load_cursor(
+                include_str!("../../assets/lucide/crosshair.svg"),
+                "crosshair",
+                (10, 10),
             )
         })
         .to_owned()
@@ -86,17 +116,23 @@ fn dragging_cursor() -> Option<isize> {
 #[cfg(windows)]
 pub fn set_atlas_cursor(cursor: AtlasCursor) {
     use windows::Win32::UI::WindowsAndMessaging::{
-        HCURSOR, IDC_ARROW, IDC_HAND, IDC_SIZEALL, LoadCursorW, SetCursor,
+        HCURSOR, IDC_ARROW, IDC_CROSS, IDC_HAND, IDC_SIZEALL, LoadCursorW, SetCursor,
     };
 
     let native_cursor = match cursor {
         AtlasCursor::Default => unsafe { LoadCursorW(None, IDC_ARROW).ok() },
+        AtlasCursor::Select => select_cursor()
+            .map(|cursor| HCURSOR(cursor as _))
+            .or_else(|| unsafe { LoadCursorW(None, IDC_ARROW).ok() }),
         AtlasCursor::OpenHand => open_hand_cursor()
             .map(|cursor| HCURSOR(cursor as _))
             .or_else(|| unsafe { LoadCursorW(None, IDC_HAND).ok() }),
         AtlasCursor::Dragging => dragging_cursor()
             .map(|cursor| HCURSOR(cursor as _))
             .or_else(|| unsafe { LoadCursorW(None, IDC_SIZEALL).ok() }),
+        AtlasCursor::Crosshair => crosshair_cursor()
+            .map(|cursor| HCURSOR(cursor as _))
+            .or_else(|| unsafe { LoadCursorW(None, IDC_CROSS).ok() }),
     };
     unsafe {
         SetCursor(native_cursor);

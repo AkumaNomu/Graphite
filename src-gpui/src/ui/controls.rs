@@ -35,9 +35,13 @@ pub fn icon_button(
         .h(scale_px(28.0, ui_scale))
         .rounded(px(6.0))
         .border_1()
-        .border_color(gpui::transparent_black())
+        .border_color(if active {
+            theme.accent
+        } else {
+            gpui::transparent_black()
+        })
         .bg(if active {
-            gpui::rgb(0x262a34).into()
+            theme.accent_subtle
         } else {
             gpui::transparent_black()
         })
@@ -47,7 +51,7 @@ pub fn icon_button(
         .cursor_pointer()
         .hover(|s| {
             s.bg(if active {
-                gpui::rgb(0x262a34).into()
+                theme.accent_subtle
             } else {
                 theme.bg_subtle
             })

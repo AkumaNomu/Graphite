@@ -52,38 +52,44 @@ fn inline_field(
         return div()
             .flex()
             .flex_col()
-            .gap(px(5.0))
-            .child(render_input_box(&ctx.inline_input, theme))
+            .gap(px(3.0))
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(10.0))
+                    .gap(px(4.0))
+                    .child(div().flex_1().min_w_0().child(render_input_box(&ctx.inline_input, theme)))
                     .child(
                         div()
                             .id(SharedString::from(format!("{id}-save")))
-                            .px(px(7.0))
-                            .py(px(3.0))
+                            .size(px(22.0))
                             .rounded(px(4.0))
                             .bg(theme.accent_subtle)
                             .cursor_pointer()
-                            .text_size(px(11.0))
-                            .text_color(theme.text_primary)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .hover(|s| s.bg(theme.accent))
                             .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                                 save(window, cx);
                             })
-                            .child("Save"),
+                            .child(render_icon(IconKind::Check, px(12.0), theme.text_primary)),
                     )
                     .child(
                         div()
                             .id(SharedString::from(format!("{id}-cancel")))
+                            .size(px(22.0))
+                            .rounded(px(4.0))
+                            .bg(theme.bg_elevated)
                             .cursor_pointer()
-                            .text_size(px(11.0))
-                            .text_color(theme.text_muted)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .hover(|s| s.bg(theme.bg_subtle))
                             .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                                 cancel(window, cx);
                             })
-                            .child("Cancel"),
+                            .child(render_icon(IconKind::Close, px(12.0), theme.text_muted)),
                     ),
             )
             .when_some(ctx.inline_error.as_deref(), |el, error| {
@@ -584,12 +590,15 @@ pub fn render_inspector_panel(
                                     initial: &str,
                                     multiline: bool| {
                         let display = div()
+                            .min_w(px(72.0))
                             .px(px(8.0))
                             .py(px(2.0))
                             .rounded(px(4.0))
                             .bg(theme.bg_subtle)
                             .border_1()
                             .border_color(theme.border_subtle)
+                            .flex()
+                            .justify_end()
                             .text_size(scale_px(11.5, ctx.ui_scale))
                             .text_color(theme.text_primary)
                             .child(val.to_string())
@@ -688,23 +697,30 @@ pub fn render_inspector_panel(
                         )
                         .child({
                             let display = div()
-                                    .px(scale_px(10.0, ctx.ui_scale))
-                                    .py(scale_px(7.0, ctx.ui_scale))
+                                    .p(scale_px(10.0, ctx.ui_scale))
                                     .rounded(px(6.0))
-                                    .bg(theme.bg_elevated)
+                                    .bg(gpui::rgb(0x13151a))
                                     .border_1()
                                     .border_color(theme.border_subtle)
                                     .flex()
                                     .flex_col()
-                                    .gap(px(4.0))
+                                    .gap(px(6.0))
                                     .child(
                                         div()
                                             .text_size(scale_px(10.5, ctx.ui_scale))
+                                            .font_weight(gpui::FontWeight::SEMIBOLD)
                                             .text_color(theme.text_muted)
                                             .child("NOTES"),
                                     )
                                     .child(
                                         div()
+                                            .px(px(8.0))
+                                            .py(px(6.0))
+                                            .rounded(px(4.0))
+                                            .bg(gpui::rgb(0x0E1014))
+                                            .border_1()
+                                            .border_color(gpui::rgb(0x22262E))
+                                            .hover(|s| s.border_color(gpui::rgb(0x383E4A)))
                                             .text_size(scale_px(11.5, ctx.ui_scale))
                                             .text_color(if purpose.is_empty() {
                                                 theme.text_muted
@@ -732,29 +748,52 @@ pub fn render_inspector_panel(
                                 &cancel_inline_edit,
                             )
                         })
-                        .child(
-                            section_card(
-                                &format!("Composition ({})", children.len()),
-                                theme,
-                                ctx.ui_scale,
-                            )
-                            .child(inline_field(
+                        .child({
+                            let raw_btn = inline_field(
                                 "insp-composition-json".into(),
                                 &identity,
                                 composition_key,
                                 &composition_json,
                                 true,
                                 div()
+                                    .px(px(6.0))
+                                    .py(px(2.0))
+                                    .rounded(px(4.0))
+                                    .hover(|s| s.bg(theme.bg_elevated).text_color(theme.text_primary))
                                     .text_size(scale_px(10.5, ctx.ui_scale))
                                     .text_color(theme.text_muted)
-                                    .child("Edit composition data…")
+                                    .child("{ } Raw")
                                     .into_any_element(),
                                 &ctx,
                                 theme,
                                 &begin_inline_edit,
                                 &save_inline_edit,
                                 &cancel_inline_edit,
-                            ))
+                            );
+                            div()
+                                .p(scale_px(10.0, ctx.ui_scale))
+                                .rounded(px(6.0))
+                                .border_1()
+                                .border_color(theme.border_subtle)
+                                .bg(theme.bg_canvas)
+                                .flex()
+                                .flex_col()
+                                .gap(scale_px(6.0, ctx.ui_scale))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap(px(8.0))
+                                        .child(
+                                            div()
+                                                .text_size(scale_px(10.5, ctx.ui_scale))
+                                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                                .text_color(theme.text_muted)
+                                                .child(format!("COMPOSITION ({})", children.len())),
+                                        )
+                                        .child(raw_btn),
+                                )
                             .when(children.is_empty(), |c| {
                                 c.child(
                                     div()
@@ -778,13 +817,60 @@ pub fn render_inspector_panel(
                                     .and_then(|v| v.as_str())
                                     .or(component_name)
                                     .unwrap_or("Unnamed element");
-                                let kind = if component_id.is_some() { "component" } else { node
+                                let is_component = component_id.is_some();
+                                let kind = if is_component { "component" } else { node
                                     .get("kind")
                                     .or_else(|| node.get("type"))
                                     .and_then(|v| v.as_str())
                                     .unwrap_or("element") };
-                                div().flex().items_center().justify_between()
-                                    .child(kv_row(kind, label, theme, ctx.ui_scale))
+                                div()
+                                    .group(SharedString::from(format!("comp-row-{index}")))
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(px(6.0))
+                                    .py(px(3.0))
+                                    .px(px(4.0))
+                                    .rounded(px(4.0))
+                                    .hover(|s| s.bg(theme.bg_elevated))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(6.0))
+                                            .child(
+                                                div()
+                                                    .text_size(px(11.0))
+                                                    .text_color(gpui::hsla(0.0, 0.0, 1.0, 0.0))
+                                                    .group_hover(
+                                                        SharedString::from(format!("comp-row-{index}")),
+                                                        |s| s.text_color(theme.text_muted),
+                                                    )
+                                                    .child("⋮⋮"),
+                                            )
+                                            .child(if is_component {
+                                                render_icon(IconKind::Component, px(14.0), theme.text_muted)
+                                            } else {
+                                                div()
+                                                    .text_size(scale_px(11.0, ctx.ui_scale))
+                                                    .text_color(theme.text_muted)
+                                                    .child(kind.to_string())
+                                                    .into_any_element()
+                                            })
+                                            .child(
+                                                div()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .overflow_hidden()
+                                                    .whitespace_nowrap()
+                                                    .text_ellipsis()
+                                                    .text_size(scale_px(12.0, ctx.ui_scale))
+                                                    .text_color(theme.text_primary)
+                                                    .child(label.to_string()),
+                                            ),
+                                    )
                                     .child({
                                         let id = res.identity.clone();
                                         let callback = std::rc::Rc::clone(&patch_resource);
@@ -801,74 +887,272 @@ pub fn render_inspector_panel(
                             }))
                             .child({
                                 let toggle = std::rc::Rc::clone(&toggle_component_picker);
-                                div().id("inspector-component-picker").px(px(8.0)).py(px(5.0)).rounded(px(4.0))
-                                    .bg(theme.bg_subtle).cursor_pointer().text_color(theme.text_primary)
-                                    .on_mouse_down(MouseButton::Left, move |_, window, cx| toggle(window, cx))
-                                    .flex().items_center().gap(scale_px(6.0, ctx.ui_scale))
-                                    .child(render_icon(IconKind::Plus, scale_px(12.0, ctx.ui_scale), theme.text_muted))
-                                    .child(div().flex_1().child("Add component"))
-                                    .child(render_icon(IconKind::ChevronDown, scale_px(12.0, ctx.ui_scale), theme.text_muted))
+                                let cb_create = std::rc::Rc::clone(&create_component);
+                                div()
+                                    .relative()
+                                    .child(
+                                        div()
+                                            .id("inspector-component-picker")
+                                            .w_full()
+                                            .h(scale_px(32.0, ctx.ui_scale))
+                                            .px(scale_px(10.0, ctx.ui_scale))
+                                            .rounded(px(4.0))
+                                            .bg(theme.bg_subtle)
+                                            .border_1()
+                                            .border_color(theme.border_subtle)
+                                            .cursor_pointer()
+                                            .hover(|s| s.border_color(theme.border_strong))
+                                            .flex()
+                                            .items_center()
+                                            .justify_between()
+                                            .text_size(scale_px(13.0, ctx.ui_scale))
+                                            .text_color(theme.text_primary)
+                                            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                                                toggle(window, cx)
+                                            })
+                                            .child(
+                                                div().flex().items_center().gap(scale_px(6.0, ctx.ui_scale))
+                                                    .child(render_icon(IconKind::Plus, scale_px(12.0, ctx.ui_scale), theme.text_muted))
+                                                    .child("Add component or element"),
+                                            )
+                                            .child(render_icon(
+                                                IconKind::ChevronDown,
+                                                px(14.0),
+                                                theme.text_muted,
+                                            )),
+                                    )
+                                    .when(ctx.component_picker_open, |wrap| {
+                                        wrap.child(
+                                            div()
+                                                .id("inspector-component-popover")
+                                                .occlude()
+                                                .absolute()
+                                                .top_full()
+                                                .left_0()
+                                                .right_0()
+                                                .mt(px(4.0))
+                                                .max_h(px(240.0))
+                                                .overflow_y_scroll()
+                                                .p(px(6.0))
+                                                .rounded(px(6.0))
+                                                .bg(theme.bg_surface)
+                                                .border_1()
+                                                .border_color(theme.border_strong)
+                                                .shadow(vec![
+                                                    gpui::BoxShadow::new(
+                                                        px(0.0),
+                                                        px(12.0),
+                                                        gpui::hsla(0.0, 0.0, 0.0, 0.75),
+                                                    )
+                                                    .blur_radius(px(32.0)),
+                                                ])
+                                                .flex()
+                                                .flex_col()
+                                                .gap(px(3.0))
+                                                .child(crate::ui::text_input::render_input_box(
+                                                    &ctx.component_picker_input,
+                                                    theme,
+                                                ))
+                                                .children(
+                                                    ctx.resources
+                                                        .iter()
+                                                        .filter(|r| {
+                                                            r.kind == "component"
+                                                                && !r.stale
+                                                                && r.identity != res.identity
+                                                                && r.name.to_lowercase().contains(
+                                                                    &ctx.component_picker_query
+                                                                        .to_lowercase(),
+                                                                )
+                                                        })
+                                                        .map(|component| {
+                                                            let target = component.identity.clone();
+                                                            let callback =
+                                                                std::rc::Rc::clone(&add_component);
+                                                            div()
+                                                                .id(SharedString::from(format!(
+                                                                    "page-add-{}",
+                                                                    component.id
+                                                                )))
+                                                                .px(px(6.0))
+                                                                .py(px(4.0))
+                                                                .rounded(px(4.0))
+                                                                .flex()
+                                                                .items_center()
+                                                                .gap(px(6.0))
+                                                                .hover(|s| {
+                                                                    s.bg(theme.bg_elevated)
+                                                                        .text_color(
+                                                                            theme.text_primary,
+                                                                        )
+                                                                })
+                                                                .cursor_pointer()
+                                                                .text_size(scale_px(
+                                                                    12.0,
+                                                                    ctx.ui_scale,
+                                                                ))
+                                                                .text_color(theme.text_secondary)
+                                                                .on_mouse_down(
+                                                                    MouseButton::Left,
+                                                                    move |_, window, cx| {
+                                                                        callback(
+                                                                            target.clone(),
+                                                                            window,
+                                                                            cx,
+                                                                        )
+                                                                    },
+                                                                )
+                                                                .child(render_icon(
+                                                                    IconKind::Component,
+                                                                    px(13.0),
+                                                                    theme.text_muted,
+                                                                ))
+                                                                .child(component.name.clone())
+                                                        }),
+                                                )
+                                                .children(
+                                                    ["text", "heading", "button", "container"]
+                                                        .into_iter()
+                                                        .map(|kind| {
+                                                            let id = res.identity.clone();
+                                                            let callback =
+                                                                std::rc::Rc::clone(&patch_resource);
+                                                            let mut next = children.to_vec();
+                                                            let item_id = format!(
+                                                                "{}-{}",
+                                                                kind,
+                                                                std::time::SystemTime::now()
+                                                                    .duration_since(
+                                                                        std::time::UNIX_EPOCH,
+                                                                    )
+                                                                    .map(|d| d.as_nanos())
+                                                                    .unwrap_or_default()
+                                                            );
+                                                            let item = if kind == "container" {
+                                                                serde_json::json!({"id": item_id, "type": kind, "props": {"text": kind}, "children": []})
+                                                            } else {
+                                                                serde_json::json!({"id": item_id, "type": kind, "props": {"text": kind}})
+                                                            };
+                                                            next.push(item);
+                                                            div()
+                                                                .id(SharedString::from(format!(
+                                                                    "page-add-element-{kind}"
+                                                                )))
+                                                                .px(px(6.0))
+                                                                .py(px(4.0))
+                                                                .rounded(px(4.0))
+                                                                .hover(|s| {
+                                                                    s.bg(theme.bg_elevated)
+                                                                        .text_color(
+                                                                            theme.text_primary,
+                                                                        )
+                                                                })
+                                                                .cursor_pointer()
+                                                                .text_size(scale_px(
+                                                                    12.0,
+                                                                    ctx.ui_scale,
+                                                                ))
+                                                                .text_color(theme.text_muted)
+                                                                .on_mouse_down(
+                                                                    MouseButton::Left,
+                                                                    move |_, window, cx| {
+                                                                        callback(
+                                                                            id.clone(),
+                                                                            serde_json::json!({"children": next.clone()}),
+                                                                            window,
+                                                                            cx,
+                                                                        )
+                                                                    },
+                                                                )
+                                                                .child(kind)
+                                                        }),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .id("page-create-component")
+                                                        .mt(px(4.0))
+                                                        .pt(px(6.0))
+                                                        .border_t_1()
+                                                        .border_color(theme.border_subtle)
+                                                        .px(px(6.0))
+                                                        .py(px(4.0))
+                                                        .rounded(px(4.0))
+                                                        .cursor_pointer()
+                                                        .flex()
+                                                        .items_center()
+                                                        .gap(px(6.0))
+                                                        .text_size(scale_px(12.0, ctx.ui_scale))
+                                                        .text_color(gpui::rgb(0x9BA3B0))
+                                                        .hover(|s| {
+                                                            s.bg(gpui::rgb(0x181A20))
+                                                                .text_color(theme.text_primary)
+                                                        })
+                                                        .on_mouse_down(
+                                                            MouseButton::Left,
+                                                            move |_, window, cx| {
+                                                                cb_create(window, cx)
+                                                            },
+                                                        )
+                                                        .child(render_icon(
+                                                            IconKind::Plus,
+                                                            px(12.0),
+                                                            gpui::rgb(0x9BA3B0).into(),
+                                                        ))
+                                                        .child("Create new component"),
+                                                ),
+                                        )
+                                    })
                             })
-                            .when(ctx.component_picker_open, |section| section
-                            .child(crate::ui::text_input::render_input_box(&ctx.component_picker_input, theme))
-                            .children(ctx.resources.iter().filter(|r| r.kind == "component" && !r.stale && r.identity != res.identity && r.name.to_lowercase().contains(&ctx.component_picker_query.to_lowercase())).map(|component| {
-                                let target = component.identity.clone();
-                                let callback = std::rc::Rc::clone(&add_component);
-                                div().id(SharedString::from(format!("page-add-{}", component.id)))
-                                    .cursor_pointer().text_size(scale_px(11.0, ctx.ui_scale))
-                                    .text_color(theme.accent_hover)
-                                    .hover(|s| s.text_color(theme.text_primary))
-                                    .on_mouse_down(MouseButton::Left, move |_, window, cx| callback(target.clone(), window, cx))
-                                    .child(format!("+ Add {}", component.name))
-                            })))
-                            .children(["text", "heading", "button", "container"].into_iter().map(|kind| {
-                                let id = res.identity.clone();
-                                let callback = std::rc::Rc::clone(&patch_resource);
-                                let mut next = children.to_vec();
-                                let item_id = format!("{}-{}", kind, std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or_default());
-                                let item = if kind == "container" {
-                                    serde_json::json!({"id": item_id, "type": kind, "props": {"text": kind}, "children": []})
-                                } else {
-                                    serde_json::json!({"id": item_id, "type": kind, "props": {"text": kind}})
-                                };
-                                next.push(item);
-                                div().id(SharedString::from(format!("page-add-element-{kind}")))
-                                    .cursor_pointer().text_size(scale_px(11.0, ctx.ui_scale))
-                                    .text_color(theme.text_secondary)
-                                    .on_mouse_down(MouseButton::Left, move |_, window, cx| callback(id.clone(), serde_json::json!({"children": next.clone()}), window, cx))
-                                    .child(format!("+ Add {kind}"))
-                            }))
-                            .child({
-                                let callback = std::rc::Rc::clone(&create_component);
-                                div().id("page-create-component").cursor_pointer()
-                                    .text_size(scale_px(11.0, ctx.ui_scale)).text_color(theme.accent_hover)
-                                    .on_mouse_down(MouseButton::Left, move |_, window, cx| callback(window, cx))
-                                    .child("+ Create component")
-                            }),
-                        )
-                        .child(
-                            section_card(
-                                &format!("Interactions ({})", interactions.len()),
-                                theme,
-                                ctx.ui_scale,
-                            )
-                            .child(inline_field(
+                        })
+                        .child({
+                            let raw_inter = inline_field(
                                 "insp-interactions-json".into(),
                                 &identity,
                                 "interactions",
                                 &interactions_json,
                                 true,
                                 div()
+                                    .px(px(6.0))
+                                    .py(px(2.0))
+                                    .rounded(px(4.0))
+                                    .hover(|s| s.bg(theme.bg_elevated).text_color(theme.text_primary))
                                     .text_size(scale_px(10.5, ctx.ui_scale))
                                     .text_color(theme.text_muted)
-                                    .child("Edit interaction data…")
+                                    .child("{ } Raw")
                                     .into_any_element(),
                                 &ctx,
                                 theme,
                                 &begin_inline_edit,
                                 &save_inline_edit,
                                 &cancel_inline_edit,
-                            ))
+                            );
+                            div()
+                                .p(scale_px(10.0, ctx.ui_scale))
+                                .rounded(px(6.0))
+                                .border_1()
+                                .border_color(theme.border_subtle)
+                                .bg(theme.bg_canvas)
+                                .flex()
+                                .flex_col()
+                                .gap(scale_px(6.0, ctx.ui_scale))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap(px(8.0))
+                                        .child(
+                                            div()
+                                                .text_size(scale_px(10.5, ctx.ui_scale))
+                                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                                .text_color(theme.text_muted)
+                                                .child(format!(
+                                                    "INTERACTIONS ({})",
+                                                    interactions.len()
+                                                )),
+                                        )
+                                        .child(raw_inter),
+                                )
                             .when(interactions.is_empty(), |c| {
                                 c.child(
                                     div()
@@ -888,8 +1172,8 @@ pub fn render_inspector_panel(
                                     .and_then(|v| v.as_str())
                                     .unwrap_or("action");
                                 kv_row(src, act, theme, ctx.ui_scale)
-                            })),
-                        )
+                            }))
+                        })
                         .child(
                             section_card("Route Configuration", theme, ctx.ui_scale).child(
                                 inline_field(

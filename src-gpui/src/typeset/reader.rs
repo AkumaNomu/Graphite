@@ -24,9 +24,7 @@ use crate::typeset::math::render_math_tex;
 use crate::typeset::mermaid::render_mermaid_diagram;
 use crate::typeset::playback::TracePlayer;
 use crate::typeset::plot::PlotSeries;
-use crate::typeset::prose::{
-    BeginProseEdit, CommitProseEdit, EditableProse, ProseContext, ProseInteraction, ProseRun, prose_runs, replace_prose_run,
-};
+use crate::typeset::prose::{BeginProseEdit, CommitProseEdit, EditableProse, ProseContext, ProseInteraction, ProseRun, prose_runs, replace_prose_run};
 use crate::typeset::viz::{ParsedVizSpec, parse_viz_block, parse_viz_block_with_dir};
 use crate::ui::icons::{IconKind, render_icon};
 use crate::ui::text_input::TextInput;
@@ -44,7 +42,7 @@ const READER_TABLE_HEADER_BG: u32 = 0x16181d;
 const READER_BORDER: u32 = 0x262a34;
 const READER_TEXT: u32 = 0xd8dee9;
 const READER_TEXT_MUTED: u32 = 0x8e95a2;
-const READER_LINK: u32 = 0x58a6ff;
+const READER_LINK: u32 = 0xc85c62;
 
 #[derive(Debug, Clone, Copy)]
 pub enum TraceAction {
@@ -56,6 +54,7 @@ pub enum TraceAction {
     CycleSpeed,
     SetStep(usize),
 }
+
 
 #[derive(Clone)]
 pub struct ReaderCallbacks {
@@ -183,7 +182,7 @@ impl TypesetDocumentCache {
 
         let inner = if let Some(block) = self.doc.blocks.get(ix) {
             render_block(
-                block, self, base_font, typography, theme, ui_scale, callbacks,
+                block, ix, self, base_font, typography, theme, ui_scale, callbacks,
             )
         } else if !self.doc.footnotes.is_empty() && ix == self.doc.blocks.len() {
             let mut fn_box = div()
@@ -607,9 +606,9 @@ pub fn render_document_blocks_cached(
         .flex_col()
         .gap(scale_px(READER_BLOCK_GAP, ui_scale));
 
-    for block in &doc.blocks {
+    for (block_ix, block) in doc.blocks.iter().enumerate() {
         container = container.child(render_block(
-            block, cache, base_font, typography, theme, ui_scale, callbacks,
+            block, block_ix, cache, base_font, typography, theme, ui_scale, callbacks,
         ));
     }
 
@@ -769,6 +768,7 @@ fn render_image_or_placeholder(
 
 fn render_block(
     block: &Block,
+    block_ix: usize,
     cache: &TypesetDocumentCache,
     base_font: gpui::Pixels,
     typography: &TypesetTypographyPreferences,
@@ -886,7 +886,7 @@ fn render_block(
                     )
                 })
                 .children(blocks.iter().map(|b| {
-                    render_block(b, cache, base_font, typography, theme, ui_scale, callbacks)
+                    render_block(b, block_ix, cache, base_font, typography, theme, ui_scale, callbacks)
                 }))
                 .into_any_element()
         }
@@ -1559,7 +1559,7 @@ fn render_block(
                         .into_any_element()
                 }
                 Ok(ParsedVizSpec::Plot { title, series }) => {
-                    let palette: [u32; 4] = [READER_LINK, 0x38bdf8, 0x22c55e, 0xf59e0b];
+                    let palette: [u32; 4] = [READER_LINK, 0xb94a50, 0x22c55e, 0xf59e0b];
                     let (mut min_x, mut max_x) = (f64::INFINITY, f64::NEG_INFINITY);
                     let (mut min_y, mut max_y) = (f64::INFINITY, f64::NEG_INFINITY);
                     for s in &series {
@@ -2753,6 +2753,209 @@ fn push_styled_runs(
     }
 }
 
+struct ReaderTextSelection {
+    id: u64,
+    text: String,
+    anchor: usize,
+    head: usize,
+    dragging: bool,
+}
+
+fn active_text_selection() -> &'static std::sync::Mutex<Option<ReaderTextSelection>> {
+    static SEL: std::sync::OnceLock<std::sync::Mutex<Option<ReaderTextSelection>>> =
+        std::sync::OnceLock::new();
+    SEL.get_or_init(|| std::sync::Mutex::new(None))
+}
+
+struct SelectableStyledText {
+    id: u64,
+    text: String,
+    styled: StyledText,
+}
+
+impl gpui::Element for SelectableStyledText {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<gpui::ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _id: Option<&gpui::GlobalElementId>,
+        _inspector_id: Option<&gpui::InspectorElementId>,
+        window: &mut gpui::Window,
+        cx: &mut gpui::App,
+    ) -> (gpui::LayoutId, Self::RequestLayoutState) {
+        let (layout_id, _) = self.styled.request_layout(None, None, window, cx);
+        (layout_id, ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _id: Option<&gpui::GlobalElementId>,
+        _inspector_id: Option<&gpui::InspectorElementId>,
+        bounds: gpui::Bounds<gpui::Pixels>,
+        _request_layout: &mut Self::RequestLayoutState,
+        window: &mut gpui::Window,
+        cx: &mut gpui::App,
+    ) -> Self::PrepaintState {
+        self.styled.prepaint(None, None, bounds, &mut (), window, cx);
+    }
+
+    fn paint(
+        &mut self,
+        _id: Option<&gpui::GlobalElementId>,
+        _inspector_id: Option<&gpui::InspectorElementId>,
+        bounds: gpui::Bounds<gpui::Pixels>,
+        _request_layout: &mut Self::RequestLayoutState,
+        _prepaint: &mut Self::PrepaintState,
+        window: &mut gpui::Window,
+        cx: &mut gpui::App,
+    ) {
+        let layout = self.styled.layout().clone();
+        if let Ok(guard) = active_text_selection().lock()
+            && let Some(sel) = guard.as_ref()
+            && sel.id == self.id
+        {
+            let start = sel.anchor.min(sel.head);
+            let end = sel.anchor.max(sel.head);
+            if start < end {
+                let lh = layout.line_height();
+                if let (Some(p0), Some(p1)) =
+                    (layout.position_for_index(start), layout.position_for_index(end))
+                {
+                    let sel_bg = hsla(0.99, 0.45, 0.50, 0.28);
+                    let row_tol = f32::from(lh) * 0.4;
+                    if (f32::from(p0.y) - f32::from(p1.y)).abs() <= row_tol {
+                        let quad = gpui::Bounds {
+                            origin: gpui::point(p0.x, p0.y),
+                            size: gpui::size((p1.x - p0.x).max(px(2.0)), lh),
+                        };
+                        window.paint_quad(gpui::fill(quad, sel_bg));
+                    } else {
+                        let first_w = (bounds.right() - p0.x).max(px(2.0));
+                        window.paint_quad(gpui::fill(
+                            gpui::Bounds {
+                                origin: gpui::point(p0.x, p0.y),
+                                size: gpui::size(first_w, lh),
+                            },
+                            sel_bg,
+                        ));
+                        let mut y = p0.y + lh;
+                        while y + px(row_tol) < p1.y {
+                            window.paint_quad(gpui::fill(
+                                gpui::Bounds {
+                                    origin: gpui::point(bounds.left(), y),
+                                    size: gpui::size(bounds.size.width, lh),
+                                },
+                                sel_bg,
+                            ));
+                            y += lh;
+                        }
+                        let last_w = (p1.x - bounds.left()).max(px(2.0));
+                        window.paint_quad(gpui::fill(
+                            gpui::Bounds {
+                                origin: gpui::point(bounds.left(), p1.y),
+                                size: gpui::size(last_w, lh),
+                            },
+                            sel_bg,
+                        ));
+                    }
+                }
+            }
+        }
+
+        self.styled.paint(None, None, bounds, &mut (), &mut (), window, cx);
+
+        let id = self.id;
+        let text_down = self.text.clone();
+        let layout_down = layout.clone();
+        window.on_mouse_event(move |ev: &gpui::MouseDownEvent, phase, window, _cx| {
+            if phase != gpui::DispatchPhase::Bubble || ev.button != MouseButton::Left {
+                return;
+            }
+            if bounds.contains(&ev.position) {
+                if let Ok(idx) = layout_down.index_for_position(ev.position)
+                    && let Ok(mut guard) = active_text_selection().lock()
+                {
+                    *guard = Some(ReaderTextSelection {
+                        id,
+                        text: text_down.clone(),
+                        anchor: idx,
+                        head: idx,
+                        dragging: true,
+                    });
+                    window.refresh();
+                }
+            } else if let Ok(mut guard) = active_text_selection().lock()
+                && guard.as_ref().is_some_and(|sel| sel.id == id && !sel.dragging)
+            {
+                *guard = None;
+                window.refresh();
+            }
+        });
+
+        let layout_move = layout;
+        window.on_mouse_event(move |ev: &gpui::MouseMoveEvent, phase, window, _cx| {
+            if phase != gpui::DispatchPhase::Bubble {
+                return;
+            }
+            if let Ok(mut guard) = active_text_selection().lock()
+                && let Some(sel) = guard.as_mut()
+                && sel.id == id
+                && sel.dragging
+            {
+                let idx = match layout_move.index_for_position(ev.position) {
+                    Ok(i) => i,
+                    Err(i) => i,
+                };
+                if sel.head != idx {
+                    sel.head = idx;
+                    window.refresh();
+                }
+            }
+        });
+
+        window.on_mouse_event(move |ev: &gpui::MouseUpEvent, phase, _window, _cx| {
+            if phase != gpui::DispatchPhase::Bubble || ev.button != MouseButton::Left {
+                return;
+            }
+            if let Ok(mut guard) = active_text_selection().lock()
+                && let Some(sel) = guard.as_mut()
+                && sel.id == id
+            {
+                sel.dragging = false;
+            }
+        });
+
+        window.on_key_event(move |ev: &gpui::KeyDownEvent, phase, _window, cx| {
+            if phase != gpui::DispatchPhase::Bubble {
+                return;
+            }
+            if (ev.keystroke.modifiers.control || ev.keystroke.modifiers.platform)
+                && ev.keystroke.key.eq_ignore_ascii_case("c")
+                && let Ok(guard) = active_text_selection().lock()
+                && let Some(sel) = guard.as_ref()
+                && sel.id == id
+            {
+                let start = sel.anchor.min(sel.head).min(sel.text.len());
+                let end = sel.anchor.max(sel.head).min(sel.text.len());
+                if start < end
+                    && let Some(slice) = sel.text.get(start..end)
+                {
+                    cx.write_to_clipboard(ClipboardItem::new_string(slice.to_string()));
+                }
+            }
+        });
+    }
+}
+
 fn render_inlines_styled(
     inlines: &[Inline],
     base_color: Hsla,
@@ -2782,7 +2985,13 @@ fn render_inlines_styled(
     if text.is_empty() {
         return div().into_any_element();
     }
-    StyledText::new(SharedString::from(text))
-        .with_runs(runs)
-        .into_any_element()
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    std::hash::Hash::hash(&text, &mut hasher);
+    let id = std::hash::Hasher::finish(&hasher);
+    SelectableStyledText {
+        id,
+        text: text.clone(),
+        styled: StyledText::new(SharedString::from(text)).with_runs(runs),
+    }
+    .into_any_element()
 }

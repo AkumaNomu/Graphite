@@ -19,7 +19,7 @@ use graphite_core::ui_preferences::{
     DEFAULT_TYPESET_FONT_FAMILY, DocumentWidth, SUPPORTED_UI_SCALES, TypesetTypographyPatch,
 };
 
-use crate::app::actions::{CUSTOMIZABLE_SHORTCUTS, REFERENCE_SHORTCUTS, normalize_shortcut_combo};
+use crate::app::actions::{CUSTOMIZABLE_SHORTCUTS, normalize_shortcut_combo};
 use crate::app::theme::{GraphiteTheme, SETTINGS_RAIL_WIDTH_PX, scale_px};
 use crate::platform::clipboard;
 use crate::platform::dialogs::{DialogOutcome, FileFilterSpec, pick_open_file, pick_save_file};
@@ -1157,22 +1157,7 @@ impl Render for SettingsWorkspace {
                                         .contains(&query)
                             })
                             .collect();
-                        let ref_matches: Vec<_> = REFERENCE_SHORTCUTS
-                            .iter()
-                            .filter(|r| {
-                                r.category == group
-                                    && (query.is_empty()
-                                        || format!(
-                                            "{} {} {}",
-                                            r.label,
-                                            r.combo,
-                                            r.description.unwrap_or("")
-                                        )
-                                        .to_ascii_lowercase()
-                                        .contains(&query))
-                            })
-                            .collect();
-                        let total = custom_matches.len() + ref_matches.len();
+                        let total = custom_matches.len();
                         if total == 0 {
                             return None;
                         }
@@ -1352,41 +1337,6 @@ impl Render for SettingsWorkspace {
                                                     ),
                                             )
                                     }))
-                                    .children(
-                                        ref_matches.into_iter().map(|r| {
-                                            div()
-                                                .px(scale_px(12.0, ui_scale))
-                                                .py(scale_px(7.0, ui_scale))
-                                                .border_t_1()
-                                                .border_color(theme.border_subtle)
-                                                .flex()
-                                                .items_center()
-                                                .justify_between()
-                                                .child(
-                                                    div()
-                                                        .text_size(scale_px(12.5, ui_scale))
-                                                        .text_color(theme.text_secondary)
-                                                        .child(r.label),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .px(scale_px(7.0, ui_scale))
-                                                        .py(px(2.0))
-                                                        .rounded(px(4.0))
-                                                        .border_1()
-                                                        .border_color(theme.border_subtle)
-                                                        .bg(theme.bg_canvas)
-                                                        .text_size(scale_px(11.5, ui_scale))
-                                                        .text_color(theme.text_muted)
-                                                        .child(
-                                                            r.combo
-                                                                .split('+')
-                                                                .collect::<Vec<_>>()
-                                                                .join(" + "),
-                                                        ),
-                                                )
-                                        }),
-                                    )
                                 })
                                 .into_any_element(),
                         )
@@ -2262,6 +2212,7 @@ impl Render for SettingsWorkspace {
             .relative()
             .flex()
             .bg(theme.bg_canvas)
+            .child(crate::ui::background::dotted_background(theme.bg_canvas))
             .capture_key_down(cx.listener(Self::handle_shortcut_key_down))
             .child(sidebar)
             .child(

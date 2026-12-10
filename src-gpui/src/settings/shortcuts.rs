@@ -12,6 +12,13 @@ pub struct ShortcutConflict {
     pub labels: Vec<&'static str>,
 }
 
+fn contexts_overlap(a: Option<&str>, b: Option<&str>) -> bool {
+    match (a, b) {
+        (None, _) | (_, None) => true,
+        (Some(a), Some(b)) => a == b,
+    }
+}
+
 /// Captures a `KeyDownEvent` during shortcut recording.
 /// Returns `Some(None)` on Escape (cancel), `Some(Some(""))` on Backspace (clear),
 /// `Some(Some(combo))` on a valid key combo, or `None` for bare modifier presses.
@@ -40,7 +47,9 @@ pub fn capture_keystroke_combo(ev: &KeyDownEvent) -> Option<Option<String>> {
     if ev.keystroke.modifiers.shift {
         parts.push("Shift".to_string());
     }
-    let key_part = if key.len() == 1 {
+    let key_part = if key == "+" || key == "=" {
+        "Plus".to_string()
+    } else if key.len() == 1 {
         key.to_ascii_uppercase()
     } else {
         key.to_string()
@@ -53,14 +62,17 @@ pub fn detect_shortcut_conflicts(
     workspace_drafts: &BTreeMap<String, String>,
     quick_capture: &str,
 ) -> Vec<ShortcutConflict> {
-    let mut by_combo: BTreeMap<String, Vec<&'static str>> = BTreeMap::new();
+    let mut by_combo: BTreeMap<String, Vec<(&'static str, Option<&'static str>)>> = BTreeMap::new();
     for def in CUSTOMIZABLE_SHORTCUTS {
         let combo = workspace_drafts
             .get(def.id)
             .map(|s| normalize_shortcut_combo(s))
             .unwrap_or_default();
         if !combo.is_empty() {
-            by_combo.entry(combo).or_default().push(def.label);
+            by_combo
+                .entry(combo)
+                .or_default()
+                .push((def.label, def.context));
         }
     }
     let global_norm = normalize_shortcut_combo(quick_capture);
@@ -68,13 +80,23 @@ pub fn detect_shortcut_conflicts(
         by_combo
             .entry(global_norm)
             .or_default()
-            .push("Quick Capture");
+            .push(("Quick Capture", None));
     }
 
     by_combo
         .into_iter()
-        .filter(|(_, labels)| labels.len() > 1)
-        .map(|(combo, labels)| ShortcutConflict { combo, labels })
+        .filter(|(_, bindings)| {
+            bindings.iter().enumerate().any(|(i, (_, context))| {
+                bindings
+                    .iter()
+                    .skip(i + 1)
+                    .any(|(_, other)| contexts_overlap(*context, *other))
+            })
+        })
+        .map(|(combo, bindings)| ShortcutConflict {
+            combo,
+            labels: bindings.into_iter().map(|(label, _)| label).collect(),
+        })
         .collect()
 }
 
@@ -98,7 +120,15 @@ pub fn workspace_shortcut_conflict_label(
             .get(def.id)
             .map(|s| normalize_shortcut_combo(s))
             .unwrap_or_default();
-        if other == combo {
+        if other == combo
+            && contexts_overlap(
+                def.context,
+                CUSTOMIZABLE_SHORTCUTS
+                    .iter()
+                    .find(|item| item.id == id)
+                    .and_then(|item| item.context),
+            )
+        {
             return Some(def.label);
         }
     }
