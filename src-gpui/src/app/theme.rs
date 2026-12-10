@@ -2,6 +2,7 @@ use std::path::Path;
 
 use gpui::{App, Hsla, Pixels, SharedString, px, rgb};
 use graphite_core::storage::settings::UiDensity;
+use graphite_core::ui_preferences::DEFAULT_TYPESET_FONT_FAMILY;
 
 use crate::settings::fonts::{load_font_catalog, register_custom_font_into_gpui};
 
@@ -9,8 +10,10 @@ pub const CHROME_HEIGHT_PX: f32 = 34.0;
 pub const RAIL_WIDTH_PX: f32 = 248.0;
 pub const INSPECTOR_WIDTH_PX: f32 = 288.0;
 pub const SETTINGS_RAIL_WIDTH_PX: f32 = 224.0;
-pub const FONT_FAMILY_UI: &str = "Host Grotesk";
+pub const FONT_FAMILY_UI: &str = DEFAULT_TYPESET_FONT_FAMILY;
 
+const CANTARELL_VF_BYTES: &[u8] = include_bytes!("../../../public/fonts/Cantarell-VF.otf");
+const CANTARELL_LICENSE: &str = include_str!("../../../public/fonts/Cantarell-LICENSE.txt");
 pub const HOST_GROTESK_VF_BYTES: &[u8] = include_bytes!("../../assets/HostGrotesk-VF.ttf");
 pub const HOST_GROTESK_ITALIC_VF_BYTES: &[u8] =
     include_bytes!("../../assets/HostGrotesk-Italic-VF.ttf");
@@ -94,15 +97,16 @@ pub fn ui_font_family() -> SharedString {
     SharedString::from(FONT_FAMILY_UI)
 }
 
-/// Registers bundled Host Grotesk variable fonts with GPUI's text system.
+/// Registers Cantarell and the legacy Host Grotesk reading family.
 pub fn register_bundled_fonts(cx: &mut App) {
-    let _ = HOST_GROTESK_LICENSE;
+    let _ = (CANTARELL_LICENSE, HOST_GROTESK_LICENSE);
     let fonts = vec![
+        std::borrow::Cow::Borrowed(CANTARELL_VF_BYTES),
         std::borrow::Cow::Borrowed(HOST_GROTESK_VF_BYTES),
         std::borrow::Cow::Borrowed(HOST_GROTESK_ITALIC_VF_BYTES),
     ];
     if let Err(err) = cx.text_system().add_fonts(fonts) {
-        log::warn!("Failed to register bundled Host Grotesk fonts: {err}");
+        log::warn!("Failed to register bundled fonts: {err}");
     }
 }
 

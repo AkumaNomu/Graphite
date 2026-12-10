@@ -1,7 +1,4 @@
-import {
-  fetchUiPreferences,
-  updateUiPreferences,
-} from "../lib/ipc/storage.ts";
+import { fetchUiPreferences, updateUiPreferences } from "../lib/ipc/storage.ts";
 import type {
   DocumentWidthPreference,
   TypesetTypographyPreferences,
@@ -13,8 +10,10 @@ const UI_SCALE_KEY = "graphite:ui-scale";
 const DOCUMENT_WIDTH_KEY = "graphite:document-width";
 const TYPESET_TYPOGRAPHY_KEY = "graphite:typeset-typography";
 
+export const DEFAULT_TYPESET_FONT_FAMILY = "Cantarell";
+
 const DEFAULT_TYPOGRAPHY: TypesetTypographyPreferences = {
-  fontFamily: "Segoe UI",
+  fontFamily: DEFAULT_TYPESET_FONT_FAMILY,
   fontSize: 16,
   lineHeight: 1.65,
 };
@@ -102,7 +101,9 @@ function readLegacyBrowserPreferences(): UiPreferencesPatch {
     if (scale !== undefined) {
       patch.uiScale = scale;
     }
-    const width = validateDocumentWidth(localStorage.getItem(DOCUMENT_WIDTH_KEY));
+    const width = validateDocumentWidth(
+      localStorage.getItem(DOCUMENT_WIDTH_KEY),
+    );
     if (width !== undefined) {
       patch.documentWidth = width;
     }

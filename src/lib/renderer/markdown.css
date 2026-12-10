@@ -2,8 +2,7 @@
   color: #e2e8f0;
   max-width: 72ch;
   margin-inline: auto;
-  font-family:
-    var(--typeset-font-family, "Segoe UI"), "Helvetica Neue", sans-serif;
+  font-family: var(--typeset-font-family, var(--font-sans)), sans-serif;
   font-size: var(--typeset-font-size, 16px);
   line-height: var(--typeset-line-height, 1.65);
   overflow-wrap: break-word;

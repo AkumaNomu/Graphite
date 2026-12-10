@@ -5,6 +5,7 @@ import {
   type CustomFont,
 } from "../lib/ipc/fonts.ts";
 import {
+  DEFAULT_TYPESET_FONT_FAMILY,
   isWindowsUiBridgePlatform,
   uiPreferencesBridge,
 } from "./uiPreferences.svelte.ts";
@@ -12,17 +13,18 @@ import {
 export type TypesetFontFamily = string;
 
 export function typesetFontStack(family: string): string {
-  const safeFamily = family.replace(/[\\"\r\n]/g, " ").trim() || "Segoe UI";
+  const safeFamily =
+    family.replace(/[\\"\r\n]/g, " ").trim() || DEFAULT_TYPESET_FONT_FAMILY;
   const quotedFamily = `"${safeFamily}"`;
   return safeFamily === "Georgia"
     ? `${quotedFamily}, "Times New Roman", serif`
-    : `${quotedFamily}, "Segoe UI", Arial, sans-serif`;
+    : `${quotedFamily}, var(--font-sans), sans-serif`;
 }
 
 const STORAGE_KEY = "graphite:typeset-typography";
 
 function createTypesetPreferences() {
-  let fontFamily = $state<TypesetFontFamily>("Segoe UI");
+  let fontFamily = $state<TypesetFontFamily>(DEFAULT_TYPESET_FONT_FAMILY);
   let fontSize = $state(16);
   let lineHeight = $state(1.65);
   let error = $state<string | null>(null);

@@ -15,7 +15,9 @@ use graphite_core::fonts::FontCatalog;
 use graphite_core::search::{SearchIndexStatus, get_search_index_status, rebuild_search_index};
 use graphite_core::state::AppState;
 use graphite_core::storage::settings::UiDensity;
-use graphite_core::ui_preferences::{DocumentWidth, SUPPORTED_UI_SCALES, TypesetTypographyPatch};
+use graphite_core::ui_preferences::{
+    DEFAULT_TYPESET_FONT_FAMILY, DocumentWidth, SUPPORTED_UI_SCALES, TypesetTypographyPatch,
+};
 
 use crate::app::actions::{CUSTOMIZABLE_SHORTCUTS, REFERENCE_SHORTCUTS, normalize_shortcut_combo};
 use crate::app::theme::{GraphiteTheme, SETTINGS_RAIL_WIDTH_PX, scale_px};
@@ -75,6 +77,7 @@ impl SettingsWorkspace {
         let font_catalog =
             load_font_catalog(&state.storage.paths.data_dir).unwrap_or(FontCatalog {
                 installed: vec![
+                    DEFAULT_TYPESET_FONT_FAMILY.to_string(),
                     "Host Grotesk".to_string(),
                     "Segoe UI".to_string(),
                     "Georgia".to_string(),
@@ -794,7 +797,9 @@ impl Render for SettingsWorkspace {
                 let font_query = self.font_search.read(cx).text().to_ascii_lowercase();
                 let mut seen_fonts = BTreeSet::new();
                 let mut all_fonts = Vec::new();
-                for f in std::iter::once("Host Grotesk".to_string())
+                for f in [DEFAULT_TYPESET_FONT_FAMILY, "Host Grotesk"]
+                    .into_iter()
+                    .map(str::to_owned)
                     .chain(self.font_catalog.custom.iter().map(|c| c.family.clone()))
                     .chain(self.font_catalog.installed.iter().cloned())
                     .chain(std::iter::once(
@@ -950,7 +955,7 @@ impl Render for SettingsWorkspace {
                                                         let r = this.prefs.set_typography(
                                                             TypesetTypographyPatch {
                                                                 font_family: Some(
-                                                                    "Host Grotesk".to_string(),
+                                                                    DEFAULT_TYPESET_FONT_FAMILY.to_string(),
                                                                 ),
                                                                 ..Default::default()
                                                             },

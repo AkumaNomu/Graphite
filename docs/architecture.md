@@ -474,6 +474,8 @@ Atlas serializes board commits on a background executor and keeps its previous b
 
 Atlas Skills uses the native Typeset Markdown cache and saved Typeset typography and width preferences. The vault resource remains the source of truth. A skill draft records the resource version it was opened from and uses the vault's fingerprint and conflict handling on save.
 
+GPUI and Tauri use the bundled Cantarell family for the shell and as the Typeset default. Typeset continues to apply any saved document font preference.
+
 ## Offline vault inventory
 
 `graphite-cli inspect-vault` calls the shared core manifest reader and resource scanner. It returns the manifest, resource locations and outgoing references, and source diagnostics. The scan runs without a desktop session, file watcher, or writes to the vault.
