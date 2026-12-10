@@ -306,7 +306,7 @@
     background: var(--color-bg-elevated);
     color: var(--color-text-secondary);
     font-size: 11px;
-    font-family: var(--font-mono);
+    font-family: var(--font-sans);
   }
 
   .chrome-cmd-btn:hover {

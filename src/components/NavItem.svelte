@@ -56,7 +56,7 @@
   }
 
   .nav-shortcut {
-    font-family: var(--font-mono);
+    font-family: var(--font-sans);
     font-size: var(--text-xs);
     color: var(--color-text-muted);
   }

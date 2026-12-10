@@ -8054,7 +8054,7 @@
     grid-template-columns: auto minmax(0, 1fr);
     align-items: baseline;
     color: #888;
-    font: 9px var(--font-mono);
+    font: 9px var(--font-sans);
     text-transform: uppercase;
   }
   .preview-container-heading strong {
@@ -8963,7 +8963,7 @@
   .component-instance-left .ordinal {
     flex: 0 0 auto;
     color: var(--color-text-muted);
-    font: 11px var(--font-mono);
+    font: 11px var(--font-sans);
   }
   .component-instance-name {
     min-width: 0;
@@ -9075,7 +9075,7 @@
   .ordinal,
   .primitive-kind {
     color: #777;
-    font: 10px var(--font-mono);
+    font: 10px var(--font-sans);
   }
   .primitive-kind {
     color: #aaa;
@@ -9383,7 +9383,7 @@
     display: block;
     margin-top: 5px;
     color: #f08d98;
-    font: 11px var(--font-mono);
+    font: 11px var(--font-sans);
     overflow-wrap: anywhere;
   }
   .json-format {
@@ -9525,7 +9525,7 @@
   }
   .atlas-navigation-actions .revision {
     padding: 0 5px;
-    font: 10px var(--font-mono);
+    font: 10px var(--font-sans);
   }
   .atlas-action-button {
     display: inline-flex;
@@ -9539,7 +9539,7 @@
     border-color: #353535;
     background: #171717;
     color: #ddd;
-    font: 11px var(--font-mono);
+    font: 11px var(--font-sans);
   }
   .atlas-issue-indicator {
     display: inline-flex;
@@ -9547,7 +9547,7 @@
     gap: 6px;
     padding: 0 8px;
     color: #8e8e8e;
-    font: 11px var(--font-mono);
+    font: 11px var(--font-sans);
   }
   .atlas-issue-indicator.has-issues {
     color: #efbd79;
@@ -10208,7 +10208,7 @@
   }
   .component-category {
     color: #c3858e;
-    font: 9px var(--font-mono);
+    font: 9px var(--font-sans);
     letter-spacing: 0.1em;
     text-transform: uppercase;
   }
@@ -10356,7 +10356,7 @@
     border-radius: 0;
     color: #e3c2c6;
     text-align: center;
-    font: 10px var(--font-mono);
+    font: 10px var(--font-sans);
   }
   .composition-canvas {
     position: absolute;
@@ -10648,7 +10648,7 @@
     min-width: 40px;
     color: #aaa;
     text-align: center;
-    font: 10px var(--font-mono);
+    font: 10px var(--font-sans);
   }
   .tools-divider {
     width: 1px;
@@ -10731,7 +10731,7 @@
     border-radius: 6px;
     background: #211215;
     color: #edb9bf;
-    font: 11px var(--font-mono);
+    font: 11px var(--font-sans);
     cursor: pointer;
   }
   .atlas-error-button:hover,
@@ -10786,7 +10786,7 @@
   .atlas-error-dialog-heading p {
     margin: 0 0 4px;
     color: #cf8d96;
-    font: 10px var(--font-mono);
+    font: 10px var(--font-sans);
     letter-spacing: 0.08em;
     text-transform: uppercase;
   }
@@ -10917,7 +10917,7 @@
     border-radius: 4px;
     background: var(--color-bg-subtle);
     color: var(--color-text-secondary);
-    font: 11px var(--font-mono);
+    font: 11px var(--font-sans);
   }
   .overview .graph-panel {
     inset: 0 var(--board-inspector) 0 var(--board-sidebar);
@@ -11247,7 +11247,7 @@
   .atlas-edit-tools .canvas-tool-tooltip kbd,
   .atlas-canvas-tools .canvas-tool-tooltip kbd {
     color: #a2a2a2;
-    font: 10px var(--font-mono);
+    font: 10px var(--font-sans);
     white-space: nowrap;
   }
   .atlas-edit-tools button:nth-last-child(-n + 2) {
@@ -11301,7 +11301,7 @@
   }
   .zoom-preset-menu button kbd {
     color: #8c8c8c;
-    font: 10px var(--font-mono);
+    font: 10px var(--font-sans);
   }
   .zoom-menu-divider {
     height: 1px;
@@ -11323,7 +11323,7 @@
   }
   .atlas-canvas-tools .zoom-percent-button {
     min-width: 48px;
-    font: 11px var(--font-mono);
+    font: 11px var(--font-sans);
     font-variant-numeric: tabular-nums;
   }
   .atlas-canvas-tools button:hover:not(:disabled),
@@ -11352,7 +11352,7 @@
   }
   .contextual-selection-toolbar > span {
     color: var(--color-text-secondary);
-    font: 10px var(--font-mono);
+    font: 10px var(--font-sans);
   }
   .contextual-selection-toolbar button,
   .multiselection-toolbar button {
@@ -11485,7 +11485,7 @@
   }
   .graph-node .page-browser-tag {
     fill: #d89ba4;
-    font: 8.5px var(--font-mono);
+    font: 8.5px var(--font-sans);
     letter-spacing: 0.08em;
   }
   .graph-node .component-pill-card {
@@ -11516,7 +11516,7 @@
   }
   .graph-node .component-meta-pills text {
     fill: #9cb3cc;
-    font: 10px var(--font-mono);
+    font: 10px var(--font-sans);
   }
   .graph-node.active .page-flow-card {
     fill: #241719;
