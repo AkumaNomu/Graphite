@@ -125,3 +125,45 @@ fn refuses_removals_that_leave_live_references() {
     }
     std::fs::remove_file(proposal).unwrap();
 }
+
+#[test]
+fn previews_shared_sources_and_rejects_unusable_paths() {
+    let vault = Path::new(env!("CARGO_MANIFEST_DIR")).join("../examples/blueprint-vault");
+    let proposal = std::env::temp_dir().join(format!(
+        "graphite-proposal-path-{}.json",
+        std::process::id()
+    ));
+    let shared_path = "pages/pages.collection.json";
+    let original = std::fs::read(vault.join(shared_path)).unwrap();
+    let render = |path: &str| {
+        let plan = serde_json::json!({
+            "schemaVersion": 1,
+            "intent": "Add two pages.",
+            "changes": [
+                {"action": "add", "identity": "page:guide", "relativePath": path, "summary": "Add guide."},
+                {"action": "add", "identity": "page:help", "relativePath": path, "summary": "Add help."}
+            ]
+        });
+        std::fs::write(&proposal, plan.to_string()).unwrap();
+        Command::new(env!("CARGO_BIN_EXE_graphite-cli"))
+            .arg("preview-plan")
+            .arg(&vault)
+            .arg(&proposal)
+            .output()
+            .expect("render proposal paths")
+    };
+    let shared = render(shared_path);
+    assert!(shared.status.success(), "{:?}", shared.stderr);
+    let markdown = String::from_utf8(shared.stdout).unwrap();
+    assert!(markdown.contains("Source file already exists."));
+    assert!(markdown.contains("adds multiple resources at this path."));
+    assert_eq!(std::fs::read(vault.join(shared_path)).unwrap(), original);
+    let conflict = render("graphite.json/impossible.json");
+    assert!(!conflict.status.success());
+    assert!(
+        String::from_utf8(conflict.stderr)
+            .unwrap()
+            .contains("conflicts with an existing file")
+    );
+    std::fs::remove_file(proposal).unwrap();
+}

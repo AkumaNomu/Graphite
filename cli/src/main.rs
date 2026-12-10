@@ -500,7 +500,8 @@ fn run(cli: Cli) -> Result<(), (String, bool)> {
     if let TopCommand::PreviewPlan { ref root, ref plan } = cli.command {
         let inventory = graphite_core::vault::inspect_vault(root)
             .map_err(|error| (error.to_string(), cli.json))?;
-        let markdown = plan::preview_plan(&inventory, plan).map_err(|error| (error, cli.json))?;
+        let markdown =
+            plan::preview_plan(root, &inventory, plan).map_err(|error| (error, cli.json))?;
         if cli.json {
             println!(
                 "{}",

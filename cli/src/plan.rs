@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
-use std::fs::File;
-use std::io::Read;
+use std::fs::{self, File};
+use std::io::{ErrorKind, Read};
 use std::path::Path;
 
 use graphite_core::vault::{VaultInventory, is_resource_identity, is_safe_relative_path};
@@ -39,7 +39,11 @@ enum Action {
     Remove,
 }
 
-pub fn preview_plan(inventory: &VaultInventory, path: &Path) -> Result<String, String> {
+pub fn preview_plan(
+    root: &Path,
+    inventory: &VaultInventory,
+    path: &Path,
+) -> Result<String, String> {
     let mut raw = String::new();
     File::open(path)
         .and_then(|file| file.take(MAX_PLAN_BYTES + 1).read_to_string(&mut raw))
@@ -49,10 +53,17 @@ pub fn preview_plan(inventory: &VaultInventory, path: &Path) -> Result<String, S
     }
     let plan: BlueprintPlan = serde_json::from_str(&raw)
         .map_err(|error| format!("Invalid blueprint proposal: {error}"))?;
-    render_plan(inventory, &plan)
+    let root = root
+        .canonicalize()
+        .map_err(|error| format!("Could not resolve the vault root: {error}"))?;
+    render_plan(&root, inventory, &plan)
 }
 
-fn render_plan(inventory: &VaultInventory, plan: &BlueprintPlan) -> Result<String, String> {
+fn render_plan(
+    root: &Path,
+    inventory: &VaultInventory,
+    plan: &BlueprintPlan,
+) -> Result<String, String> {
     if plan.schema_version != 1 || plan.intent.trim().is_empty() || plan.changes.is_empty() {
         return Err("A proposal needs schemaVersion 1, an intent, and at least one change.".into());
     }
@@ -62,6 +73,8 @@ fn render_plan(inventory: &VaultInventory, plan: &BlueprintPlan) -> Result<Strin
         .map(|resource| (resource.identity.as_str(), resource))
         .collect();
     let mut proposed = BTreeMap::new();
+    let mut occupied_paths = BTreeSet::new();
+    let mut additions_by_path = BTreeMap::<_, usize>::new();
     for change in &plan.changes {
         let id = change.identity.as_str();
         if !is_resource_identity(id) || change.summary.trim().is_empty() {
@@ -80,6 +93,11 @@ fn render_plan(inventory: &VaultInventory, plan: &BlueprintPlan) -> Result<Strin
                     "Add '{id}' needs a vault-relative JSON source path."
                 ));
             }
+            let key = addition_path_key(path);
+            if addition_targets_existing_file(root, path)? {
+                occupied_paths.insert(key.clone());
+            }
+            *additions_by_path.entry(key).or_default() += 1;
         } else if !existing.contains_key(id) || change.relative_path.is_some() {
             return Err(format!(
                 "Edit or remove '{id}' needs an existing resource identity without a source path override."
@@ -158,6 +176,21 @@ fn render_plan(inventory: &VaultInventory, plan: &BlueprintPlan) -> Result<Strin
             markdown_text(path),
             markdown_text(&change.summary)
         );
+        if change.action == Action::Add {
+            let key = addition_path_key(path);
+            if occupied_paths.contains(&key) {
+                let _ = writeln!(
+                    output,
+                    "- Source file already exists. Confirm how the new resource will be added to it."
+                );
+            }
+            if additions_by_path.get(&key).is_some_and(|count| *count > 1) {
+                let _ = writeln!(
+                    output,
+                    "- This proposal adds multiple resources at this path. Confirm how they will share the file."
+                );
+            }
+        }
         if let Some(references) = &change.references {
             let after: BTreeSet<_> = references.iter().map(String::as_str).collect();
             let before: BTreeSet<_> = current
@@ -185,6 +218,45 @@ fn render_plan(inventory: &VaultInventory, plan: &BlueprintPlan) -> Result<Strin
         }
     }
     Ok(output)
+}
+
+fn addition_path_key(path: &str) -> String {
+    if cfg!(windows) {
+        path.to_lowercase()
+    } else {
+        path.to_owned()
+    }
+}
+
+fn addition_targets_existing_file(root: &Path, path: &str) -> Result<bool, String> {
+    let mut segments = path.split('/').peekable();
+    let mut current = root.to_owned();
+    while let Some(segment) = segments.next() {
+        current.push(segment);
+        let metadata = match fs::symlink_metadata(&current) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
+            Err(error) => return Err(format!("Could not inspect proposal path '{path}': {error}")),
+        };
+        if metadata.file_type().is_symlink() {
+            return Err(format!("Proposal path '{path}' crosses a symbolic link."));
+        }
+        if segments.peek().is_none() && metadata.is_file() {
+            return Ok(true);
+        }
+        if segments.peek().is_none() || !metadata.is_dir() {
+            return Err(format!(
+                "Proposal path '{path}' conflicts with an existing file or directory."
+            ));
+        }
+        let directory = current
+            .canonicalize()
+            .map_err(|error| format!("Could not resolve proposal path '{path}': {error}"))?;
+        if !directory.starts_with(root) {
+            return Err(format!("Proposal path '{path}' leaves the vault."));
+        }
+    }
+    Ok(false)
 }
 
 fn markdown_text(input: &str) -> String {
