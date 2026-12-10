@@ -69,6 +69,7 @@ pub struct PdfViewerState {
     pub outline: Vec<PdfOutlineItem>,
     pub search_query: String,
     pub search_hits: Vec<usize>,
+    pub search_pending: bool,
     pub cache: HashMap<PdfCacheKey, PdfPageBitmap>,
     pending_pages: HashSet<PdfCacheKey>,
     pub cache_bytes: usize,
@@ -88,6 +89,7 @@ impl PdfViewerState {
             outline: Vec::new(),
             search_query: String::new(),
             search_hits: Vec::new(),
+            search_pending: false,
             cache: HashMap::new(),
             pending_pages: HashSet::new(),
             cache_bytes: 0,
@@ -111,6 +113,15 @@ impl PdfViewerState {
 
     pub fn finish_page_request(&mut self, key: PdfCacheKey) {
         self.pending_pages.remove(&key);
+    }
+
+    pub fn accept_search_results(&mut self, query: &str, pages: Vec<usize>) -> bool {
+        if !self.search_pending || self.search_query != query {
+            return false;
+        }
+        self.search_pending = false;
+        self.search_hits = pages;
+        true
     }
 
     pub fn insert_cached_page(&mut self, key: PdfCacheKey, bitmap: PdfPageBitmap) {
@@ -148,6 +159,21 @@ impl PdfViewerState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn search_replies_cannot_replace_newer_results_or_restore_cleared_hits() {
+        let mut viewer = PdfViewerState::new(PathBuf::from("example.pdf"), "fp".into(), 1);
+        viewer.search_query = "new".into();
+        viewer.search_pending = true;
+        assert!(!viewer.accept_search_results("old", vec![0]));
+        assert!(viewer.search_pending);
+        assert!(viewer.accept_search_results("new", vec![18, 80]));
+        assert_eq!(viewer.search_hits, [18, 80]);
+        viewer.search_query.clear();
+        viewer.search_hits.clear();
+        assert!(!viewer.accept_search_results("new", vec![18, 80]));
+        assert!(viewer.search_hits.is_empty());
+    }
 
     #[test]
     fn requests_uncached_pages_once_until_the_renderer_replies() {

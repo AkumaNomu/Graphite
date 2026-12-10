@@ -38,6 +38,7 @@ pub enum PdfWorkerResponse {
     },
     SearchResults {
         generation: u64,
+        query: String,
         pages: Vec<usize>,
     },
     Error {
@@ -265,16 +266,17 @@ fn run_pdf_worker(
                 let _ = resp_tx.send(PdfWorkerResponse::PageRendered { key, result });
             }
             PdfWorkerRequest::SearchText { generation, query } => {
-                let Some((doc_gen, ref doc)) = active_doc else {
-                    continue;
-                };
-                if doc_gen != generation || query.trim().is_empty() {
+                let Some((_, doc)) = active_doc
+                    .as_ref()
+                    .filter(|(doc_gen, _)| *doc_gen == generation && !query.trim().is_empty())
+                else {
                     let _ = resp_tx.send(PdfWorkerResponse::SearchResults {
                         generation,
+                        query,
                         pages: Vec::new(),
                     });
                     continue;
-                }
+                };
                 let needle = query.to_ascii_lowercase();
                 let mut hits = Vec::new();
                 for (idx, page) in doc.pages().iter().enumerate() {
@@ -286,6 +288,7 @@ fn run_pdf_worker(
                 }
                 let _ = resp_tx.send(PdfWorkerResponse::SearchResults {
                     generation,
+                    query,
                     pages: hits,
                 });
             }

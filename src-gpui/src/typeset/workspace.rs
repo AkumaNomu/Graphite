@@ -1405,11 +1405,15 @@ impl TypesetWorkspace {
         pdf.search_query = query.clone();
         pdf.search_hits.clear();
         self.pdf_search_hit_index = 0;
-        if !query.is_empty() {
-            self.pdf_worker.send(PdfWorkerRequest::SearchText {
+        pdf.search_pending = !query.is_empty();
+        if pdf.search_pending
+            && !self.pdf_worker.send(PdfWorkerRequest::SearchText {
                 generation: pdf.generation,
                 query,
-            });
+            })
+        {
+            pdf.search_pending = false;
+            pdf.error = Some("The PDF renderer is unavailable.".into());
         }
         cx.notify();
     }
@@ -1468,12 +1472,16 @@ impl TypesetWorkspace {
                         cx.notify();
                     }
                 }
-                PdfWorkerResponse::SearchResults { generation, pages } => {
+                PdfWorkerResponse::SearchResults { generation, query, pages } => {
                     if let Some(pdf) = &mut self.pdf_state
                         && pdf.generation == generation
+                        && pdf.accept_search_results(&query, pages)
                     {
-                        pdf.search_hits = pages;
-                        cx.notify();
+                        if let Some(&first_page) = pdf.search_hits.first() {
+                            self.jump_pdf_page(first_page, cx);
+                        } else {
+                            cx.notify();
+                        }
                     }
                 }
                 PdfWorkerResponse::Error {
@@ -1707,6 +1715,7 @@ impl Render for TypesetWorkspace {
                 zoom: f32,
                 outline: Vec<crate::typeset::pdf::PdfOutlineItem>,
                 search_hits: Vec<usize>,
+                search_feedback: Option<&'static str>,
             },
             Markdown {
                 tab_id: String,
@@ -1718,7 +1727,7 @@ impl Render for TypesetWorkspace {
 
         let body_kind = if let Some(tab) = self.active_tab() {
             if tab.is_pdf() {
-                let (error, image, page, count, zoom, outline, search_hits) = self
+                let (error, image, page, count, zoom, outline, search_hits, search_feedback) = self
                     .pdf_state
                     .as_ref()
                     .map(|pdf| {
@@ -1738,9 +1747,16 @@ impl Render for TypesetWorkspace {
                             pdf.zoom,
                             pdf.outline.clone(),
                             pdf.search_hits.clone(),
+                            if pdf.search_pending {
+                                Some("Searching…")
+                            } else if !pdf.search_query.is_empty() && pdf.search_hits.is_empty() {
+                                Some("No matching pages")
+                            } else {
+                                None
+                            },
                         )
                     })
-                    .unwrap_or((None, None, 0, 0, 1.0, Vec::new(), Vec::new()));
+                    .unwrap_or((None, None, 0, 0, 1.0, Vec::new(), Vec::new(), None));
                 BodyKind::Pdf {
                     error,
                     image,
@@ -1749,6 +1765,7 @@ impl Render for TypesetWorkspace {
                     zoom,
                     outline,
                     search_hits,
+                    search_feedback,
                 }
             } else if tab.is_markdown() {
                 if self
@@ -1780,6 +1797,7 @@ impl Render for TypesetWorkspace {
                 zoom,
                 outline: pdf_outline,
                 search_hits,
+                search_feedback,
             } => {
                 let page_padding = scale_px(20.0, ui_scale);
                 let outline_width = if self.pdf_outline_open && !pdf_outline.is_empty() {
@@ -2039,6 +2057,14 @@ impl Render for TypesetWorkspace {
                                             h_find.update(cx, |ws, cx| ws.search_pdf_text(cx));
                                         }),
                                     )
+                                    .when_some(search_feedback, |bar, message| {
+                                        bar.child(
+                                            div()
+                                                .text_size(scale_px(11.5, ui_scale))
+                                                .text_color(theme.text_secondary)
+                                                .child(message),
+                                        )
+                                    })
                                     .when(!search_hits.is_empty(), |bar| {
                                         let total_hits = search_hits.len();
                                         let cur_hit = self.pdf_search_hit_index + 1;
