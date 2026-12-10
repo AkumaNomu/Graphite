@@ -74,74 +74,49 @@ fn parse_highlight_lines_token(token: &str) -> Vec<usize> {
     lines
 }
 
+enum InlineContainer {
+    Link(String),
+    Image(String),
+    Emphasis,
+    Strong,
+    Strikethrough,
+}
+
+struct InlineFrame {
+    container: InlineContainer,
+    children: Vec<Inline>,
+}
+
+fn push_inline(inline: Inline, stack: &mut [InlineFrame], root: &mut Vec<Inline>) {
+    if let Some(frame) = stack.last_mut() {
+        frame.children.push(inline);
+    } else {
+        root.push(inline);
+    }
+}
+
 fn push_text_with_latex_delimiters(
     text: &str,
-    link_stack: &mut Vec<(String, Vec<Inline>)>,
-    image_stack: &mut Vec<(String, Vec<Inline>)>,
-    emphasis_stack: &mut Vec<Vec<Inline>>,
-    strong_stack: &mut Vec<Vec<Inline>>,
-    strike_stack: &mut Vec<Vec<Inline>>,
+    stack: &mut [InlineFrame],
     current_inlines: &mut Vec<Inline>,
 ) {
-    let push = |inline: Inline,
-                link_stack: &mut Vec<(String, Vec<Inline>)>,
-                image_stack: &mut Vec<(String, Vec<Inline>)>,
-                emphasis_stack: &mut Vec<Vec<Inline>>,
-                strong_stack: &mut Vec<Vec<Inline>>,
-                strike_stack: &mut Vec<Vec<Inline>>,
-                current_inlines: &mut Vec<Inline>| {
-        if let Some((_, buf)) = image_stack.last_mut() {
-            buf.push(inline);
-        } else if let Some((_, buf)) = link_stack.last_mut() {
-            buf.push(inline);
-        } else if let Some(buf) = strong_stack.last_mut() {
-            buf.push(inline);
-        } else if let Some(buf) = emphasis_stack.last_mut() {
-            buf.push(inline);
-        } else if let Some(buf) = strike_stack.last_mut() {
-            buf.push(inline);
-        } else {
-            current_inlines.push(inline);
-        }
-    };
-
     let mut rest = text;
     while let Some(start) = rest.find(r"\(") {
         let before = &rest[..start];
         if !before.is_empty() {
-            push(
-                Inline::Text(before.to_string()),
-                link_stack,
-                image_stack,
-                emphasis_stack,
-                strong_stack,
-                strike_stack,
-                current_inlines,
-            );
+            push_inline(Inline::Text(before.to_string()), stack, current_inlines);
         }
         let after = &rest[start + 2..];
         if let Some(end) = after.find(r"\)") {
             let tex = after[..end].trim();
             if !tex.is_empty() {
-                push(
-                    Inline::MathInline(tex.to_string()),
-                    link_stack,
-                    image_stack,
-                    emphasis_stack,
-                    strong_stack,
-                    strike_stack,
-                    current_inlines,
-                );
+                push_inline(Inline::MathInline(tex.to_string()), stack, current_inlines);
             }
             rest = &after[end + 2..];
         } else {
-            push(
+            push_inline(
                 Inline::Text(rest[start..].to_string()),
-                link_stack,
-                image_stack,
-                emphasis_stack,
-                strong_stack,
-                strike_stack,
+                stack,
                 current_inlines,
             );
             rest = "";
@@ -149,15 +124,7 @@ fn push_text_with_latex_delimiters(
         }
     }
     if !rest.is_empty() {
-        push(
-            Inline::Text(rest.to_string()),
-            link_stack,
-            image_stack,
-            emphasis_stack,
-            strong_stack,
-            strike_stack,
-            current_inlines,
-        );
+        push_inline(Inline::Text(rest.to_string()), stack, current_inlines);
     }
 }
 
@@ -291,11 +258,7 @@ pub fn parse_markdown_to_document(source: &str, fallback_title: &str) -> Documen
     let mut footnote_buf = String::new();
     let mut inline_footnote_counter: usize = 0;
 
-    let mut link_stack: Vec<(String, Vec<Inline>)> = Vec::new();
-    let mut image_stack: Vec<(String, Vec<Inline>)> = Vec::new();
-    let mut emphasis_stack: Vec<Vec<Inline>> = Vec::new();
-    let mut strong_stack: Vec<Vec<Inline>> = Vec::new();
-    let mut strike_stack: Vec<Vec<Inline>> = Vec::new();
+    let mut inline_stack: Vec<InlineFrame> = Vec::new();
 
     let push_block = |block: Block,
                       quote_stack: &mut Vec<(Vec<Block>, Range<usize>)>,
@@ -304,28 +267,6 @@ pub fn parse_markdown_to_document(source: &str, fallback_title: &str) -> Documen
             qblocks.push(block);
         } else {
             blocks.push(block);
-        }
-    };
-
-    let push_inline = |inline: Inline,
-                       link_stack: &mut Vec<(String, Vec<Inline>)>,
-                       image_stack: &mut Vec<(String, Vec<Inline>)>,
-                       emphasis_stack: &mut Vec<Vec<Inline>>,
-                       strong_stack: &mut Vec<Vec<Inline>>,
-                       strike_stack: &mut Vec<Vec<Inline>>,
-                       current_inlines: &mut Vec<Inline>| {
-        if let Some((_, buf)) = image_stack.last_mut() {
-            buf.push(inline);
-        } else if let Some((_, buf)) = link_stack.last_mut() {
-            buf.push(inline);
-        } else if let Some(buf) = strong_stack.last_mut() {
-            buf.push(inline);
-        } else if let Some(buf) = emphasis_stack.last_mut() {
-            buf.push(inline);
-        } else if let Some(buf) = strike_stack.last_mut() {
-            buf.push(inline);
-        } else {
-            current_inlines.push(inline);
         }
     };
 
@@ -430,15 +371,24 @@ pub fn parse_markdown_to_document(source: &str, fallback_title: &str) -> Documen
                     in_footnote = Some(label.to_string());
                     footnote_buf.clear();
                 }
-                Tag::Link { dest_url, .. } => {
-                    link_stack.push((dest_url.to_string(), Vec::new()));
+                Tag::Link { dest_url, .. } => inline_stack.push(InlineFrame {
+                    container: InlineContainer::Link(dest_url.to_string()),
+                    children: Vec::new(),
+                }),
+                Tag::Image { dest_url, .. } => inline_stack.push(InlineFrame {
+                    container: InlineContainer::Image(dest_url.to_string()),
+                    children: Vec::new(),
+                }),
+                Tag::Emphasis | Tag::Strong | Tag::Strikethrough => {
+                    inline_stack.push(InlineFrame {
+                        container: match tag {
+                            Tag::Emphasis => InlineContainer::Emphasis,
+                            Tag::Strong => InlineContainer::Strong,
+                            _ => InlineContainer::Strikethrough,
+                        },
+                        children: Vec::new(),
+                    })
                 }
-                Tag::Image { dest_url, .. } => {
-                    image_stack.push((dest_url.to_string(), Vec::new()));
-                }
-                Tag::Emphasis => emphasis_stack.push(Vec::new()),
-                Tag::Strong => strong_stack.push(Vec::new()),
-                Tag::Strikethrough => strike_stack.push(Vec::new()),
                 _ => {}
             },
             Event::End(tag) => match tag {
@@ -626,70 +576,30 @@ pub fn parse_markdown_to_document(source: &str, fallback_title: &str) -> Documen
                         footnotes.insert(label, std::mem::take(&mut footnote_buf));
                     }
                 }
-                TagEnd::Link => {
-                    if let Some((href, text)) = link_stack.pop() {
-                        push_inline(
-                            Inline::Link { text, href },
-                            &mut link_stack,
-                            &mut image_stack,
-                            &mut emphasis_stack,
-                            &mut strong_stack,
-                            &mut strike_stack,
-                            &mut current_inlines,
-                        );
-                    }
-                }
-                TagEnd::Image => {
-                    if let Some((src, alt_inlines)) = image_stack.pop() {
-                        let alt = inlines_plain_text(&alt_inlines);
-                        push_inline(
-                            Inline::Image { alt, src },
-                            &mut link_stack,
-                            &mut image_stack,
-                            &mut emphasis_stack,
-                            &mut strong_stack,
-                            &mut strike_stack,
-                            &mut current_inlines,
-                        );
-                    }
-                }
-                TagEnd::Emphasis => {
-                    if let Some(inner) = emphasis_stack.pop() {
-                        push_inline(
-                            Inline::Emphasis(inner),
-                            &mut link_stack,
-                            &mut image_stack,
-                            &mut emphasis_stack,
-                            &mut strong_stack,
-                            &mut strike_stack,
-                            &mut current_inlines,
-                        );
-                    }
-                }
-                TagEnd::Strong => {
-                    if let Some(inner) = strong_stack.pop() {
-                        push_inline(
-                            Inline::Strong(inner),
-                            &mut link_stack,
-                            &mut image_stack,
-                            &mut emphasis_stack,
-                            &mut strong_stack,
-                            &mut strike_stack,
-                            &mut current_inlines,
-                        );
-                    }
-                }
-                TagEnd::Strikethrough => {
-                    if let Some(inner) = strike_stack.pop() {
-                        push_inline(
-                            Inline::Strikethrough(inner),
-                            &mut link_stack,
-                            &mut image_stack,
-                            &mut emphasis_stack,
-                            &mut strong_stack,
-                            &mut strike_stack,
-                            &mut current_inlines,
-                        );
+                TagEnd::Link
+                | TagEnd::Image
+                | TagEnd::Emphasis
+                | TagEnd::Strong
+                | TagEnd::Strikethrough => {
+                    if let Some(InlineFrame {
+                        container,
+                        children,
+                    }) = inline_stack.pop()
+                    {
+                        let inline = match container {
+                            InlineContainer::Link(href) => Inline::Link {
+                                text: children,
+                                href,
+                            },
+                            InlineContainer::Image(src) => Inline::Image {
+                                alt: inlines_plain_text(&children),
+                                src,
+                            },
+                            InlineContainer::Emphasis => Inline::Emphasis(children),
+                            InlineContainer::Strong => Inline::Strong(children),
+                            InlineContainer::Strikethrough => Inline::Strikethrough(children),
+                        };
+                        push_inline(inline, &mut inline_stack, &mut current_inlines);
                     }
                 }
                 _ => {}
@@ -700,15 +610,7 @@ pub fn parse_markdown_to_document(source: &str, fallback_title: &str) -> Documen
                 } else if in_footnote.is_some() {
                     footnote_buf.push_str(&text);
                 } else {
-                    push_text_with_latex_delimiters(
-                        &text,
-                        &mut link_stack,
-                        &mut image_stack,
-                        &mut emphasis_stack,
-                        &mut strong_stack,
-                        &mut strike_stack,
-                        &mut current_inlines,
-                    );
+                    push_text_with_latex_delimiters(&text, &mut inline_stack, &mut current_inlines);
                 }
             }
             Event::Code(code) => {
@@ -719,11 +621,7 @@ pub fn parse_markdown_to_document(source: &str, fallback_title: &str) -> Documen
                 } else {
                     push_inline(
                         Inline::Code(code.to_string()),
-                        &mut link_stack,
-                        &mut image_stack,
-                        &mut emphasis_stack,
-                        &mut strong_stack,
-                        &mut strike_stack,
+                        &mut inline_stack,
                         &mut current_inlines,
                     );
                 }
@@ -731,11 +629,7 @@ pub fn parse_markdown_to_document(source: &str, fallback_title: &str) -> Documen
             Event::InlineMath(tex) => {
                 push_inline(
                     Inline::MathInline(tex.to_string()),
-                    &mut link_stack,
-                    &mut image_stack,
-                    &mut emphasis_stack,
-                    &mut strong_stack,
-                    &mut strike_stack,
+                    &mut inline_stack,
                     &mut current_inlines,
                 );
             }
@@ -752,11 +646,7 @@ pub fn parse_markdown_to_document(source: &str, fallback_title: &str) -> Documen
             Event::FootnoteReference(label) => {
                 push_inline(
                     Inline::FootnoteRef(label.to_string()),
-                    &mut link_stack,
-                    &mut image_stack,
-                    &mut emphasis_stack,
-                    &mut strong_stack,
-                    &mut strike_stack,
+                    &mut inline_stack,
                     &mut current_inlines,
                 );
             }
@@ -769,30 +659,14 @@ pub fn parse_markdown_to_document(source: &str, fallback_title: &str) -> Documen
                 if in_footnote.is_some() {
                     footnote_buf.push(' ');
                 } else {
-                    push_inline(
-                        Inline::SoftBreak,
-                        &mut link_stack,
-                        &mut image_stack,
-                        &mut emphasis_stack,
-                        &mut strong_stack,
-                        &mut strike_stack,
-                        &mut current_inlines,
-                    );
+                    push_inline(Inline::SoftBreak, &mut inline_stack, &mut current_inlines);
                 }
             }
             Event::HardBreak => {
                 if in_footnote.is_some() {
                     footnote_buf.push('\n');
                 } else {
-                    push_inline(
-                        Inline::HardBreak,
-                        &mut link_stack,
-                        &mut image_stack,
-                        &mut emphasis_stack,
-                        &mut strong_stack,
-                        &mut strike_stack,
-                        &mut current_inlines,
-                    );
+                    push_inline(Inline::HardBreak, &mut inline_stack, &mut current_inlines);
                 }
             }
             Event::Rule => {
@@ -810,15 +684,7 @@ pub fn parse_markdown_to_document(source: &str, fallback_title: &str) -> Documen
                     || raw.eq_ignore_ascii_case("<br/>")
                     || raw.eq_ignore_ascii_case("<br />")
                 {
-                    push_inline(
-                        Inline::HardBreak,
-                        &mut link_stack,
-                        &mut image_stack,
-                        &mut emphasis_stack,
-                        &mut strong_stack,
-                        &mut strike_stack,
-                        &mut current_inlines,
-                    );
+                    push_inline(Inline::HardBreak, &mut inline_stack, &mut current_inlines);
                 } else if !raw.is_empty() && !in_paragraph && list_stack.is_empty() && !in_table {
                     push_block(
                         Block::InertHtml {

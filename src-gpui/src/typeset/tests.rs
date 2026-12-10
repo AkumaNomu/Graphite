@@ -3,7 +3,7 @@ mod tests {
     use std::path::PathBuf;
 
     use crate::typeset::code::highlight_code;
-    use crate::typeset::document_model::{Block, update_task_marker};
+    use crate::typeset::document_model::{Block, Inline, update_task_marker};
     use crate::typeset::link_policy::{LinkClassification, classify_link};
     use crate::typeset::markdown::{parse_markdown_to_document, toggle_task_marker};
     use crate::typeset::math::render_math_tex;
@@ -25,6 +25,25 @@ mod tests {
         let doc = parse_markdown_to_document(&source, "example.mdx");
         assert!(!doc.blocks.is_empty());
         assert!(!doc.outline.is_empty());
+    }
+
+    #[test]
+    fn preserves_the_order_of_nested_inline_styles_inside_links() {
+        let source = "[**strong _nested_**](guide.md)";
+        let doc = parse_markdown_to_document(source, "test.md");
+        let [Block::Paragraph { inlines, .. }] = doc.blocks.as_slice() else {
+            panic!("expected a single paragraph");
+        };
+        assert_eq!(
+            inlines,
+            &[Inline::Link {
+                text: vec![Inline::Strong(vec![
+                    Inline::Text("strong ".into()),
+                    Inline::Emphasis(vec![Inline::Text("nested".into())]),
+                ])],
+                href: "guide.md".into(),
+            }]
+        );
     }
 
     #[test]
