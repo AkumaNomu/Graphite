@@ -3524,8 +3524,8 @@ export function createBlueprintWorkspaceController(isActive: () => boolean) {
   async function saveSkillResource(
     skill: BlueprintResource,
     patch: Record<string, unknown>,
-  ): Promise<void> {
-    if (!snapshot) return;
+  ): Promise<BlueprintResource | null> {
+    if (!snapshot) return null;
     error = null;
     try {
       const result = await applyBlueprintResourcePatch(
@@ -3538,9 +3538,16 @@ export function createBlueprintWorkspaceController(isActive: () => boolean) {
       snapshot = result.snapshot;
       if (result.conflict) {
         await compareConflict(result.conflict.id);
+        return null;
       }
+      return (
+        snapshot.resources.find(
+          (resource) => resource.identity === skill.identity,
+        ) ?? null
+      );
     } catch (cause) {
       error = classifyError(cause, { source: "vault:skill-save" });
+      return null;
     }
   }
 

@@ -15,7 +15,7 @@
     onSaveSkill: (
       skill: BlueprintResource,
       patch: Record<string, unknown>,
-    ) => Promise<void>;
+    ) => Promise<BlueprintResource | null>;
   }
 
   let { resources, onCreateSkill, onSaveSkill }: Props = $props();
@@ -49,51 +49,53 @@
   let draftTitle = $state("");
   let draftDescription = $state("");
   let draftContent = $state("");
-  let loadedKey = $state("");
+  let draftBase = $state.raw<BlueprintResource | null>(null);
+
+  function descriptionOf(skill: BlueprintResource): string {
+    return typeof skill.value.description === "string"
+      ? skill.value.description
+      : "";
+  }
+
+  function contentKeyFor(skill: BlueprintResource): "content" | "markdown" {
+    return typeof skill.value.content !== "string" &&
+      typeof skill.value.markdown === "string"
+      ? "markdown"
+      : "content";
+  }
+
+  function contentOf(skill: BlueprintResource): string {
+    const value = skill.value[contentKeyFor(skill)];
+    return typeof value === "string" ? value : "";
+  }
+
+  function loadDraft(skill: BlueprintResource | null) {
+    draftBase = skill;
+    draftTitle = skill?.name ?? "";
+    draftDescription = skill ? descriptionOf(skill) : "";
+    draftContent = skill ? contentOf(skill) : "";
+  }
+
+  const dirty = $derived(
+    draftBase !== null &&
+      (draftTitle.trim() !== draftBase.name.trim() ||
+        draftDescription.trim() !== descriptionOf(draftBase).trim() ||
+        draftContent !== contentOf(draftBase)),
+  );
 
   $effect(() => {
-    if (!activeSkill) {
-      loadedKey = "";
-      draftTitle = "";
-      draftDescription = "";
-      draftContent = "";
-      return;
-    }
-    const key = `${activeSkill.identity}:${activeSkill.fingerprint}`;
-    if (key !== loadedKey) {
-      loadedKey = key;
-      draftTitle = activeSkill.name;
-      draftDescription =
-        typeof activeSkill.value.description === "string"
-          ? activeSkill.value.description
-          : "";
-      draftContent =
-        typeof activeSkill.value.content === "string"
-          ? activeSkill.value.content
-          : typeof activeSkill.value.markdown === "string"
-            ? activeSkill.value.markdown
-            : "";
+    if (saving || dirty) return;
+    if (
+      draftBase?.identity !== activeSkill?.identity ||
+      draftBase?.fingerprint !== activeSkill?.fingerprint
+    ) {
+      loadDraft(activeSkill);
     }
   });
 
-  const dirty = $derived(
-    Boolean(activeSkill) &&
-      (draftTitle.trim() !== activeSkill!.name ||
-        draftDescription.trim() !==
-          (typeof activeSkill!.value.description === "string"
-            ? activeSkill!.value.description
-            : "") ||
-        draftContent !==
-          (typeof activeSkill!.value.content === "string"
-            ? activeSkill!.value.content
-            : typeof activeSkill!.value.markdown === "string"
-              ? activeSkill!.value.markdown
-              : "")),
-  );
-
   async function handleCreate() {
     const trimmed = newSkillName.trim();
-    if (!trimmed || creating) return;
+    if (!trimmed || creating || saving || dirty) return;
     creating = true;
     try {
       const identity = await onCreateSkill(trimmed);
@@ -107,18 +109,20 @@
   }
 
   async function handleSave() {
-    if (!activeSkill || saving || !draftTitle.trim()) return;
+    const base = draftBase;
+    const name = draftTitle.trim();
+    const description = draftDescription.trim();
+    if (!base || !dirty || saving || !name) return;
     saving = true;
     try {
-      const patch: Record<string, unknown> = {
-        name: draftTitle.trim(),
-        category: "skill",
-        content: draftContent,
-      };
-      if (draftDescription.trim()) {
-        patch.description = draftDescription.trim();
-      }
-      await onSaveSkill(activeSkill, patch);
+      const patch: Record<string, unknown> = {};
+      if (name !== base.name.trim()) patch.name = name;
+      if (description !== descriptionOf(base).trim())
+        patch.description = description;
+      if (draftContent !== contentOf(base))
+        patch[contentKeyFor(base)] = draftContent;
+      const saved = await onSaveSkill(base, patch);
+      if (saved) loadDraft(saved);
     } finally {
       saving = false;
     }
@@ -144,12 +148,12 @@
         placeholder="New skill name..."
         aria-label="New skill name"
         maxlength="120"
-        disabled={creating}
+        disabled={creating || saving || dirty}
       />
       <button
         type="submit"
         class="quiet-button"
-        disabled={creating || !newSkillName.trim()}
+        disabled={creating || saving || dirty || !newSkillName.trim()}
       >
         Add
       </button>
@@ -162,7 +166,8 @@
             <button
               type="button"
               class="skill-item"
-              class:active={activeSkill?.identity === skill.identity}
+              class:active={draftBase?.identity === skill.identity}
+              disabled={saving || dirty}
               onclick={() => (selectedSkillId = skill.identity)}
             >
               <strong>{skill.name}</strong>
@@ -180,7 +185,7 @@
   </aside>
 
   <section class="skills-editor-pane" aria-label="Skill Markdown editor">
-    {#if activeSkill}
+    {#if draftBase}
       <header class="skills-toolbar">
         <div class="skills-title-fields">
           <input
@@ -189,6 +194,7 @@
             aria-label="Skill title"
             placeholder="Skill title"
             maxlength="120"
+            disabled={saving}
           />
           <input
             class="skill-desc-input"
@@ -196,6 +202,7 @@
             aria-label="Skill summary"
             placeholder="Short summary (optional)"
             maxlength="240"
+            disabled={saving}
           />
         </div>
         <div class="skills-toolbar-actions">
@@ -219,6 +226,14 @@
               onclick={() => (mode = "preview")}>Preview</button
             >
           </div>
+          {#if dirty}
+            <button
+              type="button"
+              class="quiet-button"
+              disabled={saving}
+              onclick={() => loadDraft(activeSkill)}>Discard edits</button
+            >
+          {/if}
           <button
             type="button"
             class="primary-button compact"
@@ -238,6 +253,7 @@
             aria-label="Skill rules Markdown"
             placeholder="# Skill Rules&#10;&#10;Write Markdown rules and guidelines for this project..."
             spellcheck="false"
+            disabled={saving}
           ></textarea>
         {/if}
         {#if mode !== "edit"}
