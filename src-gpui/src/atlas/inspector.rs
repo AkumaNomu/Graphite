@@ -804,7 +804,10 @@ pub fn render_inspector_panel(
                                 div().id("inspector-component-picker").px(px(8.0)).py(px(5.0)).rounded(px(4.0))
                                     .bg(theme.bg_subtle).cursor_pointer().text_color(theme.text_primary)
                                     .on_mouse_down(MouseButton::Left, move |_, window, cx| toggle(window, cx))
-                                    .child("+ Add component ▾")
+                                    .flex().items_center().gap(scale_px(6.0, ctx.ui_scale))
+                                    .child(render_icon(IconKind::Plus, scale_px(12.0, ctx.ui_scale), theme.text_muted))
+                                    .child(div().flex_1().child("Add component"))
+                                    .child(render_icon(IconKind::ChevronDown, scale_px(12.0, ctx.ui_scale), theme.text_muted))
                             })
                             .when(ctx.component_picker_open, |section| section
                             .child(crate::ui::text_input::render_input_box(&ctx.component_picker_input, theme))

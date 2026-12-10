@@ -48,7 +48,7 @@ use crate::typeset::tabs::{
     reopen_insert_index,
 };
 use crate::typeset::viz::{ParsedVizSpec, parse_viz_block_with_dir};
-use crate::ui::controls::{ButtonSize, ButtonVariant, action_button, error_banner};
+use crate::ui::controls::{ButtonSize, ButtonVariant, action_button, error_banner, icon_button};
 use crate::ui::icons::{IconKind, render_icon};
 use crate::ui::overlays::{menu_row, modal_backdrop};
 use crate::ui::text_input::{TextInput, render_input_box};
@@ -1870,11 +1870,9 @@ impl Render for TypesetWorkspace {
                                         .items_center()
                                         .gap(scale_px(6.0, ui_scale))
                                         .child(
-                                            action_button(
+                                            icon_button(
                                                 "pdf-zoom-out",
-                                                "−",
-                                                ButtonVariant::Ghost,
-                                                ButtonSize::Sm,
+                                                render_icon(IconKind::ZoomOut, scale_px(14.0, ui_scale), theme.text_secondary),
                                                 false,
                                                 &theme,
                                                 ui_scale,
@@ -1892,11 +1890,9 @@ impl Render for TypesetWorkspace {
                                                 .child(format!("{:.0}%", zoom * 100.0)),
                                         )
                                         .child(
-                                            action_button(
+                                            icon_button(
                                                 "pdf-zoom-in",
-                                                "+",
-                                                ButtonVariant::Ghost,
-                                                ButtonSize::Sm,
+                                                render_icon(IconKind::ZoomIn, scale_px(14.0, ui_scale), theme.text_secondary),
                                                 false,
                                                 &theme,
                                                 ui_scale,

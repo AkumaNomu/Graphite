@@ -2859,11 +2859,19 @@ impl AtlasWorkspace {
                                         } else {
                                             theme.text_primary
                                         })
-                                        .child(format!(
-                                            "{} {}",
-                                            if active { "✓" } else { " " },
-                                            res.name
-                                        ))
+                                        .flex()
+                                        .items_center()
+                                        .gap(scale_px(6.0, ui_scale))
+                                        .child(
+                                            div().w(scale_px(12.0, ui_scale)).when(active, |el| {
+                                                el.child(render_icon(
+                                                    IconKind::Check,
+                                                    scale_px(12.0, ui_scale),
+                                                    theme.accent_hover,
+                                                ))
+                                            }),
+                                        )
+                                        .child(res.name.clone())
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.set_entry_page(&id, cx)
                                         }))
