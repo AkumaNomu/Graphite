@@ -93,9 +93,12 @@ const SPECIALIZED_RENDERERS: readonly ContentRenderer[] = [
  */
 export function prepareDocumentForView(
   source: DocumentSource,
+  editable = false,
 ): RenderedDocument {
   const renderer =
     SPECIALIZED_RENDERERS.find((entry) => entry.matches(source)) ??
     SPECIALIZED_RENDERERS[SPECIALIZED_RENDERERS.length - 1]!;
-  return renderer.render(source);
+  return editable && renderer.id === "markdown"
+    ? parseMarkdownDocument(source, false, true)
+    : renderer.render(source);
 }

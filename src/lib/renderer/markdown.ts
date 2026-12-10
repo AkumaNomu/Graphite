@@ -3,6 +3,11 @@ import footnotePlugin from "markdown-it-footnote";
 
 import { escapeHtml, parseFenceMeta } from "./code.ts";
 import { extractFrontmatter } from "./frontmatter.ts";
+import {
+  mapMarkdownTextRuns,
+  markdownStructure,
+  rewriteMarkdownRun,
+} from "./markdownEditing.ts";
 import { registerMathPlugin } from "./math.ts";
 import {
   classifyAndValidateLink,
@@ -69,6 +74,7 @@ function countWords(text: string): number {
 export function parseMarkdownDocument(
   source: DocumentSource,
   includeBlocks = false,
+  editable = false,
 ): RenderedDocument {
   const rawContent = source.content ?? "";
   const charCount = rawContent.length;
@@ -95,7 +101,6 @@ export function parseMarkdownDocument(
   const vizBlocks = new Map<string, WorkspaceVizBlockSpec>();
   const images = new Map<string, ImageAssetSpec>();
   const outline: OutlineHeading[] = [];
-  const slugify = createSlugger();
 
   let codeSeq = 0;
   let mermaidSeq = 0;
@@ -115,6 +120,10 @@ export function parseMarkdownDocument(
   // Core transformation pass: headings/anchors, task lists, GitHub callouts.
   md.core.ruler.after("inline", "graphite_enhancements", (state) => {
     const tokens = state.tokens;
+    const slugify = createSlugger();
+    const { outline: parseOutline } = state.env as {
+      outline?: OutlineHeading[];
+    };
 
     for (let i = 0; i < tokens.length; i++) {
       const token = tokens[i];
@@ -128,11 +137,12 @@ export function parseMarkdownDocument(
         const id = slugify(text);
 
         token.attrSet("id", id);
-        outline.push({ level, text: text || id, id });
+        parseOutline?.push({ level, text: text || id, id });
 
         if (inlineToken?.children) {
           const anchorToken = new state.Token("html_inline", "", 0);
           anchorToken.content = ` <a class="md-anchor" href="#${escapeHtml(id)}" data-anchor-id="${escapeHtml(id)}" data-link-kind="anchor" aria-label="Link to ${escapeHtml(text || id)}">#</a>`;
+          anchorToken.meta = { graphiteHeadingAnchor: true };
           inlineToken.children.push(anchorToken);
         }
       }
@@ -356,11 +366,23 @@ export function parseMarkdownDocument(
   };
 
   const blocks: RenderedMarkdownBlock[] = [];
+  const env = { outline };
+  const tokens = md.parse(body, env);
+  const runs =
+    editable && !isLargeDocument
+      ? mapMarkdownTextRuns(tokens, body, effectiveContent.length - body.length)
+      : null;
+  if (runs) {
+    md.renderer.rules.text = (inline, index) => {
+      const token = inline[index]!;
+      const text = escapeHtml(token.content);
+      const run = token.meta?.graphiteTextRun as string | undefined;
+      return run ? `<span data-graphite-prose="${run}">${text}</span>` : text;
+    };
+  }
   let trailingHtml = "";
   let html = "";
   if (includeBlocks && !isLargeDocument) {
-    const env = {};
-    const tokens = md.parse(body, env);
     const prefix = effectiveContent.slice(
       0,
       effectiveContent.length - body.length,
@@ -397,7 +419,7 @@ export function parseMarkdownDocument(
     }
     html = blocks.map((block) => block.html).join("") + trailingHtml;
   } else {
-    html = sanitizeMarkdownHtml(md.render(body));
+    html = sanitizeMarkdownHtml(md.renderer.render(tokens, md.options, env));
   }
 
   return {
@@ -405,6 +427,29 @@ export function parseMarkdownDocument(
     frontmatter,
     outline,
     html,
+    ...(runs
+      ? {
+          markdownEdit: {
+            runs,
+            rewrite(id: string, replacement: string) {
+              const run = runs.get(id);
+              if (!run) return null;
+              const original = md.parse(body, {});
+              return rewriteMarkdownRun(
+                effectiveContent,
+                run,
+                replacement,
+                markdownStructure(original, run, replacement),
+                md.utils.unescapeAll,
+                (next) =>
+                  markdownStructure(
+                    md.parse(extractFrontmatter(next).body, {}),
+                  ),
+              );
+            },
+          },
+        }
+      : {}),
     ...(includeBlocks ? { blocks, trailingHtml } : {}),
     ...(isLargeDocument ? { plainText: rawContent } : {}),
     mathBlocks,

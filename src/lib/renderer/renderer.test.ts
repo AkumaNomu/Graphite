@@ -15,6 +15,51 @@ function readFixture(name: string): string {
   return fs.readFileSync(path.join(FIXTURES_DIR, name), "utf8");
 }
 
+test("edits the selected rendered run while preserving Markdown source and link attributes", () => {
+  const content =
+    '\uFEFF---\r\ntitle: Edit\r\n---\r\n# Guide\r\n\r\n| Name | Value |\r\n| --- | --- |\r\n| **same** | [**same**](guide.md "Guide") |\r\n';
+  const edit = (
+    source: string,
+    text: string,
+    position: number,
+    replacement: string,
+  ) => {
+    const doc = parseMarkdownDocument({ content: source }, false, true);
+    const runs = [...doc.markdownEdit!.runs].filter(
+      ([, run]) => run.text === text,
+    );
+    return doc.markdownEdit!.rewrite(runs[position]![0], replacement);
+  };
+  const renamed = edit(content, "Guide", 0, "Overview")!;
+  assert.equal(renamed, content.replace("# Guide", "# Overview"));
+  const linked = edit(renamed, "same", 1, "résumé [draft]")!;
+  assert.equal(
+    linked,
+    renamed.replace("[**same**](", "[**résumé &#91;draft&#93;**]("),
+  );
+  assert.equal(
+    edit(linked, "résumé [draft]", 0, "another"),
+    linked.replace("résumé &#91;draft&#93;", "another"),
+  );
+});
+
+test("keeps reference labels, task markers, line breaks and inline math intact", () => {
+  const content = "- [x] First\n  next &amp; more $x$\n\n[ref]: guide.md\n";
+  const doc = parseMarkdownDocument({ content }, false, true);
+  const runs = [...doc.markdownEdit!.runs];
+  const [task] = runs.find(([, run]) => run.text === "First")!;
+  const [continuation] = runs.find(([, run]) => run.text === "next & more ")!;
+  assert.equal(
+    doc.markdownEdit!.rewrite(task, "Review [ref]"),
+    "- [x] Review &#91;ref&#93;\n  next &amp; more $x$\n\n[ref]: guide.md\n",
+  );
+  assert.equal(
+    doc.markdownEdit!.rewrite(continuation, "new & text "),
+    "- [x] First\n  new &#38; text&#32;$x$\n\n[ref]: guide.md\n",
+  );
+  assert.equal(doc.markdownEdit!.rewrite(task, "Unsafe\nnew heading"), null);
+});
+
 test("maps rich example blocks to the original Markdown and retains cross-block references", () => {
   const content = fs.readFileSync(path.resolve("examples/example.mdx"), "utf8");
   const doc = parseMarkdownDocument({ content }, true);

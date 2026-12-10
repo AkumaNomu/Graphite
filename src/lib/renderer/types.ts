@@ -1,4 +1,5 @@
 import type { WorkspaceVizBlockSpec } from "./vizBlock.ts";
+import type { MarkdownTextRun } from "./markdownEditing.ts";
 
 export interface DocumentSource {
   readonly content: string;
@@ -69,6 +70,10 @@ export interface RenderedDocument {
   readonly html: string;
   readonly blocks?: readonly RenderedMarkdownBlock[];
   readonly trailingHtml?: string;
+  readonly markdownEdit?: {
+    readonly runs: ReadonlyMap<string, MarkdownTextRun>;
+    readonly rewrite: (id: string, replacement: string) => string | null;
+  };
   readonly plainText?: string;
   readonly mathBlocks: ReadonlyMap<string, MathBlockSpec>;
   readonly codeBlocks: ReadonlyMap<string, CodeBlockSpec>;
