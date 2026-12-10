@@ -75,6 +75,7 @@ pub struct TypesetWorkspace {
     pub error: Option<String>,
     pub render_cache: Option<Arc<TypesetDocumentCache>>,
     render_generation: u64,
+    reload_generation: u64,
     prose_mode: bool,
     prose_edit: Option<ActiveProseEdit>,
     pub list_state: ListState,
@@ -133,6 +134,7 @@ impl TypesetWorkspace {
             render_cache: None,
             prose_mode: false,
             prose_edit: None,
+            reload_generation: 0,
             render_generation: 0,
             list_state: ListState::new(0, ListAlignment::Top, px(240.0)),
             text_scroll_handle: ScrollHandle::new(),
@@ -224,31 +226,55 @@ impl TypesetWorkspace {
             cx.notify();
             return;
         }
-        let Some(tab) = self.active_tab().cloned() else {
+        let Some(tab) = self.active_tab() else {
             return;
         };
-        let Some(path) = tab.path.as_ref() else {
+        let Some(path) = tab.path.clone() else {
             return;
         };
         if tab.is_pdf() {
             self.sync_active_tab_artifacts(cx);
-        } else {
-            match open_text_file(path) {
-                Ok(doc) => {
-                    if let Some(active) = self.active_tab_mut() {
-                        active.content = doc.content.clone();
-                        active.saved_content = doc.content;
-                        active.fingerprint = Some(doc.fingerprint);
-                        active.line_ending = doc.line_ending;
-                        active.has_bom = doc.has_bom;
-                        active.external_conflict = false;
-                    }
-                    self.sync_active_tab_artifacts(cx);
-                }
-                Err(err) => self.error = Some(err.to_string()),
-            }
+            cx.notify();
+            return;
         }
-        cx.notify();
+        let tab_id = tab.id.clone();
+        let fingerprint = tab.fingerprint.clone();
+        let expected_path = path.clone();
+        self.reload_generation = self.reload_generation.wrapping_add(1);
+        let generation = self.reload_generation;
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { open_text_file(&path) })
+                .await;
+            let _ = this.update(cx, |ws, cx| {
+                if generation != ws.reload_generation || ws.prose_edit.is_some() {
+                    return;
+                }
+                let Some(tab) = ws.active_tab_mut().filter(|tab| {
+                    tab.id == tab_id
+                        && tab.fingerprint == fingerprint
+                        && tab.path.as_ref() == Some(&expected_path)
+                }) else {
+                    return;
+                };
+                match result {
+                    Ok(doc) => {
+                        tab.content = doc.content.clone();
+                        tab.saved_content = doc.content;
+                        tab.fingerprint = Some(doc.fingerprint);
+                        tab.line_ending = doc.line_ending;
+                        tab.has_bom = doc.has_bom;
+                        tab.external_conflict = false;
+                        ws.error = None;
+                        ws.sync_active_tab_artifacts(cx);
+                    }
+                    Err(error) => ws.error = Some(error.to_string()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub fn active_scroll_target(&self) -> Option<SmoothScrollTarget> {
@@ -293,7 +319,9 @@ impl TypesetWorkspace {
         }
         self.active_tab_id = Some(tab_id.to_string());
         self.sync_active_tab_artifacts(cx);
-        self.check_active_tab_disk_status(cx);
+        if self.active_tab().is_some_and(|tab| !tab.is_pdf()) {
+            self.check_active_tab_disk_status(cx);
+        }
         persist_tabs(
             &self.state.storage.db,
             &self.tabs,
@@ -325,20 +353,37 @@ impl TypesetWorkspace {
         let Some((tab_id, path, known_fp)) = self.active_tab().and_then(|t| {
             t.path
                 .as_ref()
-                .map(|p| (t.id.clone(), p.display().to_string(), t.fingerprint.clone()))
+                .map(|p| (t.id.clone(), p.clone(), t.fingerprint.clone()))
         }) else {
             return;
         };
-        if let Ok(status) = check_document_status(&path) {
-            let changed = !status.exists
-                || (known_fp.is_some() && status.fingerprint.as_ref() != known_fp.as_ref());
-            if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id)
-                && tab.external_conflict != changed
-            {
-                tab.external_conflict = changed;
-                cx.notify();
-            }
-        }
+        let worker_path = path.clone();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { check_document_status(&worker_path.display().to_string()) })
+                .await;
+            let status = match result {
+                Ok(status) => status,
+                Err(error) => {
+                    log::debug!("Could not check Typeset document status: {}", error.code());
+                    return;
+                }
+            };
+            let changed = !status.exists || (known_fp.is_some() && status.fingerprint != known_fp);
+            let _ = this.update(cx, |ws, cx| {
+                if let Some(tab) = ws.tabs.iter_mut().find(|tab| {
+                    tab.id == tab_id
+                        && tab.path.as_ref() == Some(&path)
+                        && tab.fingerprint == known_fp
+                }) && tab.external_conflict != changed
+                {
+                    tab.external_conflict = changed;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     pub fn begin_rename_active_tab(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
@@ -803,14 +848,10 @@ impl TypesetWorkspace {
             self.active_tab_id = Some(tab_id);
             if let Some(bytes) = pdf_bytes {
                 self.render_generation = self.render_generation.wrapping_add(1);
-                self.pdf_generation = self.pdf_generation.wrapping_add(1);
-                let generation = self.pdf_generation;
-                self.pdf_state = Some(PdfViewerState::new(path, fingerprint, generation));
-                self.pdf_worker.send(PdfWorkerRequest::OpenBytes {
-                    generation,
-                    bytes,
-                    password: None,
-                });
+                self.render_cache = None;
+                self.outline.headings.clear();
+                self.list_state.reset(0);
+                self.start_pdf_session(path, fingerprint, bytes);
             } else {
                 self.sync_active_tab_artifacts(cx);
             }
@@ -873,6 +914,17 @@ impl TypesetWorkspace {
         self.refresh_active_tab_artifacts(false, cx);
     }
 
+    fn start_pdf_session(&mut self, path: PathBuf, fingerprint: String, bytes: Vec<u8>) {
+        self.pdf_generation = self.pdf_generation.wrapping_add(1);
+        let generation = self.pdf_generation;
+        self.pdf_state = Some(PdfViewerState::new(path, fingerprint, generation));
+        self.pdf_worker.send(PdfWorkerRequest::OpenBytes {
+            generation,
+            bytes,
+            password: None,
+        });
+    }
+
     fn refresh_active_tab_artifacts(&mut self, retain_layout: bool, cx: &mut Context<Self>) {
         self.render_generation = self.render_generation.wrapping_add(1);
         let generation = self.render_generation;
@@ -887,35 +939,45 @@ impl TypesetWorkspace {
         self.trace_players.clear();
         self.trace_play_gen = self.trace_play_gen.wrapping_add(1);
         self.lightbox_image = None;
+        self.pdf_state = None;
         let Some(tab) = self.active_tab().cloned() else {
             self.outline.headings.clear();
             self.render_cache = None;
             self.list_state.reset(0);
             return;
         };
-        if tab.is_pdf() {
-            self.pdf_state = None;
-            if let Some(path) = &tab.path {
-                match open_pdf_file(path) {
-                    Ok(pdf) => {
-                        self.pdf_generation = self.pdf_generation.wrapping_add(1);
-                        let generation = self.pdf_generation;
-                        self.pdf_state = Some(PdfViewerState::new(
-                            path.clone(),
-                            pdf.fingerprint,
-                            generation,
-                        ));
-                        self.pdf_worker.send(PdfWorkerRequest::OpenBytes {
-                            generation,
-                            bytes: pdf.bytes,
-                            password: None,
-                        });
+        if tab.is_pdf()
+            && let Some(path) = tab.path
+        {
+            self.render_cache = None;
+            self.outline.headings.clear();
+            self.list_state.reset(0);
+            let worker_path = path.clone();
+            cx.spawn(async move |this, cx| {
+                let result = cx
+                    .background_executor()
+                    .spawn(async move { open_pdf_file(&worker_path) })
+                    .await;
+                let _ = this.update(cx, |ws, cx| {
+                    if ws.render_generation != generation {
+                        return;
                     }
-                    Err(err) => self.error = Some(err.to_string()),
-                }
-            }
-        } else {
-            self.pdf_state = None;
+                    match result {
+                        Ok(pdf) => {
+                            if let Some(tab) = ws.active_tab_mut() {
+                                tab.fingerprint = Some(pdf.fingerprint.clone());
+                                tab.external_conflict = false;
+                            }
+                            ws.error = None;
+                            ws.start_pdf_session(path, pdf.fingerprint, pdf.bytes);
+                        }
+                        Err(error) => ws.error = Some(error.to_string()),
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+            return;
         }
         if tab.is_markdown() {
             if !retain_layout {
