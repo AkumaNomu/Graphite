@@ -217,7 +217,7 @@ export function parseMarkdownDocument(
   md.renderer.rules.blockquote_open = (tokens, idx, options, env, self) => {
     const calloutType = tokens[idx]?.meta?.calloutType as string | undefined;
     if (calloutType && CALLOUT_LABELS[calloutType]) {
-      return `<aside class="md-callout md-callout--${calloutType}" data-callout="${calloutType}"><div class="md-callout-title"><span class="md-callout-icon" aria-hidden="true">✦</span>${CALLOUT_LABELS[calloutType]}</div>`;
+      return `<aside class="md-callout md-callout--${calloutType}" data-callout="${calloutType}"><div class="md-callout-title">${CALLOUT_LABELS[calloutType]}</div>`;
     }
     return defaultBlockquoteOpen(tokens, idx, options, env, self);
   };

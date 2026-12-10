@@ -148,12 +148,6 @@
   color: var(--color-accent);
 }
 
-.graphite-doc .md-callout-icon {
-  margin-right: 0.5em;
-  font-size: 1rem;
-  text-transform: none;
-}
-
 .graphite-doc .md-callout--tip {
   border-left-color: var(--color-status-success);
   background-color: rgb(16 185 129 / 8%);

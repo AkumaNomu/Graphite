@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Icon from "../../components/Icon.svelte";
   import { escapeHtml, highlightCodeLines } from "./code.ts";
   import type { CodeBlockSpec } from "./types.ts";
 
@@ -114,7 +115,11 @@
         </button>
       {/if}
       <button type="button" class="code-btn" onclick={() => void copyCode()}>
-        {copied ? "✓ Copied" : "Copy"}
+        {#if copied}
+          <Icon name="check" size={12} /> Copied
+        {:else}
+          Copy
+        {/if}
       </button>
     </div>
   </div>
@@ -194,6 +199,9 @@
   }
 
   .code-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-1);
     padding: 0.15rem var(--space-2);
     border: var(--border-subtle);
     border-radius: var(--radius-sm);
