@@ -2,6 +2,8 @@
 
 December 10 update. Vault indexing assigns each file's fingerprint as it inserts resources, including collection members and virtual tokens. This removes a scan of the accumulated resource map for every file. One paired Windows release run at 2,000 resources measured 1,133 ms before and 411 ms after, with identical snapshot sizes. Repeat the paired run before treating the timings as a baseline.
 
+GPUI PDF raster workers convert pixels to a render-ready image once per cache entry. The view reuses that image across frames. The raster dimensions and cache stay within the existing bitmap budget. Measure PDF zooming and page changes on a large document to quantify the effect.
+
 December 9 update. GPUI prepares Markdown on a worker with a generation check, reuses the Mermaid raster, and limits text input undo snapshots by bytes. Atlas commits board changes on a worker, virtualizes the resource rail, reuses unaffected direct routes while dragging, and keeps selection changes from invalidating the scene. The remaining entries describe the December 7 audit and still require fresh measurements. Typeset file opening remains synchronous.
 
 Source audit, December 7, 2026. Scope covers the Windows GPUI host, Tauri/Svelte host, shared Rust core, CLI and local IPC, and build and packaging workflows. Priorities reflect how often each path runs and how its work grows. Frame-time and memory effects require measurement.

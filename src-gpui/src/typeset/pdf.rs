@@ -1,5 +1,8 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::Arc;
+
+use gpui::RenderImage;
 
 pub const MAX_PDF_BITMAP_CACHE_BYTES: usize = 128 * 1024 * 1024;
 
@@ -21,10 +24,31 @@ pub struct PdfCacheKey {
 
 #[derive(Debug, Clone)]
 pub struct PdfPageBitmap {
-    pub page_index: usize,
     pub width: u32,
     pub height: u32,
-    pub rgba: Vec<u8>,
+    pub image: Arc<RenderImage>,
+    byte_len: usize,
+}
+
+impl PdfPageBitmap {
+    pub fn from_rgba(width: u32, height: u32, mut rgba: Vec<u8>) -> Option<Self> {
+        let byte_len = (width as usize)
+            .checked_mul(height as usize)?
+            .checked_mul(4)?;
+        if byte_len == 0 || byte_len != rgba.len() || byte_len > MAX_PDF_BITMAP_CACHE_BYTES {
+            return None;
+        }
+        for pixel in rgba.chunks_exact_mut(4) {
+            pixel.swap(0, 2);
+        }
+        let pixels = image::RgbaImage::from_raw(width, height, rgba)?;
+        Some(Self {
+            width,
+            height,
+            image: Arc::new(RenderImage::new(vec![image::Frame::new(pixels)])),
+            byte_len,
+        })
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -70,10 +94,7 @@ impl PdfViewerState {
     }
 
     pub fn insert_cached_page(&mut self, key: PdfCacheKey, bitmap: PdfPageBitmap) {
-        let byte_len = bitmap.rgba.len();
-        if byte_len > MAX_PDF_BITMAP_CACHE_BYTES {
-            return;
-        }
+        let byte_len = bitmap.byte_len;
         while self.cache_bytes + byte_len > MAX_PDF_BITMAP_CACHE_BYTES && !self.cache.is_empty() {
             let evict_key = self
                 .cache
@@ -83,13 +104,13 @@ impl PdfViewerState {
             if let Some(k) = evict_key
                 && let Some(removed) = self.cache.remove(&k)
             {
-                self.cache_bytes = self.cache_bytes.saturating_sub(removed.rgba.len());
+                self.cache_bytes = self.cache_bytes.saturating_sub(removed.byte_len);
             } else {
                 break;
             }
         }
         if let Some(prev) = self.cache.insert(key, bitmap) {
-            self.cache_bytes = self.cache_bytes.saturating_sub(prev.rgba.len());
+            self.cache_bytes = self.cache_bytes.saturating_sub(prev.byte_len);
         }
         self.cache_bytes += byte_len;
     }

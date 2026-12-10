@@ -4,7 +4,9 @@ use std::thread::{self, JoinHandle};
 
 use pdfium_render::prelude::*;
 
-use crate::typeset::pdf::{PdfCacheKey, PdfOutlineItem, PdfPageBitmap, PdfRotation};
+use crate::typeset::pdf::{
+    MAX_PDF_BITMAP_CACHE_BYTES, PdfCacheKey, PdfOutlineItem, PdfPageBitmap, PdfRotation,
+};
 
 pub enum PdfWorkerRequest {
     OpenBytes {
@@ -228,23 +230,29 @@ fn run_pdf_worker(
                     PdfRotation::Deg180 => PdfPageRenderRotation::Degrees180,
                     PdfRotation::Deg270 => PdfPageRenderRotation::Degrees270,
                 };
+                const MAX_WIDTH: i32 = 4096;
+                const MAX_HEIGHT: i32 =
+                    (MAX_PDF_BITMAP_CACHE_BYTES / (MAX_WIDTH as usize * 4)) as i32;
                 let cfg = PdfRenderConfig::new()
-                    .set_target_width(target_width_px.clamp(120, 4096))
+                    .set_target_width(target_width_px.clamp(120, MAX_WIDTH))
+                    .set_maximum_width(MAX_WIDTH)
+                    .set_maximum_height(MAX_HEIGHT)
                     .rotate(rot, true);
                 match page.render_with_config(&cfg) {
                     Ok(bitmap) => {
                         let width = bitmap.width() as u32;
                         let height = bitmap.height() as u32;
-                        let rgba = bitmap.as_rgba_bytes();
-                        let _ = resp_tx.send(PdfWorkerResponse::Rendered {
-                            key,
-                            bitmap: PdfPageBitmap {
-                                page_index: key.page_index,
-                                width,
-                                height,
-                                rgba,
-                            },
-                        });
+                        let response =
+                            match PdfPageBitmap::from_rgba(width, height, bitmap.as_rgba_bytes()) {
+                                Some(bitmap) => PdfWorkerResponse::Rendered { key, bitmap },
+                                None => PdfWorkerResponse::Error {
+                                    generation: key.generation,
+                                    message:
+                                        "PDF page bitmap is invalid or exceeds the render budget."
+                                            .into(),
+                                },
+                            };
+                        let _ = resp_tx.send(response);
                     }
                     Err(err) => {
                         let _ = resp_tx.send(PdfWorkerResponse::Error {

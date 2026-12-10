@@ -157,7 +157,7 @@ mod tests {
         assert_eq!(tabs[0].id, "2");
 
         let mut pdf = PdfViewerState::new(PathBuf::from("a.pdf"), "fp".into(), 1);
-        let big = vec![0u8; 70 * 1024 * 1024];
+        let page = || PdfPageBitmap::from_rgba(1024, 17_920, vec![0; 70 * 1024 * 1024]).unwrap();
         pdf.insert_cached_page(
             PdfCacheKey {
                 generation: 1,
@@ -165,12 +165,7 @@ mod tests {
                 zoom_milli: 1000,
                 rotation: PdfRotation::Deg0,
             },
-            PdfPageBitmap {
-                page_index: 0,
-                width: 10,
-                height: 10,
-                rgba: big.clone(),
-            },
+            page(),
         );
         pdf.insert_cached_page(
             PdfCacheKey {
@@ -179,14 +174,13 @@ mod tests {
                 zoom_milli: 1000,
                 rotation: PdfRotation::Deg0,
             },
-            PdfPageBitmap {
-                page_index: 1,
-                width: 10,
-                height: 10,
-                rgba: big,
-            },
+            page(),
         );
         assert!(pdf.cache_bytes <= MAX_PDF_BITMAP_CACHE_BYTES);
+        assert_eq!(pdf.cache.len(), 1);
+        let pixel = PdfPageBitmap::from_rgba(1, 1, vec![1, 2, 3, 4]).unwrap();
+        assert_eq!(pixel.image.as_bytes(0), Some(&[3, 2, 1, 4][..]));
+        assert!(PdfPageBitmap::from_rgba(2, 1, vec![1, 2, 3, 4]).is_none());
     }
 
     #[test]

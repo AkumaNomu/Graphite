@@ -1600,21 +1600,11 @@ impl Render for TypesetWorkspace {
                             zoom_milli: (pdf.zoom * 1000.0) as u32,
                             rotation: pdf.rotation,
                         };
-                        let image = pdf.cache.get(&key).and_then(|bitmap| {
-                            let mut pixels = bitmap.rgba.clone();
-                            for pixel in pixels.chunks_exact_mut(4) {
-                                pixel.swap(0, 2);
-                            }
-                            image::RgbaImage::from_raw(bitmap.width, bitmap.height, pixels).map(
-                                |image| {
-                                    (
-                                        Arc::new(gpui::RenderImage::new(vec![image::Frame::new(
-                                            image,
-                                        )])),
-                                        bitmap.width as f32,
-                                        bitmap.height as f32,
-                                    )
-                                },
+                        let image = pdf.cache.get(&key).map(|bitmap| {
+                            (
+                                Arc::clone(&bitmap.image),
+                                bitmap.width as f32,
+                                bitmap.height as f32,
                             )
                         });
                         (
