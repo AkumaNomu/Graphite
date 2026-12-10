@@ -50,6 +50,7 @@ struct ListFrame {
     items: Vec<ListItem>,
     range: Range<usize>,
     saved_inlines: Vec<Inline>,
+    current_item_range: Range<usize>,
     current_task_marker: Option<(bool, usize)>,
 }
 
@@ -191,6 +192,14 @@ fn normalize_latex_delimiters(source: &str) -> (std::borrow::Cow<'_, str>, Vec<u
     (std::borrow::Cow::Owned(out), removed_at)
 }
 
+pub fn markdown_options() -> Options {
+    Options::ENABLE_TABLES
+        | Options::ENABLE_FOOTNOTES
+        | Options::ENABLE_STRIKETHROUGH
+        | Options::ENABLE_TASKLISTS
+        | Options::ENABLE_MATH
+}
+
 pub fn toggle_task_marker(source: &str, marker_start: usize) -> Option<String> {
     let end = marker_start.checked_add(3)?;
     let replacement = match source.get(marker_start..end)? {
@@ -222,14 +231,7 @@ pub fn parse_markdown_to_document(source: &str, fallback_title: &str) -> Documen
         .and_then(|f| f.title.clone())
         .unwrap_or_else(|| fallback_title.to_string());
 
-    let mut opts = Options::empty();
-    opts.insert(Options::ENABLE_TABLES);
-    opts.insert(Options::ENABLE_FOOTNOTES);
-    opts.insert(Options::ENABLE_STRIKETHROUGH);
-    opts.insert(Options::ENABLE_TASKLISTS);
-    opts.insert(Options::ENABLE_MATH);
-
-    let parser = Parser::new_ext(body, opts).into_offset_iter();
+    let parser = Parser::new_ext(body, markdown_options()).into_offset_iter();
 
     let mut blocks: Vec<Block> = Vec::new();
     let mut outline: Vec<OutlineHeading> = Vec::new();
@@ -323,6 +325,10 @@ pub fn parse_markdown_to_document(source: &str, fallback_title: &str) -> Documen
                     code_buf.clear();
                 }
                 Tag::List(start) => {
+                    if let Some(parent) = list_stack.last_mut() {
+                        parent.current_item_range.end =
+                            parent.current_item_range.end.min(range.start);
+                    }
                     let saved = if !list_stack.is_empty() {
                         std::mem::take(&mut current_inlines)
                     } else {
@@ -334,11 +340,13 @@ pub fn parse_markdown_to_document(source: &str, fallback_title: &str) -> Documen
                         items: Vec::new(),
                         range,
                         saved_inlines: saved,
+                        current_item_range: 0..0,
                         current_task_marker: None,
                     });
                 }
                 Tag::Item => {
                     if let Some(frame) = list_stack.last_mut() {
+                        frame.current_item_range = range;
                         frame.current_task_marker = None;
                     }
                     current_inlines.clear();
@@ -512,6 +520,7 @@ pub fn parse_markdown_to_document(source: &str, fallback_title: &str) -> Documen
                                 None
                             };
                             frame.items.push(ListItem {
+                                source_range: frame.current_item_range.clone(),
                                 checked,
                                 task_marker_start: task_marker.map(|(_, start)| start),
                                 depth,
@@ -522,13 +531,14 @@ pub fn parse_markdown_to_document(source: &str, fallback_title: &str) -> Documen
                     }
                 }
                 TagEnd::List(_) => {
-                    if let Some(frame) = list_stack.pop() {
+                    if let Some(mut frame) = list_stack.pop() {
                         current_inlines = frame.saved_inlines;
                         if !list_stack.is_empty() {
                             if let Some(parent) = list_stack.last_mut() {
                                 parent.items.extend(frame.items);
                             }
                         } else {
+                            frame.items.sort_by_key(|item| item.source_range.start);
                             push_block(
                                 Block::List {
                                     ordered: frame.ordered,

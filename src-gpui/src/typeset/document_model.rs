@@ -111,6 +111,7 @@ pub enum Block {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ListItem {
+    pub source_range: Range<usize>,
     pub checked: Option<bool>,
     pub task_marker_start: Option<usize>,
     pub depth: usize,

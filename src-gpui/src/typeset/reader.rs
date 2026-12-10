@@ -969,8 +969,9 @@ fn render_block(
                             .text_size(base_font)
                             .line_height(lh)
                             .text_color(text_color)
-                            .child(render_inlines_with_math(
+                            .child(render_prose(
                                 &item.inlines,
+                                &item.source_range,
                                 cache,
                                 text_color,
                                 FontWeight::NORMAL,

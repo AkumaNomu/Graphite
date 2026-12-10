@@ -6,10 +6,10 @@ use gpui::{
     GlobalElementId, InspectorElementId, LayoutId, MouseButton, Pixels, StyledText, Window, fill,
     hsla, point, px, size,
 };
-use pulldown_cmark::{Event, Options, Parser};
+use pulldown_cmark::{Event, Parser};
 
 use crate::typeset::document_model::{Block, Inline};
-use crate::typeset::markdown::parse_markdown_to_document;
+use crate::typeset::markdown::{markdown_options, parse_markdown_to_document};
 use crate::ui::text_input::TextInput;
 
 gpui::actions!(typeset, [CommitProseEdit]);
@@ -79,9 +79,7 @@ impl ProseTarget {
         }
         let mut ranges: Vec<Range<usize>> = Vec::new();
         let mut new_run = true;
-        for (event, mut range) in
-            Parser::new_ext(original, Options::ENABLE_STRIKETHROUGH).into_offset_iter()
-        {
+        for (event, mut range) in Parser::new_ext(original, markdown_options()).into_offset_iter() {
             if matches!(event, Event::Text(_)) {
                 if new_run {
                     if range.start > 0 && original.as_bytes()[range.start - 1] == b'\\' {
@@ -145,11 +143,31 @@ impl ProseTarget {
     }
 }
 
-fn prose_block(source: &str) -> Option<(Option<u8>, Vec<Inline>)> {
+#[derive(PartialEq, Eq, Debug)]
+enum ProseKind {
+    Paragraph,
+    Heading(u8),
+    ListItem {
+        ordered: bool,
+        checked: Option<bool>,
+    },
+}
+
+fn prose_block(source: &str) -> Option<(ProseKind, Vec<Inline>)> {
     let doc = parse_markdown_to_document(source, "");
     let (kind, inlines) = match doc.blocks.as_slice() {
-        [Block::Paragraph { inlines, .. }] => (None, inlines),
-        [Block::Heading { level, inlines, .. }] => (Some(*level), inlines),
+        [Block::Paragraph { inlines, .. }] => (ProseKind::Paragraph, inlines),
+        [Block::Heading { level, inlines, .. }] => (ProseKind::Heading(*level), inlines),
+        [Block::List { ordered, items, .. }] if items.len() == 1 => {
+            let item = &items[0];
+            (
+                ProseKind::ListItem {
+                    ordered: *ordered,
+                    checked: item.checked,
+                },
+                &item.inlines,
+            )
+        }
         _ => return None,
     };
     Some((kind, inlines.clone()))
@@ -365,7 +383,10 @@ mod tests {
         let edited = target.rewrite(source, "*Literal* [Link](url)").unwrap();
         assert_eq!(
             prose_block(&edited),
-            Some((None, vec![Inline::Text("*Literal* [Link](url)".into())]))
+            Some((
+                ProseKind::Paragraph,
+                vec![Inline::Text("*Literal* [Link](url)".into())]
+            ))
         );
         let target =
             ProseTarget::find(&edited, 0..edited.len(), 0, "*Literal* [Link](url)").unwrap();
@@ -383,5 +404,28 @@ mod tests {
         let target = ProseTarget::find(source, 0..end, 1, "bold & ").unwrap();
         let changed = target.rewrite(source, "new & ").unwrap();
         assert_eq!(changed, source.replace("bold &amp; ", "new & "));
+    }
+
+    #[test]
+    fn rewrites_nested_list_text_and_keeps_markers_and_order() {
+        let source = "1. [ ] Parent\n   - **Child**\n2. Next\n";
+        let doc = parse_markdown_to_document(source, "test.md");
+        let [Block::List { items, .. }] = doc.blocks.as_slice() else {
+            panic!("expected one list");
+        };
+        assert_eq!(
+            items.iter().map(|item| item.depth).collect::<Vec<_>>(),
+            [0, 1, 0]
+        );
+        let child = ProseTarget::find(source, items[1].source_range.clone(), 0, "Child").unwrap();
+        assert_eq!(
+            child.rewrite(source, "Nested").unwrap(),
+            source.replace("**Child**", "**Nested**")
+        );
+        let parent = ProseTarget::find(source, items[0].source_range.clone(), 0, "Parent").unwrap();
+        assert_eq!(
+            parent.rewrite(source, "Review").unwrap(),
+            source.replace("[ ] Parent", "[ ] Review")
+        );
     }
 }
