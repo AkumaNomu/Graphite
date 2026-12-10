@@ -1904,12 +1904,13 @@ impl AtlasWorkspace {
             id = format!("{base_id}-{suffix}");
             suffix += 1;
         }
-        let extra = if kind == "documentation" {
-            Some(
+        let extra = match kind {
+            "documentation" => Some(
                 serde_json::json!({ "category": "skill", "content": "# Skill\n\nDescribe instructions here.\n" }),
-            )
-        } else {
-            None
+            ),
+            "theme" => Some(serde_json::json!({ "tokens": {} })),
+            "token" => Some(serde_json::json!({ "type": "string", "value": "" })),
+            _ => None,
         };
         match self
             .service

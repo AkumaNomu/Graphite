@@ -13,7 +13,9 @@ use graphite_core::vault::VaultBoardPreferences;
 use crate::app::theme::{GraphiteTheme, RAIL_WIDTH_PX, density_scale, scale_px};
 use crate::atlas::canvas_element::render_board_canvas;
 use crate::atlas::component_editor::ComponentEditorTab;
-use crate::atlas::design::collect_token_map;
+use crate::atlas::design::{
+    collect_token_map, design_color, design_preview_fields, is_design_resource, resolve_token_value,
+};
 use crate::atlas::diagnostics::collect_atlas_diagnostics;
 use crate::atlas::gestures::ActiveGesture;
 use crate::atlas::inspector::{InspectorContext, render_inspector_panel};
@@ -2083,22 +2085,25 @@ impl AtlasWorkspace {
         theme: &GraphiteTheme,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
-        let token_map = collect_token_map(&snap.resources);
-        let tokens: Vec<_> = snap
+        let tokens = collect_token_map(&snap.resources);
+        let mut resources: Vec<_> = snap
             .resources
             .iter()
-            .filter(|r| matches!(r.kind.as_str(), "token" | "tokens" | "theme"))
+            .filter(|r| is_design_resource(r))
             .collect();
+        resources.sort_by_key(|r| r.kind != "theme");
+
         div()
             .id("atlas-design-scope")
             .flex_1()
+            .min_w_0()
             .h_full()
             .bg(theme.bg_canvas)
             .p(scale_px(20.0, ui_scale))
             .overflow_y_scroll()
             .flex()
             .flex_col()
-            .gap(scale_px(12.0, ui_scale))
+            .gap(scale_px(10.0, ui_scale))
             .child(
                 div()
                     .flex()
@@ -2106,76 +2111,107 @@ impl AtlasWorkspace {
                     .justify_between()
                     .child(
                         div()
-                            .text_size(scale_px(16.0, ui_scale))
+                            .text_size(scale_px(18.0, ui_scale))
                             .text_color(theme.text_primary)
-                            .child(format!("Design System ({} resources)", tokens.len())),
+                            .child("Design system"),
                     )
-                    .child(
-                        div()
-                            .id("design-new-token")
-                            .px(scale_px(10.0, ui_scale))
-                            .py(scale_px(5.0, ui_scale))
-                            .rounded(px(4.0))
-                            .bg(theme.accent_subtle)
-                            .cursor_pointer()
-                            .text_size(scale_px(12.0, ui_scale))
-                            .text_color(theme.accent_hover)
-                            .child("+ New Token")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.create_resource_of_kind("token", "", cx);
-                            })),
-                    ),
+                    .child(div().flex().gap(scale_px(8.0, ui_scale)).children(
+                        [("theme", "New theme"), ("token", "New token")].map(|(kind, label)| {
+                            crate::ui::controls::action_button(
+                                gpui::SharedString::from(format!("design-new-{kind}")),
+                                label,
+                                crate::ui::controls::ButtonVariant::Secondary,
+                                crate::ui::controls::ButtonSize::Sm,
+                                false,
+                                theme,
+                                ui_scale,
+                            )
+                            .on_click(cx.listener(
+                                move |this, _, window, cx| {
+                                    this.quick_create_kind = kind.into();
+                                    this.quick_create_name
+                                        .update(cx, |input, cx| input.set_text("", cx));
+                                    this.quick_create_error = None;
+                                    this.quick_create_open = true;
+                                    let focus =
+                                        this.quick_create_name.read(cx).focus_handle.clone();
+                                    window.focus(&focus, cx);
+                                    cx.notify();
+                                },
+                            ))
+                        }),
+                    )),
             )
-            .children(tokens.into_iter().map(|res| {
-                let id = res.identity.clone();
-                let resolved = token_map
-                    .get(&res.id)
-                    .cloned()
-                    .or_else(|| {
-                        res.value
-                            .get("value")
-                            .and_then(|v| v.as_str())
-                            .map(str::to_string)
-                    })
-                    .unwrap_or_default();
+            .when(resources.is_empty(), |el| {
+                el.child(
+                    div()
+                        .text_color(theme.text_muted)
+                        .child("No themes or tokens in this vault."),
+                )
+            })
+            .children(resources.into_iter().map(|resource| {
+                let identity = resource.identity.clone();
                 div()
-                    .id(gpui::SharedString::from(format!("design-{}", res.identity)))
-                    .p(scale_px(10.0, ui_scale))
+                    .id(gpui::SharedString::from(format!("design-{identity}")))
+                    .p(scale_px(12.0, ui_scale))
                     .rounded(px(6.0))
-                    .bg(theme.bg_surface)
                     .border_1()
                     .border_color(theme.border_subtle)
+                    .bg(theme.bg_surface)
+                    .hover(|style| style.bg(theme.bg_elevated))
                     .cursor_pointer()
-                    .hover(|s| s.bg(theme.bg_elevated))
                     .flex()
-                    .items_center()
-                    .justify_between()
+                    .flex_col()
+                    .gap(scale_px(5.0, ui_scale))
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.select_and_focus_resource(&id, true, cx);
+                        this.select_and_focus_resource(&identity, true, cx);
                     }))
                     .child(
                         div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(2.0))
-                            .child(
-                                div()
-                                    .text_size(scale_px(13.0, ui_scale))
-                                    .text_color(theme.text_primary)
-                                    .child(res.name.clone()),
-                            )
-                            .child(
-                                div()
-                                    .text_size(scale_px(11.0, ui_scale))
-                                    .text_color(theme.text_muted)
-                                    .child(format!("{} · {}", res.kind, res.relative_path)),
-                            ),
+                            .text_size(scale_px(14.0, ui_scale))
+                            .text_color(theme.text_primary)
+                            .child(resource.name.clone()),
                     )
                     .child(
                         div()
-                            .text_size(scale_px(11.5, ui_scale))
-                            .text_color(theme.text_secondary)
-                            .child(resolved),
+                            .text_size(scale_px(11.0, ui_scale))
+                            .text_color(theme.text_muted)
+                            .child(resource.identity.clone()),
+                    )
+                    .children(
+                        design_preview_fields(resource)
+                            .into_iter()
+                            .map(|(label, value)| {
+                                let text = match value {
+                                    serde_json::Value::String(text) => text.clone(),
+                                    serde_json::Value::Array(items) => {
+                                        format!("{} items", items.len())
+                                    }
+                                    serde_json::Value::Object(fields) => {
+                                        format!("{} fields", fields.len())
+                                    }
+                                    value => value.to_string(),
+                                };
+                                let resolved = resolve_token_value(&text, &tokens).ok();
+                                let swatch = resolved.as_deref().and_then(design_color);
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(scale_px(8.0, ui_scale))
+                                    .text_size(scale_px(12.0, ui_scale))
+                                    .child(
+                                        div().text_color(theme.text_muted).child(label.to_owned()),
+                                    )
+                                    .when_some(swatch, |el, color| {
+                                        el.child(
+                                            div()
+                                                .size(px(14.0))
+                                                .rounded(px(3.0))
+                                                .bg(gpui::rgb(color)),
+                                        )
+                                    })
+                                    .child(div().text_color(theme.text_secondary).child(text))
+                            }),
                     )
             }))
             .into_any_element()

@@ -481,3 +481,7 @@ GPUI Typeset task checkboxes reference the exact source marker, including inside
 ## Offline vault inventory
 
 `graphite-cli inspect-vault` calls the shared core manifest reader and resource scanner. It returns the manifest, resource locations and outgoing references, and source diagnostics. The scan runs without a desktop session, file watcher, or writes to the vault.
+
+## Atlas design resources
+
+The GPUI Design system view reads themes, tokens, and token collections from the active vault. It previews user-defined token values, theme overrides, and legacy palette properties. Selecting a resource opens its inspector and uses the existing fingerprint-checked property editor.
