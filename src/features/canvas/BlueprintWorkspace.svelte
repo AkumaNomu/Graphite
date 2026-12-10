@@ -3209,10 +3209,50 @@
                       </p>{/if}
                   </div>
                 {:else if atlasScope === "components"}
-                  <section class="atlas-empty-scope" aria-label="Components">
-                    <h1>Components</h1>
-                    <p>This space is ready for components.</p>
-                  </section>
+                  <div class="design-document" aria-label="Components">
+                    <div class="design-heading">
+                      <h1>Components</h1>
+                      <button
+                        type="button"
+                        class="quiet-button"
+                        onclick={() => controller.openQuickCreate("component")}
+                        ><Icon name="plus" size={15} /> Add component</button
+                      >
+                    </div>
+                    {#if currentCollectionResources.length}
+                      <div class="atlas-component-grid">
+                        {#each currentCollectionResources as resource (resource.identity)}
+                          <button
+                            type="button"
+                            class="atlas-component-card"
+                            class:selected={selectedIdentity ===
+                              resource.identity}
+                            onclick={() => {
+                              componentInspectorTab = "overview";
+                              controller.selectedIdentity = resource.identity;
+                              controller.inspectorOpen = true;
+                            }}
+                          >
+                            <span class="component-category">
+                              {resource.kind === "instance"
+                                ? "Instance"
+                                : "Component"}
+                            </span>
+                            <strong class="component-card-name"
+                              >{resource.name}</strong
+                            >
+                            {#if typeof resource.value.description === "string"}
+                              <span>{resource.value.description}</span>
+                            {/if}
+                          </button>
+                        {/each}
+                      </div>
+                    {:else}
+                      <p class="atlas-empty-scope">
+                        No components in this vault yet.
+                      </p>
+                    {/if}
+                  </div>
                 {:else if atlasScope === "skills"}
                   <SkillsView
                     resources={snapshot.resources}
@@ -10131,6 +10171,9 @@
     transition:
       border-color 120ms ease-out,
       background-color 120ms ease-out;
+  }
+  .design-document .atlas-component-grid {
+    padding: 0;
   }
   .atlas-component-card:hover,
   .atlas-component-card.selected,
