@@ -97,7 +97,8 @@ impl ProseTarget {
         let original = source.get(block.clone())?;
         let (_, inlines) = prose_block(original, context)?;
         let runs = prose_runs(&inlines)?;
-        if *runs.iter().flatten().nth(run)? != displayed {
+        let editables = || runs.iter().filter_map(ProseRun::text);
+        if *editables().nth(run)? != displayed {
             return None;
         }
         let mut ranges: Vec<Range<usize>> = Vec::new();
@@ -123,7 +124,7 @@ impl ProseTarget {
                 new_run = true;
             }
         }
-        if ranges.len() != runs.iter().flatten().count() {
+        if ranges.len() != editables().count() {
             return None;
         }
         let range = ranges.get(run)?;
@@ -219,14 +220,37 @@ fn prose_block(source: &str, context: ProseContext) -> Option<(ProseKind, Vec<In
     Some((kind, inlines.clone()))
 }
 
-/// The layout runs for editable prose. A line break occupies one byte in the
-/// rendered text and has no editable source text of its own.
-pub fn prose_runs(inlines: &[Inline]) -> Option<Vec<Option<&str>>> {
-    fn collect<'a>(inlines: &'a [Inline], runs: &mut Vec<Option<&'a str>>) -> Option<()> {
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ProseRun<T> {
+    Text(T),
+    Fixed(usize),
+}
+
+impl<T> ProseRun<T> {
+    pub fn text(&self) -> Option<&T> {
+        match self {
+            Self::Text(text) => Some(text),
+            Self::Fixed(_) => None,
+        }
+    }
+}
+
+impl ProseRun<&str> {
+    pub fn into_owned(self) -> ProseRun<String> {
+        match self {
+            Self::Text(text) => ProseRun::Text(text.to_owned()),
+            Self::Fixed(bytes) => ProseRun::Fixed(bytes),
+        }
+    }
+}
+
+pub fn prose_runs(inlines: &[Inline]) -> Option<Vec<ProseRun<&str>>> {
+    fn collect<'a>(inlines: &'a [Inline], runs: &mut Vec<ProseRun<&'a str>>) -> Option<()> {
         for inline in inlines {
             match inline {
-                Inline::Text(text) => runs.push(Some(text)),
-                Inline::SoftBreak | Inline::HardBreak => runs.push(None),
+                Inline::Text(text) => runs.push(ProseRun::Text(text)),
+                Inline::Code(code) => runs.push(ProseRun::Fixed(code.len())),
+                Inline::SoftBreak | Inline::HardBreak => runs.push(ProseRun::Fixed(1)),
                 Inline::Strong(children)
                 | Inline::Emphasis(children)
                 | Inline::Strikethrough(children)
@@ -277,7 +301,7 @@ pub type BeginProseEdit = dyn Fn(ProseHit, &mut Window, &mut App) + Send + Sync;
 pub type ProseInteraction = (
     Range<usize>,
     ProseContext,
-    Vec<Option<String>>,
+    Vec<ProseRun<String>>,
     Arc<BeginProseEdit>,
 );
 
@@ -406,14 +430,17 @@ impl Element for EditableProse {
             } else if let Some((block, context, runs, begin)) = &begin {
                 let mut end = 0;
                 let mut run_index = 0;
-                for (index, text) in runs.iter().enumerate() {
+                for (index, run) in runs.iter().enumerate() {
                     let start = end;
-                    let Some(text) = text else {
-                        end += 1;
-                        if offset < end {
-                            break;
+                    let text = match run {
+                        ProseRun::Text(text) => text,
+                        ProseRun::Fixed(bytes) => {
+                            end += *bytes;
+                            if offset < end {
+                                break;
+                            }
+                            continue;
                         }
-                        continue;
                     };
                     end += text.len();
                     if offset < end || index + 1 == runs.len() {
@@ -496,7 +523,10 @@ mod tests {
             ProseTarget::find(source, 0..source.len(), ProseContext::Block, 1, "this").unwrap();
         let edited = target.rewrite(source, "résumé [draft]").unwrap();
         let (_, inlines) = prose_block(&edited, ProseContext::Block).unwrap();
-        assert_eq!(prose_runs(&inlines).unwrap()[1], Some("résumé [draft]"));
+        assert_eq!(
+            prose_runs(&inlines).unwrap()[1],
+            ProseRun::Text("résumé [draft]")
+        );
         assert!(edited.starts_with("Read [**"));
         assert!(edited.ends_with("**](guide.md#start \"Guide\") before continuing.\r\n"));
     }
@@ -520,7 +550,13 @@ mod tests {
         let (_, inlines) = prose_block(source, ProseContext::Block).unwrap();
         assert_eq!(
             prose_runs(&inlines).unwrap(),
-            [Some("First"), None, Some("second"), None, Some("last line")]
+            [
+                ProseRun::Text("First"),
+                ProseRun::Fixed(1),
+                ProseRun::Text("second"),
+                ProseRun::Fixed(1),
+                ProseRun::Text("last line"),
+            ]
         );
         let target =
             ProseTarget::find(source, 0..source.len(), ProseContext::Block, 2, "last line")
@@ -528,6 +564,32 @@ mod tests {
         assert_eq!(
             target.rewrite(source, "finished").unwrap(),
             "First\r\n**second**  \r\nfinished\r\n"
+        );
+    }
+
+    #[test]
+    fn edits_the_prose_after_inline_code_without_touching_the_code() {
+        let source = "Run ``réglage `--test value`` and finish.";
+        let (_, inlines) = prose_block(source, ProseContext::Block).unwrap();
+        assert_eq!(
+            prose_runs(&inlines).unwrap(),
+            [
+                ProseRun::Text("Run "),
+                ProseRun::Fixed("réglage `--test value".len()),
+                ProseRun::Text(" and finish."),
+            ]
+        );
+        let target = ProseTarget::find(
+            source,
+            0..source.len(),
+            ProseContext::Block,
+            1,
+            " and finish.",
+        )
+        .unwrap();
+        assert_eq!(
+            target.rewrite(source, " and continue.").unwrap(),
+            source.replace("and finish.", "and continue.")
         );
     }
 

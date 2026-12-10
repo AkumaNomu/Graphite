@@ -4,7 +4,7 @@ The current product direction is filesystem-first. Atlas opens a user-selected b
 
 ## Current workflow audit
 
-- Typeset and Atlas Skills share in-place editing in GPUI and the web host for text runs in headings, paragraphs, list items, tables, and inline Markdown link labels. Link destinations stay intact. Verify caret placement, undo, scroll position, Markdown preservation, and conflict behavior when extending either editor.
+- Typeset and Atlas Skills share in-place editing in GPUI and the web host for text runs in headings, paragraphs, list items, tables, and inline Markdown link labels. Inline code stays intact when editing nearby prose. Verify caret placement, undo, scroll position, Markdown preservation, and conflict behavior when extending either editor.
 - Atlas Design system derives its themes and tokens from the active vault. Exercise it with both sample vaults and a small unrelated vault whose theme names, override keys, and token types differ.
 - On the web host, use Ctrl+K to open Components, Design system, or Skills. Components opens resource details in place. The Design system shows vault-named collections and token groups and provides creation actions for tokens and themes.
 - Agents can locate resources with `graphite-cli inspect-vault` and review proposed resource and relationship changes with `graphite-cli preview-plan` in Typeset. Verify a proposal against the same vault again if its source files change before editing.

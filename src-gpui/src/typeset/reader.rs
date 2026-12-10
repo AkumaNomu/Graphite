@@ -25,7 +25,7 @@ use crate::typeset::mermaid::render_mermaid_diagram;
 use crate::typeset::playback::TracePlayer;
 use crate::typeset::plot::PlotSeries;
 use crate::typeset::prose::{
-    BeginProseEdit, CommitProseEdit, EditableProse, ProseContext, ProseInteraction, prose_runs, replace_prose_run,
+    BeginProseEdit, CommitProseEdit, EditableProse, ProseContext, ProseInteraction, ProseRun, prose_runs, replace_prose_run,
 };
 use crate::typeset::viz::{ParsedVizSpec, parse_viz_block, parse_viz_block_with_dir};
 use crate::ui::icons::{IconKind, render_icon};
@@ -2330,8 +2330,8 @@ fn render_prose(
 ) -> AnyElement {
     let mut links = Vec::new();
     let mut offset = 0;
-    let has_links = collect_prose_links(inlines, &mut offset, &mut links);
-    if (callbacks.on_begin_prose_edit.is_some() || has_links)
+    let needs_shared_layout = collect_prose_interactions(inlines, &mut offset, &mut links);
+    if (callbacks.on_begin_prose_edit.is_some() || needs_shared_layout)
         && let Some(runs) = prose_runs(inlines)
     {
         let input =
@@ -2349,7 +2349,7 @@ fn render_prose(
                 (
                     source_range.clone(),
                     context,
-                    runs.into_iter().map(|text| text.map(str::to_owned)).collect(),
+                    runs.into_iter().map(ProseRun::into_owned).collect(),
                     Arc::clone(begin),
                 )
             }),
@@ -2373,25 +2373,29 @@ fn render_prose(
     div().child(content).into_any_element()
 }
 
-fn collect_prose_links<'a>(
+fn collect_prose_interactions<'a>(
     inlines: &'a [Inline],
     offset: &mut usize,
     links: &mut Vec<(Range<usize>, &'a str)>,
 ) -> bool {
-    let mut has_links = false;
+    let mut needs_shared_layout = false;
     for inline in inlines {
         match inline {
             Inline::Text(text) => *offset += text.len(),
+            Inline::Code(code) => {
+                *offset += code.len();
+                needs_shared_layout = true;
+            }
             Inline::SoftBreak | Inline::HardBreak => *offset += 1,
             Inline::Strong(children)
             | Inline::Emphasis(children)
             | Inline::Strikethrough(children) => {
-                has_links |= collect_prose_links(children, offset, links);
+                needs_shared_layout |= collect_prose_interactions(children, offset, links);
             }
             Inline::Link { text, href } => {
-                has_links = true;
+                needs_shared_layout = true;
                 let start = *offset;
-                collect_prose_links(text, offset, links);
+                collect_prose_interactions(text, offset, links);
                 if start < *offset && classify_link(href) != LinkClassification::Blocked {
                     links.push((start..*offset, href));
                 }
@@ -2399,7 +2403,7 @@ fn collect_prose_links<'a>(
             _ => {}
         }
     }
-    has_links
+    needs_shared_layout
 }
 
 #[derive(IntoElement)]
@@ -2450,7 +2454,7 @@ impl gpui::RenderOnce for ProseInput {
             let (display_index, _) = text_runs
                 .iter()
                 .enumerate()
-                .filter(|(_, text)| text.is_some())
+                .filter(|(_, run)| run.text().is_some())
                 .nth(run)?;
             let start = runs.iter().take(display_index).map(|run| run.len).sum::<usize>();
             let span = start..start + runs.get(display_index)?.len;
