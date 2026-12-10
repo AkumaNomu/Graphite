@@ -82,6 +82,8 @@ pub struct ReaderCallbacks {
     pub on_jump_block: Option<Arc<dyn Fn(usize, &mut gpui::Window, &mut gpui::App) + Send + Sync>>,
     pub on_trace_action:
         Option<Arc<dyn Fn(usize, TraceAction, &mut gpui::Window, &mut gpui::App) + Send + Sync>>,
+    pub on_toggle_checkbox:
+        Option<Arc<dyn Fn(usize, &mut gpui::Window, &mut gpui::App) + Send + Sync>>,
 }
 
 impl Default for ReaderCallbacks {
@@ -106,10 +108,12 @@ impl Default for ReaderCallbacks {
             on_open_image: None,
             on_jump_block: None,
             on_trace_action: None,
+            on_toggle_checkbox: None,
         }
     }
 }
 
+#[derive(Clone)]
 pub struct TypesetDocumentCache {
     pub tab_id: String,
     pub doc_dir: Option<PathBuf>,
@@ -874,16 +878,29 @@ fn render_block(
             .gap(scale_px(8.0, ui_scale))
             .children(items.iter().map(|item| {
                 let is_task = item.checked.is_some();
+                let task_ix = item.task_marker_start;
+                let interactive = callbacks.on_toggle_checkbox.is_some();
+                let on_toggle = callbacks.on_toggle_checkbox.clone();
                 let marker: AnyElement = match item.checked {
                     Some(true) => div()
+                        .id(SharedString::from(format!(
+                            "ts-chk-{}",
+                            task_ix.unwrap_or_default()
+                        )))
                         .mt(scale_px(3.0, ui_scale))
                         .w(scale_px(16.0, ui_scale))
                         .h(scale_px(16.0, ui_scale))
                         .rounded(px(4.0))
                         .bg(theme.status_success)
+                        .when(interactive, |el| el.cursor_pointer())
                         .flex()
                         .items_center()
                         .justify_center()
+                        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                            if let (Some(cb), Some(idx)) = (&on_toggle, task_ix) {
+                                cb(idx, window, cx);
+                            }
+                        })
                         .child(render_icon(
                             IconKind::Check,
                             scale_px(11.0, ui_scale),
@@ -891,6 +908,10 @@ fn render_block(
                         ))
                         .into_any_element(),
                     Some(false) => div()
+                        .id(SharedString::from(format!(
+                            "ts-chk-{}",
+                            task_ix.unwrap_or_default()
+                        )))
                         .mt(scale_px(3.0, ui_scale))
                         .w(scale_px(16.0, ui_scale))
                         .h(scale_px(16.0, ui_scale))
@@ -898,6 +919,14 @@ fn render_block(
                         .border_1()
                         .border_color(theme.border_strong)
                         .bg(rgb(READER_CARD_BG))
+                        .when(interactive, |el| {
+                            el.cursor_pointer().hover(|s| s.border_color(theme.accent))
+                        })
+                        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                            if let (Some(cb), Some(idx)) = (&on_toggle, task_ix) {
+                                cb(idx, window, cx);
+                            }
+                        })
                         .into_any_element(),
                     None => div()
                         .min_w(scale_px(18.0, ui_scale))

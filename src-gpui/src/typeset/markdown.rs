@@ -50,7 +50,7 @@ struct ListFrame {
     items: Vec<ListItem>,
     range: Range<usize>,
     saved_inlines: Vec<Inline>,
-    current_checked: Option<bool>,
+    current_task_marker: Option<(bool, usize)>,
 }
 
 fn parse_highlight_lines_token(token: &str) -> Vec<usize> {
@@ -224,6 +224,18 @@ fn normalize_latex_delimiters(source: &str) -> (std::borrow::Cow<'_, str>, Vec<u
     (std::borrow::Cow::Owned(out), removed_at)
 }
 
+pub fn toggle_task_marker(source: &str, marker_start: usize) -> Option<String> {
+    let end = marker_start.checked_add(3)?;
+    let replacement = match source.get(marker_start..end)? {
+        "[ ]" => "[x]",
+        "[x]" | "[X]" => "[ ]",
+        _ => return None,
+    };
+    let mut updated = source.to_owned();
+    updated.replace_range(marker_start..end, replacement);
+    Some(updated)
+}
+
 /// Parses Markdown/MDX source into a typed `Document` with source ranges,
 /// frontmatter, outline headings, math, Mermaid, chart/workspace-viz blocks, and footnotes.
 pub fn parse_markdown_to_document(source: &str, fallback_title: &str) -> Document {
@@ -381,12 +393,12 @@ pub fn parse_markdown_to_document(source: &str, fallback_title: &str) -> Documen
                         items: Vec::new(),
                         range,
                         saved_inlines: saved,
-                        current_checked: None,
+                        current_task_marker: None,
                     });
                 }
                 Tag::Item => {
                     if let Some(frame) = list_stack.last_mut() {
-                        frame.current_checked = None;
+                        frame.current_task_marker = None;
                     }
                     current_inlines.clear();
                 }
@@ -539,7 +551,8 @@ pub fn parse_markdown_to_document(source: &str, fallback_title: &str) -> Documen
                             &mut inline_footnote_counter,
                         );
                         let inlines = std::mem::take(&mut current_inlines);
-                        let checked = frame.current_checked.take();
+                        let task_marker = frame.current_task_marker.take();
+                        let checked = task_marker.map(|(checked, _)| checked);
                         if !inlines.is_empty() || checked.is_some() {
                             let ordered_index = if frame.ordered {
                                 let idx = frame.next_index;
@@ -550,6 +563,7 @@ pub fn parse_markdown_to_document(source: &str, fallback_title: &str) -> Documen
                             };
                             frame.items.push(ListItem {
                                 checked,
+                                task_marker_start: task_marker.map(|(_, start)| start),
                                 depth,
                                 ordered_index,
                                 inlines,
@@ -748,7 +762,7 @@ pub fn parse_markdown_to_document(source: &str, fallback_title: &str) -> Documen
             }
             Event::TaskListMarker(checked) => {
                 if let Some(frame) = list_stack.last_mut() {
-                    frame.current_checked = Some(checked);
+                    frame.current_task_marker = Some((checked, range.start));
                 }
             }
             Event::SoftBreak => {

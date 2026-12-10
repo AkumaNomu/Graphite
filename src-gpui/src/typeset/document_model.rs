@@ -112,7 +112,31 @@ pub enum Block {
 #[derive(Debug, Clone, PartialEq)]
 pub struct ListItem {
     pub checked: Option<bool>,
+    pub task_marker_start: Option<usize>,
     pub depth: usize,
     pub ordered_index: Option<usize>,
     pub inlines: Vec<Inline>,
+}
+
+pub fn update_task_marker(blocks: &mut [Block], start: usize, checked: bool) -> bool {
+    for block in blocks {
+        match block {
+            Block::List { items, .. } => {
+                if let Some(item) = items
+                    .iter_mut()
+                    .find(|item| item.task_marker_start == Some(start))
+                {
+                    item.checked = Some(checked);
+                    return true;
+                }
+            }
+            Block::BlockQuote { blocks, .. } => {
+                if update_task_marker(blocks, start, checked) {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
 }

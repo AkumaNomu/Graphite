@@ -3,9 +3,9 @@ mod tests {
     use std::path::PathBuf;
 
     use crate::typeset::code::highlight_code;
-    use crate::typeset::document_model::Block;
+    use crate::typeset::document_model::{Block, update_task_marker};
     use crate::typeset::link_policy::{LinkClassification, classify_link};
-    use crate::typeset::markdown::parse_markdown_to_document;
+    use crate::typeset::markdown::{parse_markdown_to_document, toggle_task_marker};
     use crate::typeset::math::render_math_tex;
     use crate::typeset::mermaid::render_mermaid_diagram;
     use crate::typeset::pdf::{
@@ -47,6 +47,29 @@ mod tests {
             source[source_range.clone()].trim_end(),
             "```text\r\n\\(literal\\)\r\n```"
         );
+    }
+
+    #[test]
+    fn nested_checkbox_edits_only_its_own_source_marker() {
+        let source = concat!(
+            "Intro \\(x\\).\n\n",
+            "```text\n- [ ] Inert\n```\n\n",
+            "> - [ ] Parent\n>   - [ ] Nested\n\n",
+            "1. [ ] Ordered\n",
+        );
+        let mut doc = parse_markdown_to_document(source, "test.mdx");
+        let Block::BlockQuote { blocks, .. } = &doc.blocks[2] else {
+            panic!("expected a quote");
+        };
+        let Block::List { items, .. } = &blocks[0] else {
+            panic!("expected a list");
+        };
+        let nested = items.iter().find(|item| item.depth == 1).unwrap();
+        let marker = nested.task_marker_start.unwrap();
+        let changed = toggle_task_marker(source, marker).unwrap();
+        assert_eq!(changed, source.replace("[ ] Nested", "[x] Nested"));
+        assert!(update_task_marker(&mut doc.blocks, marker, true));
+        assert_eq!(doc, parse_markdown_to_document(&changed, "test.mdx"));
     }
 
     #[test]

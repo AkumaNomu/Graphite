@@ -476,6 +476,8 @@ Atlas Skills uses the native Typeset Markdown cache and saved Typeset typography
 
 GPUI and Tauri use the bundled Cantarell family for the shell and as the Typeset default. Typeset continues to apply any saved document font preference.
 
+GPUI Typeset task checkboxes reference the exact source marker, including inside nested lists and quotes. Toggling a saved document writes through the shared fingerprint-checked document service and updates the displayed marker in the existing layout.
+
 ## Offline vault inventory
 
 `graphite-cli inspect-vault` calls the shared core manifest reader and resource scanner. It returns the manifest, resource locations and outgoing references, and source diagnostics. The scan runs without a desktop session, file watcher, or writes to the vault.

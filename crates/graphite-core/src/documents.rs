@@ -397,7 +397,17 @@ pub fn save_text_document(req: SaveDocumentRequest) -> Result<SavedDocumentMeta,
     let path = validate_document_path(&req.path)?;
     let overwrite_conflict = req.overwrite_conflict.unwrap_or(false);
 
-    if let Ok(existing_meta) = fs::metadata(&path) {
+    let existing_meta = match fs::metadata(&path) {
+        Ok(metadata) => Some(metadata),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            if !overwrite_conflict && req.expected_fingerprint.is_some() {
+                return Err(map_fs_error("checking", &path, error));
+            }
+            None
+        }
+        Err(error) => return Err(map_fs_error("checking", &path, error)),
+    };
+    if let Some(existing_meta) = existing_meta {
         if !existing_meta.is_file() {
             return Err(AppError::validation(format!(
                 "target '{}' is not a regular file",
@@ -942,6 +952,28 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn checked_save_does_not_recreate_a_deleted_file() {
+        let dir = temp_workspace("deleted_before_save");
+        let file = dir.join("note.md");
+        fs::write(&file, "# Before\n").unwrap();
+        let opened = read_text_document(file.to_str().unwrap()).unwrap();
+        fs::remove_file(&file).unwrap();
+
+        let error = save_text_document(SaveDocumentRequest {
+            path: opened.path,
+            content: "# Edit\n".into(),
+            expected_fingerprint: Some(opened.fingerprint),
+            line_ending: opened.line_ending,
+            has_bom: opened.has_bom,
+            overwrite_conflict: Some(false),
+        })
+        .unwrap_err();
+        assert_eq!(error.code(), "FILE_NOT_FOUND");
+        assert!(!file.exists());
+        fs::remove_dir(&dir).unwrap();
     }
 
     #[test]

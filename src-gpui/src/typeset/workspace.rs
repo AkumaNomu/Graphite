@@ -19,13 +19,14 @@ use crate::app::theme::{GraphiteTheme, scale_px};
 use crate::platform::clipboard::write_text;
 use crate::platform::dialogs::{DialogOutcome, FileFilterSpec, pick_open_files};
 use crate::platform::open::{open_external_url, open_file_externally, reveal_file};
-use crate::typeset::document_model::Block;
+use crate::typeset::document_model::{Block, update_task_marker};
 use crate::typeset::files::{
     canonicalize_for_open, is_accepted_document_path, open_pdf_file, open_relative_file,
-    open_text_file,
+    open_text_file, save_text_file,
 };
 use crate::typeset::layout::document_max_width_px;
 use crate::typeset::link_policy::{LinkClassification, classify_link};
+use crate::typeset::markdown::toggle_task_marker;
 use crate::typeset::outline::OutlineState;
 use crate::typeset::palette::{
     TypesetCommand, TypesetPaletteEntry, TypesetPaletteKind, build_typeset_palette_entries,
@@ -33,7 +34,7 @@ use crate::typeset::palette::{
 use crate::typeset::pdf::{PdfCacheKey, PdfViewerState};
 use crate::typeset::pdf_worker::{PdfWorkerHandle, PdfWorkerRequest, PdfWorkerResponse};
 use crate::typeset::playback::TracePlayer;
-use crate::typeset::reader::{ReaderCallbacks, TraceAction, TypesetDocumentCache};
+use crate::typeset::reader::{ReaderCallbacks, TraceAction, TypesetDocumentCache, hash_content};
 use crate::typeset::session::{load_persisted_tabs, persist_tabs, recent_document_paths};
 use crate::typeset::smooth_scroll::{
     SmoothScrollController, SmoothScrollTarget, smooth_scroll_container, vertical_scrollbar,
@@ -873,6 +874,50 @@ impl TypesetWorkspace {
             self.render_cache = None;
             self.list_state.reset(0);
         }
+    }
+
+    fn toggle_checkbox(&mut self, tab_id: &str, marker_start: usize, cx: &mut Context<Self>) {
+        let Some(tab) = self
+            .active_tab_mut()
+            .filter(|tab| tab.id == tab_id && !tab.dirty)
+        else {
+            return;
+        };
+        let (Some(path), Some(fingerprint)) = (&tab.path, &tab.fingerprint) else {
+            return;
+        };
+        let Some(updated) = toggle_task_marker(&tab.content, marker_start) else {
+            return;
+        };
+        let checked = updated.as_bytes()[marker_start + 1] == b'x';
+        match save_text_file(
+            path,
+            &updated,
+            Some(fingerprint),
+            tab.line_ending,
+            tab.has_bom,
+            false,
+        ) {
+            Ok(saved) => {
+                tab.saved_content.clone_from(&updated);
+                let content_hash = hash_content(&updated);
+                tab.content = updated;
+                tab.fingerprint = Some(saved.fingerprint);
+                tab.external_conflict = false;
+                self.error = None;
+                if let Some(cache) = self.render_cache.as_mut() {
+                    let cache = Arc::make_mut(cache);
+                    cache.content_hash = content_hash;
+                    update_task_marker(&mut cache.doc.blocks, marker_start, checked);
+                }
+            }
+            Err(error) => {
+                tab.external_conflict =
+                    matches!(error.code(), "EXTERNAL_CONFLICT" | "FILE_NOT_FOUND");
+                self.error = Some(format!("Could not save checkbox state: {error}"));
+            }
+        }
+        cx.notify();
     }
 
     fn handle_trace_action(
@@ -1895,6 +1940,11 @@ impl Render for TypesetWorkspace {
                 let ws_img = cx.entity().clone();
                 let ws_jump = cx.entity().clone();
                 let ws_trace = cx.entity().clone();
+                let ws_checkbox = cx.entity().clone();
+                let checkbox_tab = self
+                    .active_tab()
+                    .filter(|tab| tab.path.is_some() && tab.fingerprint.is_some() && !tab.dirty)
+                    .map(|tab| tab.id.clone());
                 let callbacks = ReaderCallbacks {
                     viewport_width,
                     copied_code_start: self.copied_code_start,
@@ -1991,6 +2041,13 @@ impl Render for TypesetWorkspace {
                             ws.handle_trace_action(block_start, action, cx);
                         });
                     })),
+                    on_toggle_checkbox: checkbox_tab.map(|id| {
+                        Arc::new(move |task_ix, _window: &mut Window, cx: &mut gpui::App| {
+                            ws_checkbox.update(cx, |ws, cx| {
+                                ws.toggle_checkbox(&id, task_ix, cx);
+                            });
+                        }) as _
+                    }),
                 };
                 let list_el = list(list_state.clone(), move |ix, _window, _cx| {
                     cache.render_block_item(
