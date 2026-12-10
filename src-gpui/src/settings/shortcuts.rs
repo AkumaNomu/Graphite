@@ -133,11 +133,11 @@ pub fn clean_shortcut_overrides(
 ) -> BTreeMap<String, String> {
     let mut cleaned = BTreeMap::new();
     for def in CUSTOMIZABLE_SHORTCUTS {
-        let norm = workspace_drafts
-            .get(def.id)
-            .map(|s| normalize_shortcut_combo(s))
-            .unwrap_or_default();
-        if !norm.is_empty() && norm != def.default_combo {
+        let Some(draft) = workspace_drafts.get(def.id) else {
+            continue;
+        };
+        let norm = normalize_shortcut_combo(draft);
+        if (draft.trim().is_empty() || !norm.is_empty()) && norm != def.default_combo {
             cleaned.insert(def.id.to_string(), norm);
         }
     }
@@ -187,11 +187,15 @@ mod tests {
             "ctrl + shift + p".to_string(),
         );
         let cleaned = clean_shortcut_overrides(&drafts);
-        assert_eq!(cleaned.len(), 1);
+        assert_eq!(cleaned.len(), 2);
+        assert_eq!(cleaned["open_settings"], "");
         assert_eq!(
             cleaned.get("command_palette").map(String::as_str),
             Some("Ctrl+Shift+P")
         );
+        let partial = BTreeMap::from([("open_settings".to_string(), String::new())]);
+        assert_eq!(clean_shortcut_overrides(&partial), partial);
+        assert_eq!(effective_drafts_from_settings(&partial)["open_settings"], "");
     }
 
     #[test]

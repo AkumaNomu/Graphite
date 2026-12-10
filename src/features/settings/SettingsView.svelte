@@ -354,8 +354,10 @@
   async function saveWorkspaceShortcuts(): Promise<void> {
     const cleaned: Record<string, string> = {};
     for (const def of WORKSPACE_SHORTCUTS) {
-      const normalized = normalizeShortcutCombo(shortcutDrafts[def.id] ?? "");
-      if (normalized && normalized !== def.defaultCombo) {
+      const draft = shortcutDrafts[def.id];
+      if (draft === undefined) continue;
+      const normalized = normalizeShortcutCombo(draft);
+      if ((draft.trim() === "" || normalized) && normalized !== def.defaultCombo) {
         cleaned[def.id] = normalized;
       }
     }

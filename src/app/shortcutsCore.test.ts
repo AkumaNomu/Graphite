@@ -41,3 +41,9 @@ test("detects shortcut conflicts across workspace actions", () => {
     "toggle_sidebar",
   ]);
 });
+
+test("retains an explicitly cleared binding and defaults absent bindings", () => {
+  const resolved = resolveEffectiveShortcuts({ open_settings: "" });
+  assert.equal(resolved.open_settings, "");
+  assert.equal(resolved.command_palette, "Ctrl+K");
+});

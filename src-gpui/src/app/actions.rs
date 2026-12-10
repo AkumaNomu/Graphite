@@ -352,10 +352,10 @@ pub fn resolve_effective_shortcuts(
 ) -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
     for def in CUSTOMIZABLE_SHORTCUTS {
-        let custom = overrides
-            .get(def.id)
-            .map(|s| normalize_shortcut_combo(s))
-            .filter(|s| !s.is_empty());
+        let custom = overrides.get(def.id).and_then(|binding| {
+            let normalized = normalize_shortcut_combo(binding);
+            (binding.trim().is_empty() || !normalized.is_empty()).then_some(normalized)
+        });
         out.insert(
             def.id.to_string(),
             custom.unwrap_or_else(|| def.default_combo.to_string()),
@@ -368,27 +368,37 @@ pub fn register_keybindings_from_settings(settings: &AppSettings, cx: &mut App) 
     let effective = resolve_effective_shortcuts(&settings.shortcuts);
     cx.clear_key_bindings();
     let load_combo = |id: &str, fallback: &'static str, action: Box<dyn gpui::Action>| {
-        let key = effective
-            .get(id)
-            .and_then(|c| combo_to_gpui_keystroke(c))
-            .unwrap_or_else(|| fallback.to_string());
-        KeyBinding::load(&key, action.boxed_clone(), None, false, None, cx).unwrap_or_else(|_| {
-            KeyBinding::load(fallback, action, None, false, None, cx)
-                .expect("static fallback keybinding is valid")
-        })
+        let combo = effective.get(id)?;
+        if combo.is_empty() {
+            return None;
+        }
+        let key = combo_to_gpui_keystroke(combo).unwrap_or_else(|| fallback.to_string());
+        Some(
+            KeyBinding::load(&key, action.boxed_clone(), None, false, None, cx).unwrap_or_else(
+                |_| {
+                    KeyBinding::load(fallback, action, None, false, None, cx)
+                        .expect("static fallback keybinding is valid")
+                },
+            ),
+        )
     };
 
+    let customizable = [
+        load_combo("open_settings", "alt-7", Box::new(OpenSettings)),
+        load_combo("toggle_sidebar", "ctrl-b", Box::new(ToggleRail)),
+        load_combo("command_palette", "ctrl-k", Box::new(OpenCommandPalette)),
+        Some(KeyBinding::new("ctrl-p", OpenCommandPalette, None)),
+        load_combo("quick_search", "ctrl-shift-f", Box::new(GlobalSearch)),
+        load_combo("new_quick_note", "ctrl-shift-n", Box::new(NewStickyNote)),
+        load_combo("focus_mode", "f11", Box::new(ToggleFocusMode)),
+    ];
     cx.bind_keys([
         // Workspace switching and shell commands.
         KeyBinding::new("ctrl-1", SwitchToAtlas, None),
         KeyBinding::new("ctrl-2", SwitchToTypeset, None),
-        load_combo("open_settings", "alt-7", Box::new(OpenSettings)),
-        load_combo("toggle_sidebar", "ctrl-b", Box::new(ToggleRail)),
-        load_combo("command_palette", "ctrl-k", Box::new(OpenCommandPalette)),
-        KeyBinding::new("ctrl-p", OpenCommandPalette, None),
-        load_combo("quick_search", "ctrl-shift-f", Box::new(GlobalSearch)),
-        load_combo("new_quick_note", "ctrl-shift-n", Box::new(NewStickyNote)),
-        load_combo("focus_mode", "f11", Box::new(ToggleFocusMode)),
+    ]);
+    cx.bind_keys(customizable.into_iter().flatten());
+    cx.bind_keys([
         KeyBinding::new("ctrl-o", OpenActive, None),
         KeyBinding::new("ctrl-s", SaveActive, None),
         KeyBinding::new("ctrl-shift-y", CaptureVisibleScreenshot, None),

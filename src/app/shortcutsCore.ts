@@ -231,7 +231,8 @@ export function resolveEffectiveShortcuts(
   for (const def of WORKSPACE_SHORTCUTS) {
     const custom = overrides?.[def.id];
     const normalized = custom ? normalizeShortcutCombo(custom) : "";
-    resolved[def.id] = normalized || def.defaultCombo;
+    resolved[def.id] =
+      custom?.trim() === "" ? "" : normalized || def.defaultCombo;
   }
   return resolved as Readonly<Record<ShortcutActionId, string>>;
 }

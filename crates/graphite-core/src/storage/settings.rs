@@ -210,7 +210,7 @@ pub fn validate_settings(settings: AppSettings) -> Result<AppSettings, AppError>
                 "shortcut action identifier is invalid",
             ));
         }
-        if val.is_empty() || val.len() > 64 || val.chars().any(char::is_control) {
+        if val.len() > 64 || val.chars().any(char::is_control) {
             return Err(AppError::validation(format!(
                 "shortcut binding for '{key}' is invalid"
             )));
@@ -465,6 +465,7 @@ mod tests {
         let updated = store1
             .update(SettingsPatch {
                 last_active_view: Some("diagnostics".to_string()),
+                shortcuts: Some(BTreeMap::from([("open_settings".into(), String::new())])),
                 ..Default::default()
             })
             .unwrap();
@@ -473,6 +474,7 @@ mod tests {
         let store2 = SettingsStore::load_or_initialize(path.clone()).unwrap();
         assert_eq!(store2.load_report().status, SettingsLoadStatus::Loaded);
         assert_eq!(store2.get().unwrap().last_active_view, "diagnostics");
+        assert_eq!(store2.get().unwrap().shortcuts["open_settings"], "");
 
         let _ = fs::remove_dir_all(path.parent().unwrap());
     }
