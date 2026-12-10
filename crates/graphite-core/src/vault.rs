@@ -5332,20 +5332,11 @@ fn scan_vault(
         index_value(
             &value,
             &relative_path,
+            &stable_fingerprint(raw.as_bytes()),
             None,
             &mut resources,
             &mut diagnostics,
         );
-        let fingerprint = stable_fingerprint(raw.as_bytes());
-        for resource in resources.values_mut() {
-            if resource.relative_path == relative_path
-                || resource
-                    .relative_path
-                    .starts_with(&format!("{relative_path}#"))
-            {
-                resource.fingerprint.clone_from(&fingerprint);
-            }
-        }
     }
     let identities = resources.keys().cloned().collect::<BTreeSet<_>>();
     for resource in resources.values() {
@@ -5527,6 +5518,7 @@ fn scan_changed_files(
         index_value(
             &value,
             relative,
+            &stable_fingerprint(raw.as_bytes()),
             None,
             &mut file_resources,
             &mut file_diagnostics,
@@ -5538,10 +5530,6 @@ fn scan_changed_files(
         if invalid_resource_file {
             retain_stale_resources(old_from_file, &mut resources, &mut diagnostics, relative);
             continue;
-        }
-        let fingerprint = stable_fingerprint(raw.as_bytes());
-        for resource in file_resources.values_mut() {
-            resource.fingerprint.clone_from(&fingerprint);
         }
         for (identity, resource) in file_resources {
             match resources.entry(identity.clone()) {
@@ -7120,6 +7108,7 @@ fn collect_json_files(
 fn index_value(
     value: &Value,
     relative_path: &str,
+    fingerprint: &str,
     collection: Option<(&str, usize)>,
     resources: &mut BTreeMap<String, VaultResource>,
     diagnostics: &mut Vec<VaultDiagnostic>,
@@ -7164,6 +7153,7 @@ fn index_value(
             index_value(
                 member,
                 relative_path,
+                fingerprint,
                 collection_id.map(|id| (id, position)),
                 resources,
                 diagnostics,
@@ -7229,7 +7219,7 @@ fn index_value(
                     relative_path: format!("{relative_path}#tokens[{token_id}]"),
                     value: token.clone(),
                     references: token_refs.into_iter().collect(),
-                    fingerprint: String::new(),
+                    fingerprint: fingerprint.to_owned(),
                     stale: false,
                 },
                 resources,
@@ -7250,7 +7240,7 @@ fn index_value(
             relative_path: resource_path,
             value: value.clone(),
             references: references.into_iter().collect(),
-            fingerprint: String::new(),
+            fingerprint: fingerprint.to_owned(),
             stale: false,
         },
         resources,
