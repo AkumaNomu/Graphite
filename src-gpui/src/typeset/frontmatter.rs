@@ -18,20 +18,17 @@ pub fn parse_frontmatter(source: &str) -> Option<FrontmatterData> {
         return None;
     };
 
-    let close_idx = after_open
-        .find("\n---")
-        .or_else(|| after_open.find("\r\n---"))?;
-    let yaml_block = &after_open[..close_idx];
-    let after_close = &after_open[close_idx..];
-    let nl_after = after_close
-        .strip_prefix("\r\n---")
-        .or_else(|| after_close.strip_prefix("\n---"))
-        .unwrap_or("");
-    let body_rest = nl_after
-        .strip_prefix("\r\n")
-        .or_else(|| nl_after.strip_prefix('\n'))
-        .unwrap_or(nl_after);
-    let body_start_offset = source.len().saturating_sub(body_rest.len());
+    let mut yaml_end = 0;
+    let closing_len = after_open.split_inclusive('\n').find_map(|line| {
+        if line.trim_end_matches(['\r', '\n']) == "---" {
+            Some(line.len())
+        } else {
+            yaml_end += line.len();
+            None
+        }
+    })?;
+    let yaml_block = &after_open[..yaml_end];
+    let body_start_offset = source.len() - after_open.len() + yaml_end + closing_len;
 
     let mut fields = BTreeMap::new();
     let mut title = None;
@@ -89,5 +86,22 @@ mod tests {
             Some("rust, ui: gpui")
         );
         assert!(!parsed.fields.contains_key("- 'ui"));
+    }
+
+    #[test]
+    fn closes_only_at_a_complete_delimiter_line() {
+        let markdown = "\u{feff}---\r\ntitle: Example\r\n---continued\r\n---\r\n# Body";
+        let parsed = parse_frontmatter(markdown).unwrap();
+        assert_eq!(parsed.title.as_deref(), Some("Example"));
+        assert_eq!(&markdown[parsed.body_start_offset..], "# Body");
+        assert!(parse_frontmatter("---\n---continued\n# Body").is_none());
+    }
+
+    #[test]
+    fn accepts_empty_frontmatter_and_closing_delimiter_at_eof() {
+        let parsed = parse_frontmatter("---\n---\n# Body").unwrap();
+        assert!(parsed.fields.is_empty());
+        assert_eq!(parsed.body_start_offset, 8);
+        assert_eq!(parse_frontmatter("---\n---").unwrap().body_start_offset, 7);
     }
 }
