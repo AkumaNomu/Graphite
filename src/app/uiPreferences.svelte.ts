@@ -145,11 +145,13 @@ function createUiPreferencesBridge() {
       }
       try {
         let snapshot = await fetchUiPreferences();
-        if (snapshot.importAvailable) {
+        if (snapshot?.importAvailable) {
           const legacyPatch = readLegacyBrowserPreferences();
           snapshot = await updateUiPreferences(legacyPatch, true);
         }
-        preferences = snapshot.preferences;
+        if (snapshot?.preferences?.typesetTypography) {
+          preferences = snapshot.preferences;
+        }
         applyScaleToDocument(preferences.uiScale);
       } catch {
         // Fall back to defaults if IPC is unavailable.
@@ -168,7 +170,9 @@ function createUiPreferencesBridge() {
     }
     try {
       const snapshot = await updateUiPreferences(patch, false);
-      preferences = snapshot.preferences;
+      if (snapshot?.preferences?.typesetTypography) {
+        preferences = snapshot.preferences;
+      }
     } catch {
       // Callers keep local reactive state if IPC write fails.
     }
