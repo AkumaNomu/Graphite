@@ -61,6 +61,11 @@ enum TopCommand {
         /// Path to the JSON or Mermaid artifact file
         path: PathBuf,
     },
+    /// List blueprint resource identities, paths, references, and diagnostics offline
+    InspectVault {
+        /// Directory containing graphite.json
+        root: PathBuf,
+    },
     /// Check whether Graphite is running and reachable over local IPC
     Status(StatusArgs),
     /// Fetch runtime and persistence diagnostics from the running Graphite instance
@@ -480,6 +485,36 @@ fn validate_local_artifact_file(path: &Path) -> Result<Value, String> {
 }
 
 fn run(cli: Cli) -> Result<(), (String, bool)> {
+    if let TopCommand::InspectVault { ref root } = cli.command {
+        let inventory = graphite_core::vault::inspect_vault(root)
+            .map_err(|error| (error.to_string(), cli.json))?;
+        if cli.json {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&serde_json::json!({"ok": true, "data": inventory}))
+                    .map_err(|error| (error.to_string(), true))?
+            );
+        } else {
+            println!(
+                "{} ({} resources)",
+                inventory.manifest.name,
+                inventory.resources.len()
+            );
+            for resource in inventory.resources {
+                println!(
+                    "{}\t{}\t{}",
+                    resource.identity, resource.relative_path, resource.name
+                );
+            }
+            for diagnostic in inventory.diagnostics {
+                println!(
+                    "{}\t{}\t{}",
+                    diagnostic.code, diagnostic.relative_path, diagnostic.message
+                );
+            }
+        }
+        return Ok(());
+    }
     if let TopCommand::Validate { ref path } = cli.command {
         match validate_local_artifact_file(path) {
             Ok(info) => {
@@ -616,7 +651,9 @@ fn run(cli: Cli) -> Result<(), (String, bool)> {
             (LocalIpcCommand::Status, !cli.no_launch)
         }
         TopCommand::Diagnostics => (LocalIpcCommand::Diagnostics, !cli.no_launch),
-        TopCommand::Validate { .. } => unreachable!("handled above"),
+        TopCommand::Validate { .. } | TopCommand::InspectVault { .. } => {
+            unreachable!("handled above")
+        }
     };
 
     let response =

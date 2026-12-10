@@ -57,6 +57,23 @@ pub struct VaultDiagnostic {
     pub recovery_id: Option<String>,
 }
 
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VaultInventory {
+    pub manifest: VaultManifest,
+    pub resources: Vec<VaultInventoryResource>,
+    pub diagnostics: Vec<VaultDiagnostic>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VaultInventoryResource {
+    pub identity: String,
+    pub name: String,
+    pub relative_path: String,
+    pub references: Vec<String>,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VaultSnapshot {
@@ -494,17 +511,7 @@ impl VaultService {
 
     pub fn open_vault(&self, requested_root: &Path) -> Result<VaultSnapshot, AppError> {
         let root = canonical_directory(requested_root)?;
-        let manifest_path = root.join(MANIFEST_FILE);
-        let raw = fs::read_to_string(&manifest_path).map_err(|err| AppError::Application {
-            code: "VAULT_MANIFEST_MISSING",
-            message: format!("could not read graphite.json: {err}"),
-        })?;
-        let manifest: VaultManifest =
-            serde_json::from_str(&raw).map_err(|err| AppError::Application {
-                code: "VAULT_MANIFEST_INVALID",
-                message: format!("graphite.json is invalid: {err}"),
-            })?;
-        validate_manifest(&manifest)?;
+        let manifest = read_vault_manifest(&root)?;
 
         let (sender, receiver) = mpsc::channel();
         let mut watcher = notify::recommended_watcher(move |event| {
@@ -5210,6 +5217,38 @@ fn validate_session_state(vault: &OpenVault, session: &VaultSessionState) -> Res
         });
     }
     Ok(())
+}
+
+pub fn inspect_vault(requested_root: &Path) -> Result<VaultInventory, AppError> {
+    let root = canonical_directory(requested_root)?;
+    let manifest = read_vault_manifest(&root)?;
+    let (resources, diagnostics) = scan_vault(&root)?;
+    Ok(VaultInventory {
+        manifest,
+        resources: resources
+            .into_values()
+            .map(|resource| VaultInventoryResource {
+                identity: resource.identity,
+                name: resource.name,
+                relative_path: resource.relative_path,
+                references: resource.references,
+            })
+            .collect(),
+        diagnostics,
+    })
+}
+
+fn read_vault_manifest(root: &Path) -> Result<VaultManifest, AppError> {
+    let raw = fs::read_to_string(root.join(MANIFEST_FILE)).map_err(|err| AppError::Application {
+        code: "VAULT_MANIFEST_MISSING",
+        message: format!("could not read graphite.json: {err}"),
+    })?;
+    let manifest = serde_json::from_str(&raw).map_err(|err| AppError::Application {
+        code: "VAULT_MANIFEST_INVALID",
+        message: format!("graphite.json is invalid: {err}"),
+    })?;
+    validate_manifest(&manifest)?;
+    Ok(manifest)
 }
 
 fn validate_manifest(manifest: &VaultManifest) -> Result<(), AppError> {

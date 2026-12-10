@@ -1,5 +1,9 @@
 # Architectural Decisions
 
+## Offline blueprint discovery
+
+The CLI uses the in-repository `graphite-core` crate for vault inventory so agents see the same resource identities, paths, links, and source diagnostics as Atlas. The CLI build now compiles the shared core and its bundled SQLite dependency. The inventory command uses the scanner directly and does not initialize storage or start a watcher.
+
 GPUI Typeset is a read-only document workspace. Existing recovery drafts remain accessible; content editing belongs in an external editor.
 
 ## GPUI Atlas frame rendering

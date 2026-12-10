@@ -21,6 +21,8 @@ See the Fedora prerequisites in the README. Run `pnpm verify` and `pnpm tauri de
    pnpm verify
    ```
 
+Run `cargo test --locked --manifest-path cli/Cargo.toml` for CLI behavior, including offline inventory against the reference vault. To inspect the inventory for that vault directly, run `cargo run --locked --manifest-path cli/Cargo.toml -- --json inspect-vault examples/blueprint-vault`.
+
 ## Navigation & Keyboard Shortcuts
 
 - Use **Atlas** and **Typeset** in the title bar to switch workspaces.
