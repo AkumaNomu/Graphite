@@ -3,9 +3,28 @@ import test from "node:test";
 import type { BlueprintResource } from "../ipc/vault.ts";
 import {
   designGroup,
+  formatDesignTokenDraft,
   groupDesignTokens,
+  parseDesignTokenValue,
   resolveDesignToken,
 } from "./designSystemCore.ts";
+
+test("round-trips non-string design values without treating object IDs as aliases", () => {
+  const config = { id: "source-a", layers: [{ opacity: 0.3 }], enabled: false };
+  assert.equal(
+    formatDesignTokenDraft(token("effects", { value: config })),
+    JSON.stringify(config),
+  );
+  assert.deepEqual(
+    parseDesignTokenValue(JSON.stringify(config), config),
+    config,
+  );
+  assert.equal(parseDesignTokenValue("0.6", 0.3), 0.6);
+  assert.equal(parseDesignTokenValue("true", false), true);
+  assert.equal(formatDesignTokenDraft(token("reset", { value: null })), "null");
+  assert.equal(parseDesignTokenValue("null", null), null);
+  assert.throws(() => parseDesignTokenValue("unfinished", config));
+});
 
 function token(id: string, value: Record<string, unknown>): BlueprintResource {
   return {

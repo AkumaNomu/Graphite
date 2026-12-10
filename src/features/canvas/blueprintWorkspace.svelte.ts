@@ -41,6 +41,10 @@ import {
 import { onDestroy, onMount, tick, untrack } from "svelte";
 import { RESOURCE_REGISTRY } from "../../lib/atlas-vault/contract.ts";
 import {
+  formatDesignTokenDraft,
+  parseDesignTokenValue,
+} from "../../lib/atlas-vault/designSystemCore.ts";
+import {
   cullBlueprintGraphToViewport,
   projectBlueprintGraph,
   graphViewportTransform,
@@ -1191,13 +1195,7 @@ export function createBlueprintWorkspaceController(isActive: () => boolean) {
       !restoreBlueprintResourceDraft(resourceDrafts, nextDraftKey) &&
       selected?.kind === "token"
     ) {
-      const tokenValue = selected.value.value ?? selected.value.alias ?? "";
-      tokenValueDraft =
-        tokenValue && typeof tokenValue === "object" && "id" in tokenValue
-          ? String((tokenValue as { id?: unknown }).id ?? "")
-          : typeof tokenValue === "string"
-            ? tokenValue
-            : JSON.stringify(tokenValue);
+      tokenValueDraft = formatDesignTokenDraft(selected);
     }
     if (
       shouldHydrateDraft &&
@@ -5262,16 +5260,26 @@ export function createBlueprintWorkspaceController(isActive: () => boolean) {
 
   async function saveTokenValue(): Promise<void> {
     if (!selected || selected.kind !== "token") return;
-    const patch =
-      selected.value.alias !== undefined
-        ? {
-            alias: {
-              kind: "token",
-              id: tokenValueDraft.trim().replace(/^token:/, ""),
-            },
-          }
-        : { value: parseTokenDraft(tokenValueDraft) };
-    await saveResourcePatch(patch);
+    const original =
+      draftBase?.identity === selected.identity
+        ? draftBase.value
+        : selected.value;
+    try {
+      const patch =
+        original.alias != null
+          ? {
+              alias: {
+                kind: "token",
+                id: tokenValueDraft.trim().replace(/^token:/, ""),
+              },
+            }
+          : {
+              value: parseDesignTokenValue(tokenValueDraft, original.value),
+            };
+      await saveResourcePatch(patch);
+    } catch (cause) {
+      error = classifyError(cause, { source: "vault:save-token" });
+    }
   }
 
   async function saveThemeTokens(): Promise<void> {
@@ -5305,10 +5313,20 @@ export function createBlueprintWorkspaceController(isActive: () => boolean) {
         ? (theme.value.tokens as Record<string, unknown>)
         : {};
     const trimmed = value.trim();
-    const next = trimmed.startsWith("token:")
-      ? { kind: "token", id: trimmed.slice(6) }
-      : value;
-    await saveResourcePatch({ tokens: { ...tokens, [key]: next } });
+    try {
+      const previous = tokens[key];
+      const alias =
+        previous &&
+        typeof previous === "object" &&
+        "kind" in previous &&
+        previous.kind === "token";
+      const next = trimmed.startsWith("token:")
+        ? { kind: "token", id: trimmed.slice(6) }
+        : parseDesignTokenValue(value, alias ? undefined : previous);
+      await saveResourcePatch({ tokens: { ...tokens, [key]: next } });
+    } catch (cause) {
+      error = classifyError(cause, { source: "vault:save-theme" });
+    }
   }
 
   async function saveAssetMetadata(): Promise<void> {
@@ -5323,18 +5341,6 @@ export function createBlueprintWorkspaceController(isActive: () => boolean) {
       attribution: assetAttributionDraft.trim(),
       description: assetDescriptionDraft.trim(),
     });
-  }
-
-  function parseTokenDraft(text: string): unknown {
-    const trimmed = text.trim();
-    if (trimmed.startsWith("[") || trimmed.startsWith("{")) {
-      try {
-        return JSON.parse(trimmed) as unknown;
-      } catch {
-        return text;
-      }
-    }
-    return text;
   }
 
   async function addComponentProp(): Promise<void> {
@@ -8327,7 +8333,6 @@ export function createBlueprintWorkspaceController(isActive: () => boolean) {
     saveThemeTokens,
     updateThemeToken,
     saveAssetMetadata,
-    parseTokenDraft,
     addComponentProp,
     updateComponentProp,
     addComponentNamedItem,

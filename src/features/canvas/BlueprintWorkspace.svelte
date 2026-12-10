@@ -1139,8 +1139,8 @@
   function displayTokenValue(value: unknown): string {
     if (value && typeof value === "object") {
       const reference = value as Record<string, unknown>;
-      if (typeof reference.id === "string") {
-        return `${String(reference.kind ?? "token")}:${reference.id}`;
+      if (reference.kind === "token" && typeof reference.id === "string") {
+        return `token:${reference.id}`;
       }
       return JSON.stringify(value);
     }

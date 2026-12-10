@@ -1,5 +1,35 @@
 import type { BlueprintResource } from "../ipc/vault.ts";
 
+export function formatDesignTokenDraft(resource: BlueprintResource): string {
+  const { alias, value } = resource.value;
+  if (typeof alias === "object" && alias !== null && "id" in alias) {
+    return typeof alias.id === "string" ? alias.id : "";
+  }
+  const source = alias ?? value;
+  return source === undefined || typeof source === "string"
+    ? (source ?? "")
+    : JSON.stringify(source);
+}
+
+export function parseDesignTokenValue(
+  text: string,
+  previous: unknown,
+): unknown {
+  if (text === previous) return text;
+  if (previous !== undefined && typeof previous !== "string") {
+    return JSON.parse(text) as unknown;
+  }
+  const trimmed = text.trim();
+  if (trimmed.startsWith("[") || trimmed.startsWith("{")) {
+    try {
+      return JSON.parse(trimmed) as unknown;
+    } catch {
+      return text;
+    }
+  }
+  return text;
+}
+
 export function designGroup(token: BlueprintResource): string {
   const type = token.value?.type;
   const name = (token.id + " " + String(type ?? "")).toLowerCase();
