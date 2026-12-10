@@ -31,6 +31,7 @@ use crate::atlas::projection::{ProjectedGraph, project_graph};
 use crate::atlas::recovery::merge_resource_values;
 use crate::atlas::service::AtlasVaultService;
 use crate::atlas::session::{AtlasScope, AtlasSessionController, PageDisplayMode};
+use crate::atlas::skills::{SkillPreview, is_skill_resource, skill_content};
 use crate::atlas::viewport::Viewport;
 use crate::platform::dialogs::{DialogOutcome, pick_folder, pick_open_file};
 use crate::ui::text_input::TextInput;
@@ -46,8 +47,8 @@ pub struct AtlasErrorDetail {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SkillEditorMode {
     Edit,
-    #[default]
     Split,
+    #[default]
     Preview,
 }
 
@@ -223,6 +224,8 @@ pub struct AtlasWorkspace {
     pub skill_editor_mode: SkillEditorMode,
     pub skill_editor_input: Entity<TextInput>,
     pub skill_editor_identity: Option<String>,
+    pub skill_editor_base: Option<graphite_core::vault::VaultResource>,
+    pub skill_preview: SkillPreview,
     pub settings_manifest_name: Entity<TextInput>,
     pub settings_manifest_entry: Entity<TextInput>,
     pub saved_layout: Option<VaultCanvasLayout>,
@@ -338,9 +341,11 @@ impl AtlasWorkspace {
             arrange_preview: None,
             asset_previews: HashMap::new(),
             rail_kind_filter: None,
-            skill_editor_mode: SkillEditorMode::Split,
+            skill_editor_mode: SkillEditorMode::default(),
             skill_editor_input,
             skill_editor_identity: None,
+            skill_editor_base: None,
+            skill_preview: SkillPreview::default(),
             settings_manifest_name,
             settings_manifest_entry,
             saved_layout: None,
@@ -360,6 +365,7 @@ impl AtlasWorkspace {
         .detach();
         cx.observe(&ws.component_picker_search, |_, _, cx| cx.notify())
             .detach();
+        cx.observe(&ws.skill_editor_input, |_, _, cx| cx.notify()).detach();
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor()
@@ -1189,6 +1195,10 @@ impl AtlasWorkspace {
         self.error_detail = None;
         self.error_modal_open = false;
         self.asset_previews.clear();
+        self.skill_editor_identity = None;
+        self.skill_editor_base = None;
+        self.skill_editor_mode = SkillEditorMode::default();
+        self.skill_preview = SkillPreview::default();
         self.conflict_review = None;
         self.staged_review = None;
         self.arrange_preview = None;
@@ -1858,6 +1868,11 @@ impl AtlasWorkspace {
     }
 
     pub fn create_resource_of_kind(&mut self, kind: &str, raw_name: &str, cx: &mut Context<Self>) {
+        if kind == "documentation" && self.skill_draft_dirty(cx) {
+            self.layer_error = Some("Save or discard the skill draft before creating another.".into());
+            cx.notify();
+            return;
+        }
         let Some(snap) = &self.snapshot else {
             return;
         };
@@ -1911,6 +1926,7 @@ impl AtlasWorkspace {
                 self.invalidate_scene();
                 if kind == "documentation" {
                     self.scope = AtlasScope::Skills;
+                    self.select_skill(&res.identity, cx);
                 }
             }
             Err(err) => {
@@ -2606,13 +2622,72 @@ impl AtlasWorkspace {
         cx.notify();
     }
 
-    pub fn save_skill_content(&mut self, cx: &mut Context<Self>) {
-        let Some(identity) = self.skill_editor_identity.clone() else {
+    pub fn select_skill(&mut self, identity: &str, cx: &mut Context<Self>) {
+        if self.skill_editor_identity.as_deref() == Some(identity) {
+            if !self.skill_draft_dirty(cx) {
+                self.load_skill(identity, cx);
+            }
+            return;
+        }
+        if self.skill_draft_dirty(cx) {
+            self.layer_error = Some("Save or discard the skill draft before switching.".into());
+            cx.notify();
+            return;
+        }
+        self.load_skill(identity, cx);
+    }
+
+    pub fn skill_draft_dirty(&self, cx: &gpui::App) -> bool {
+        self.skill_editor_base
+            .as_ref()
+            .is_some_and(|base| self.skill_editor_input.read(cx).text() != skill_content(base))
+    }
+
+    pub fn load_skill(&mut self, identity: &str, cx: &mut Context<Self>) {
+        let Some(resource) = self.snapshot.as_ref().and_then(|snap| {
+            snap.resources
+                .iter()
+                .find(|r| r.identity == identity && is_skill_resource(r))
+        }) else {
             return;
         };
-        let text = self.skill_editor_input.read(cx).text().to_string();
-        self.patch_resource(&identity, serde_json::json!({ "content": text }), cx);
-        self.status_notice = Some("Skill saved".to_string());
+        self.skill_editor_input
+            .update(cx, |input, cx| input.set_text(skill_content(resource), cx));
+        self.skill_editor_identity = Some(resource.identity.clone());
+        self.skill_editor_base = Some(resource.clone());
+        self.layer_error = None;
+        cx.notify();
+    }
+
+    pub fn save_skill_content(&mut self, cx: &mut Context<Self>) {
+        let (Some(snapshot), Some(base)) = (&self.snapshot, &self.skill_editor_base) else {
+            return;
+        };
+        let text = self.skill_editor_input.read(cx).text();
+        if text == skill_content(base) {
+            return;
+        }
+        let identity = base.identity.clone();
+        match self.service.apply_resource_patch(
+            &snapshot.handle,
+            &identity,
+            serde_json::json!({ "content": text }),
+            &base.fingerprint,
+            Some(base.value.clone()),
+        ) {
+            Ok(result) if result.conflict.is_none() => {
+                self.snapshot = Some(result.snapshot);
+                self.load_skill(&identity, cx);
+                self.invalidate_scene();
+                self.status_notice = Some("Skill saved".into());
+            }
+            Ok(result) => {
+                self.snapshot = Some(result.snapshot);
+                self.layer_error = Some("Skill changed on disk. Review the vault conflict.".into());
+            }
+            Err(error) => self.layer_error = Some(format!("Could not save skill: {error}")),
+        }
+        cx.notify();
     }
 
     pub fn save_manifest_settings(&mut self, cx: &mut Context<Self>) {

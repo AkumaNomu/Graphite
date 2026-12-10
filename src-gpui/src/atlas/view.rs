@@ -21,16 +21,13 @@ use crate::atlas::launch::render_launch_screen;
 use crate::atlas::navigation::{RailMode, filter_resources};
 use crate::atlas::presentation::AtlasLens;
 use crate::atlas::session::{AtlasScope, PageDisplayMode};
-use crate::atlas::skills::extract_skills;
+use crate::atlas::skills::{is_skill_resource, skill_content};
 use crate::atlas::workspace::{AtlasWorkspace, CachedAssetPreview, SkillEditorMode};
 use crate::platform::cursor::{AtlasCursor, set_atlas_cursor};
-use crate::typeset::markdown::parse_markdown_to_document;
-use crate::typeset::reader::render_document_blocks;
 use crate::ui::controls::icon_button;
 use crate::ui::icons::{IconKind, render_icon};
 use crate::ui::overlays::modal_backdrop;
 use crate::ui::text_input::render_input_box;
-use graphite_core::ui_preferences::{DocumentWidth, TypesetTypographyPreferences};
 
 type BoardLayerSetting = fn(&mut VaultBoardPreferences) -> &mut bool;
 
@@ -2352,14 +2349,17 @@ impl AtlasWorkspace {
         theme: &GraphiteTheme,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
-        let skills = extract_skills(&snap.resources);
-        let active_id = self
-            .skill_editor_identity
-            .clone()
-            .or_else(|| skills.first().map(|s| s.identity.clone()));
-        let active_skill = active_id
-            .as_deref()
-            .and_then(|id| skills.iter().find(|s| s.identity == id));
+        let skills: Vec<_> = snap
+            .resources
+            .iter()
+            .filter(|r| is_skill_resource(r))
+            .collect();
+        let active_skill = skills
+            .iter()
+            .copied()
+            .find(|r| self.skill_editor_identity.as_deref() == Some(r.identity.as_str()))
+            .or_else(|| skills.first().copied());
+        let prefs = self.state.storage.ui_preferences.get().unwrap_or_default();
 
         div()
             .id("atlas-skills-scope")
@@ -2369,8 +2369,11 @@ impl AtlasWorkspace {
             .flex()
             .child(
                 div()
+                    .id("skill-list")
                     .w(px(240.0))
+                    .flex_shrink_0()
                     .h_full()
+                    .overflow_y_scroll()
                     .border_r_1()
                     .border_color(theme.border_subtle)
                     .bg(theme.bg_surface)
@@ -2397,9 +2400,17 @@ impl AtlasWorkspace {
                                     .rounded(px(4.0))
                                     .bg(theme.accent_subtle)
                                     .cursor_pointer()
+                                    .flex()
+                                    .items_center()
+                                    .gap(scale_px(4.0, ui_scale))
                                     .text_size(scale_px(11.0, ui_scale))
                                     .text_color(theme.accent_hover)
-                                    .child("+ New")
+                                    .child(render_icon(
+                                        IconKind::Plus,
+                                        scale_px(12.0, ui_scale),
+                                        theme.accent_hover,
+                                    ))
+                                    .child("New")
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.create_resource_of_kind("documentation", "", cx);
                                     })),
@@ -2407,13 +2418,7 @@ impl AtlasWorkspace {
                     )
                     .children(skills.iter().map(|sk| {
                         let id = sk.identity.clone();
-                        let res_opt = snap.resources.iter().find(|r| r.identity == sk.identity);
-                        let rel_path = res_opt.map(|r| r.relative_path.clone()).unwrap_or_default();
-                        let content = res_opt
-                            .and_then(|r| r.value.get("content").and_then(|v| v.as_str()))
-                            .unwrap_or("")
-                            .to_string();
-                        let active = active_id.as_deref() == Some(sk.identity.as_str());
+                        let active = active_skill.is_some_and(|r| r.identity == id);
                         div()
                             .id(gpui::SharedString::from(format!("skill-{}", sk.identity)))
                             .px(scale_px(8.0, ui_scale))
@@ -2423,10 +2428,7 @@ impl AtlasWorkspace {
                             .when(active, |el| el.bg(theme.accent_subtle))
                             .hover(|s| s.bg(theme.bg_subtle))
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                this.skill_editor_identity = Some(id.clone());
-                                this.skill_editor_input
-                                    .update(cx, |input, cx| input.set_text(&content, cx));
-                                cx.notify();
+                                this.select_skill(&id, cx);
                             }))
                             .child(
                                 div()
@@ -2438,7 +2440,7 @@ impl AtlasWorkspace {
                                 div()
                                     .text_size(scale_px(10.0, ui_scale))
                                     .text_color(theme.text_muted)
-                                    .child(rel_path),
+                                    .child(sk.relative_path.clone()),
                             )
                     })),
             )
@@ -2451,16 +2453,22 @@ impl AtlasWorkspace {
                     .flex_col()
                     .gap(scale_px(10.0, ui_scale))
                     .when_some(active_skill, |el, sk| {
-                        let preview_text = if self.skill_editor_identity.is_some() {
-                            self.skill_editor_input.read(cx).text().to_string()
+                        let editing_this_skill =
+                            self.skill_editor_identity.as_deref() == Some(sk.identity.as_str());
+                        let mode = if editing_this_skill {
+                            self.skill_editor_mode
                         } else {
-                            snap.resources
-                                .iter()
-                                .find(|r| r.identity == sk.identity)
-                                .and_then(|r| r.value.get("content").and_then(|v| v.as_str()))
-                                .unwrap_or("")
-                                .to_string()
+                            SkillEditorMode::Preview
                         };
+                        let dirty = self.skill_draft_dirty(cx);
+                        let preview = (mode != SkillEditorMode::Edit).then(|| {
+                            let text = if editing_this_skill && dirty {
+                                self.skill_editor_input.read(cx).text()
+                            } else {
+                                skill_content(sk)
+                            };
+                            self.skill_preview.render(sk, text, &prefs, theme)
+                        });
                         el.child(
                             div()
                                 .flex()
@@ -2478,8 +2486,10 @@ impl AtlasWorkspace {
                                         .items_center()
                                         .gap(scale_px(6.0, ui_scale))
                                         .child(self.skill_mode_btn(
-                                            "Edit",
+                                            "Source",
                                             SkillEditorMode::Edit,
+                                            mode,
+                                            &sk.identity,
                                             ui_scale,
                                             theme,
                                             cx,
@@ -2487,6 +2497,8 @@ impl AtlasWorkspace {
                                         .child(self.skill_mode_btn(
                                             "Split",
                                             SkillEditorMode::Split,
+                                            mode,
+                                            &sk.identity,
                                             ui_scale,
                                             theme,
                                             cx,
@@ -2494,25 +2506,47 @@ impl AtlasWorkspace {
                                         .child(self.skill_mode_btn(
                                             "Preview",
                                             SkillEditorMode::Preview,
+                                            mode,
+                                            &sk.identity,
                                             ui_scale,
                                             theme,
                                             cx,
                                         ))
-                                        .child(
-                                            div()
-                                                .id("skill-save-btn")
-                                                .px(scale_px(10.0, ui_scale))
-                                                .py(scale_px(4.0, ui_scale))
-                                                .rounded(px(4.0))
-                                                .bg(theme.accent)
-                                                .cursor_pointer()
-                                                .text_size(scale_px(11.5, ui_scale))
-                                                .text_color(theme.accent_contrast)
-                                                .child("Save")
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.save_skill_content(cx);
-                                                })),
-                                        ),
+                                        .when(dirty, |el| {
+                                            el.child(
+                                                div()
+                                                    .id("skill-discard-btn")
+                                                    .px(scale_px(8.0, ui_scale))
+                                                    .py(scale_px(4.0, ui_scale))
+                                                    .cursor_pointer()
+                                                    .text_size(scale_px(11.5, ui_scale))
+                                                    .text_color(theme.text_secondary)
+                                                    .child("Discard")
+                                                    .on_click(cx.listener({
+                                                        let identity = sk.identity.clone();
+                                                        move |this, _, _, cx| {
+                                                            this.load_skill(&identity, cx)
+                                                        }
+                                                    })),
+                                            )
+                                        })
+                                        .when(dirty && editing_this_skill, |el| {
+                                            el.child(
+                                                div()
+                                                    .id("skill-save-btn")
+                                                    .px(scale_px(10.0, ui_scale))
+                                                    .py(scale_px(4.0, ui_scale))
+                                                    .rounded(px(4.0))
+                                                    .bg(theme.accent)
+                                                    .cursor_pointer()
+                                                    .text_size(scale_px(11.5, ui_scale))
+                                                    .text_color(theme.accent_contrast)
+                                                    .child("Save")
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.save_skill_content(cx);
+                                                    })),
+                                            )
+                                        }),
                                 ),
                         )
                         .child(
@@ -2522,10 +2556,7 @@ impl AtlasWorkspace {
                                 .flex()
                                 .gap(scale_px(12.0, ui_scale))
                                 .when(
-                                    matches!(
-                                        self.skill_editor_mode,
-                                        SkillEditorMode::Edit | SkillEditorMode::Split
-                                    ),
+                                    matches!(mode, SkillEditorMode::Edit | SkillEditorMode::Split),
                                     |el| {
                                         el.child(div().flex_1().h_full().child(render_input_box(
                                             &self.skill_editor_input,
@@ -2533,36 +2564,21 @@ impl AtlasWorkspace {
                                         )))
                                     },
                                 )
-                                .when(
-                                    matches!(
-                                        self.skill_editor_mode,
-                                        SkillEditorMode::Preview | SkillEditorMode::Split
-                                    ),
-                                    |el| {
-                                        let doc =
-                                            parse_markdown_to_document(&preview_text, &sk.name);
-                                        let typo = TypesetTypographyPreferences::default();
-                                        el.child(
-                                            div()
-                                                .id("skill-preview-pane")
-                                                .flex_1()
-                                                .h_full()
-                                                .p(scale_px(12.0, ui_scale))
-                                                .rounded(px(6.0))
-                                                .bg(theme.bg_canvas)
-                                                .border_1()
-                                                .border_color(theme.border_subtle)
-                                                .overflow_y_scroll()
-                                                .child(render_document_blocks(
-                                                    &doc,
-                                                    DocumentWidth::Full,
-                                                    &typo,
-                                                    ui_scale,
-                                                    theme,
-                                                )),
-                                        )
-                                    },
-                                ),
+                                .when_some(preview, |el, preview| {
+                                    el.child(
+                                        div()
+                                            .id("skill-preview-pane")
+                                            .flex_1()
+                                            .h_full()
+                                            .p(scale_px(12.0, ui_scale))
+                                            .rounded(px(6.0))
+                                            .bg(theme.bg_canvas)
+                                            .border_1()
+                                            .border_color(theme.border_subtle)
+                                            .overflow_y_scroll()
+                                            .child(preview),
+                                    )
+                                }),
                         )
                     })
                     .when(active_skill.is_none(), |el| {
@@ -2581,11 +2597,14 @@ impl AtlasWorkspace {
         &self,
         label: &'static str,
         mode: SkillEditorMode,
+        current_mode: SkillEditorMode,
+        identity: &str,
         ui_scale: u32,
         theme: &GraphiteTheme,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
-        let active = self.skill_editor_mode == mode;
+        let active = current_mode == mode;
+        let identity = identity.to_owned();
         div()
             .id(gpui::SharedString::from(format!("skill-mode-{label}")))
             .px(scale_px(8.0, ui_scale))
@@ -2602,8 +2621,11 @@ impl AtlasWorkspace {
             })
             .child(label)
             .on_click(cx.listener(move |this, _, _, cx| {
-                this.skill_editor_mode = mode;
-                cx.notify();
+                this.select_skill(&identity, cx);
+                if this.skill_editor_identity.as_deref() == Some(identity.as_str()) {
+                    this.skill_editor_mode = mode;
+                    cx.notify();
+                }
             }))
             .into_any_element()
     }

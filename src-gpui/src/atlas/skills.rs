@@ -1,10 +1,50 @@
+use std::cell::RefCell;
+
+use gpui::AnyElement;
+use graphite_core::ui_preferences::UiPreferences;
 use graphite_core::vault::VaultResource;
 
-#[derive(Debug, Clone)]
-pub struct SkillSummary {
-    pub identity: String,
-    pub name: String,
-    pub description: String,
+use crate::app::theme::GraphiteTheme;
+use crate::typeset::reader::{TypesetDocumentCache, render_document_blocks_cached};
+
+#[derive(Default)]
+pub struct SkillPreview {
+    cache: RefCell<Option<(String, String, TypesetDocumentCache)>>,
+}
+
+impl SkillPreview {
+    pub fn render(
+        &self,
+        resource: &VaultResource,
+        markdown: &str,
+        prefs: &UiPreferences,
+        theme: &GraphiteTheme,
+    ) -> AnyElement {
+        let mut slot = self.cache.borrow_mut();
+        if let Some((title, content, cache)) = slot.as_ref()
+            && title == &resource.name
+            && content == markdown
+            && cache.tab_id == resource.identity
+        {
+            return render_document_blocks_cached(
+                cache,
+                prefs.document_width,
+                &prefs.typeset_typography,
+                prefs.ui_scale,
+                theme,
+            );
+        }
+        let cache = TypesetDocumentCache::build(&resource.identity, markdown, &resource.name, None);
+        let preview = render_document_blocks_cached(
+            &cache,
+            prefs.document_width,
+            &prefs.typeset_typography,
+            prefs.ui_scale,
+            theme,
+        );
+        *slot = Some((resource.name.clone(), markdown.to_owned(), cache));
+        preview
+    }
 }
 
 pub fn is_skill_resource(resource: &VaultResource) -> bool {
@@ -14,21 +54,12 @@ pub fn is_skill_resource(resource: &VaultResource) -> bool {
             || resource.id.starts_with("skill-"))
 }
 
-pub fn extract_skills(resources: &[VaultResource]) -> Vec<SkillSummary> {
-    resources
-        .iter()
-        .filter(|r| is_skill_resource(r))
-        .map(|r| SkillSummary {
-            identity: r.identity.clone(),
-            name: r.name.clone(),
-            description: r
-                .value
-                .get("description")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string(),
-        })
-        .collect()
+pub fn skill_content(resource: &VaultResource) -> &str {
+    resource
+        .value
+        .get("content")
+        .and_then(|value| value.as_str())
+        .unwrap_or("")
 }
 
 #[cfg(test)]
@@ -48,13 +79,13 @@ mod tests {
             fingerprint: String::new(),
             stale: false,
         };
-        let skills = extract_skills(&[
+        let resources = [
             resource("documentation", "a", "docs/a.md", "skill"),
             resource("documentation", "b", "skills/b.md", ""),
             resource("documentation", "skill-c", "docs/c.md", ""),
             resource("documentation", "other", "docs/other.md", ""),
             resource("skill", "skill-old", "skills/old.md", "skill"),
-        ]);
-        assert_eq!(skills.len(), 3);
+        ];
+        assert_eq!(resources.iter().filter(|r| is_skill_resource(r)).count(), 3);
     }
 }

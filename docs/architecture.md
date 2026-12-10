@@ -469,3 +469,7 @@ Atlas serializes board commits on a background executor and keeps its previous b
 
 - `src-gpui/` now implements feature parity across Shell/Theme, Settings, read-only Typeset (Markdown, LaTeX, Mermaid, 12 algorithm visualizations, PDF viewer, multi-tab/pin/rename/reload), and Atlas (15 lenses, dedicated `Board`/`DesignSystem`/`Assets`/`Skills`/`Settings` scopes, vault init preview, 3-way conflict review, staged batch recovery, frame collapse/cycle guard, align/distribute, and inspector reverse references).
 - Verified with `cargo test --manifest-path src-gpui/Cargo.toml --locked --bin graphite` (30 passed, 0 failed), `cargo test --manifest-path src-gpui/Cargo.toml --locked --tests` (`cli_compat`, `data_compat`, `workflow_parity`: 3/3 passed), `cargo clippy --manifest-path src-gpui/Cargo.toml --all-targets` (0 errors), and `cargo fmt --manifest-path src-gpui/Cargo.toml --check`.
+
+## Atlas Skills and Typeset
+
+Atlas Skills uses the native Typeset Markdown cache and saved Typeset typography and width preferences. The vault resource remains the source of truth. A skill draft records the resource version it was opened from and uses the vault's fingerprint and conflict handling on save.
