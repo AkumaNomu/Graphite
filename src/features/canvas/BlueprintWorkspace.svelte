@@ -4192,16 +4192,26 @@
                 >{/if}
               {#if selected.stale}<span class="stale-label">STALE SOURCE</span
                 >{/if}
-              {#if controller.canDeleteResource(selected.identity)}
+              <div class="inspector-heading-actions">
+                {#if controller.canDeleteResource(selected.identity)}
+                  <button
+                    type="button"
+                    class="quiet-button component-delete-button"
+                    aria-label={`Delete ${selected.kind}`}
+                    title={`Delete ${selected.kind}`}
+                    onclick={() => void deleteSelectedResource()}
+                    ><Icon name="trash" size={15} /></button
+                  >
+                {/if}
                 <button
                   type="button"
-                  class="quiet-button component-delete-button"
-                  aria-label={`Delete ${selected.kind}`}
-                  title={`Delete ${selected.kind}`}
-                  onclick={() => void deleteSelectedResource()}
-                  ><Icon name="trash" size={15} /></button
+                  class="inspector-close"
+                  aria-label="Close inspector"
+                  title="Close inspector"
+                  onclick={() => (controller.inspectorOpen = false)}
+                  ><Icon name="close" size={16} /></button
                 >
-              {/if}
+              </div>
             </div>
             {#if draftSourceChanged}
               <p class="draft-source-warning" role="alert">
@@ -8435,6 +8445,12 @@
   }
   .detail-heading:has(.component-title-copy) .inspector-title {
     align-items: flex-start;
+  }
+  .inspector-heading-actions {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 4px;
   }
   .component-title-copy {
     display: grid;
