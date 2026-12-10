@@ -210,7 +210,7 @@ impl TypesetDocumentCache {
                                             cb(bix, window, cx);
                                         }
                                     })
-                                    .child("↩"),
+                                    .child(render_icon(IconKind::Undo, scale_px(12.0, ui_scale), rgb(READER_LINK).into())),
                             )
                         }),
                 );
@@ -1297,7 +1297,11 @@ fn render_block(
                                         cb(block_start, (zoom - 0.15).max(0.4), window, cx);
                                     }
                                 })
-                                .child("−"),
+                                .child(render_icon(
+                                    IconKind::ZoomOut,
+                                    scale_px(13.0, ui_scale),
+                                    theme.text_secondary,
+                                )),
                         )
                         .child(
                             div()
@@ -1329,7 +1333,11 @@ fn render_block(
                                         cb(block_start, (zoom + 0.15).min(2.5), window, cx);
                                     }
                                 })
-                                .child("+"),
+                                .child(render_icon(
+                                    IconKind::ZoomIn,
+                                    scale_px(13.0, ui_scale),
+                                    theme.text_secondary,
+                                )),
                         )
                         .child(
                             div()

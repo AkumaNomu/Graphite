@@ -796,7 +796,7 @@ pub fn render_inspector_panel(
                                             .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                                                 callback(id.clone(), serde_json::json!({"children": next.clone()}), window, cx);
                                             })
-                                            .child("×")
+                                            .child(render_icon(IconKind::Trash, scale_px(12.0, ctx.ui_scale), theme.text_muted))
                                     })
                             }))
                             .child({

@@ -1635,7 +1635,7 @@ impl AtlasWorkspace {
                             .hover(|s| s.bg(theme.bg_subtle))
                             .text_size(scale_px(11.5, ui_scale))
                             .text_color(theme.text_secondary)
-                            .child("☰")
+                            .child(render_icon(IconKind::Rail, scale_px(14.0, ui_scale), theme.text_secondary))
                             .on_click(cx.listener(|this, _, _, cx| this.toggle_rail(cx))),
                     )
                     .child(
