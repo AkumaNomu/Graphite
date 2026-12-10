@@ -158,7 +158,13 @@ impl ProseTarget {
                 }
             })
             .collect();
-        for replacement in [text, escaped.as_str()] {
+        // A reference defined elsewhere in the document can turn a bare bracket pair into a link.
+        let literal_brackets = if text.contains(['[', ']']) {
+            Cow::Owned(text.replace('[', "&#91;").replace(']', "&#93;"))
+        } else {
+            Cow::Borrowed(text)
+        };
+        for replacement in [literal_brackets.as_ref(), escaped.as_str()] {
             let mut candidate = original.to_owned();
             candidate.replace_range(local.clone(), replacement);
             if prose_block(&candidate, self.context).is_some_and(|(candidate_kind, actual)| {
@@ -475,6 +481,19 @@ mod tests {
         assert_eq!(prose_runs(&inlines).unwrap()[1], "résumé [draft]");
         assert!(edited.starts_with("Read [**"));
         assert!(edited.ends_with("**](guide.md#start \"Guide\") before continuing.\r\n"));
+    }
+
+    #[test]
+    fn keeps_typed_brackets_literal_even_when_the_document_defines_that_link() {
+        let source = "Original\n\n[guide]: guide.md\n";
+        let target = ProseTarget::find(source, 0..8, ProseContext::Block, 0, "Original").unwrap();
+        let edited = target.rewrite(source, "See [guide]").unwrap();
+        let doc = parse_markdown_to_document(&edited, "test.md");
+        let [Block::Paragraph { inlines, .. }] = doc.blocks.as_slice() else {
+            panic!("expected one paragraph");
+        };
+        assert_eq!(inlines, &[Inline::Text("See [guide]".into())]);
+        assert!(edited.ends_with("\n\n[guide]: guide.md\n"));
     }
 
     #[test]
