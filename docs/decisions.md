@@ -6,7 +6,9 @@ The CLI uses the in-repository `graphite-core` crate for vault inventory so agen
 
 The proposal schema records intended changes separately from vault files. The CLI uses the same resource identities and path checks to resolve the proposal for review. This keeps proposal generation and user review independent from vault edits.
 
-GPUI Typeset is a read-only document workspace. Existing recovery drafts remain accessible; content editing belongs in an external editor.
+## Rendered Markdown editing
+
+Typeset and Atlas Skills use the same renderer for reading and in-place text editing within each host. The web renderer changes the selected source range only after a reparse confirms the expected change to the Markdown structure. Document and vault controllers continue to handle persistence and conflicts.
 
 ## GPUI Atlas frame rendering
 

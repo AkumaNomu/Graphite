@@ -26,6 +26,9 @@
     onOutlineChange?: (outline: readonly OutlineHeading[]) => void;
     showFrontmatter?: boolean;
     readingWidth?: "narrow" | "standard" | "comfortable" | "wide" | "full";
+    editText?: boolean;
+    onEditText?: (source: string) => void;
+    onSaveText?: () => void;
   }
 
   let {
@@ -38,12 +41,83 @@
     onOutlineChange,
     showFrontmatter = true,
     readingWidth = "comfortable",
+    editText = false,
+    onEditText,
+    onSaveText,
   }: Props = $props();
 
   let containerEl = $state<HTMLDivElement | null>(null);
   let showFullRawText = $state(false);
+  let editNotice = $state("");
+  let activeRun: HTMLElement | null = null;
 
-  const rendered = $derived(renderedDocument ?? prepareDocumentForView(source));
+  const supportsEditing = $derived(Boolean(onEditText));
+  const rendered = $derived(
+    renderedDocument ?? prepareDocumentForView(source, supportsEditing),
+  );
+
+  $effect(() => {
+    const root = containerEl;
+    const editor = rendered.markdownEdit;
+    const enabled = editText && !!editor;
+    for (const element of root?.querySelectorAll<HTMLElement>(
+      "[data-graphite-prose]",
+    ) ?? []) {
+      if (!editor?.runs.has(element.dataset.graphiteProse ?? "")) continue;
+      if (enabled) {
+        element.setAttribute("contenteditable", "plaintext-only");
+        element.setAttribute("tabindex", "0");
+      } else {
+        element.removeAttribute("contenteditable");
+        element.removeAttribute("tabindex");
+      }
+    }
+    editNotice = "";
+  });
+
+  function textRun(target: EventTarget | null): HTMLElement | null {
+    const element =
+      target instanceof HTMLElement
+        ? target.closest<HTMLElement>("[data-graphite-prose]")
+        : null;
+    const id = element?.dataset.graphiteProse ?? "";
+    return element && rendered.markdownEdit?.runs.has(id) ? element : null;
+  }
+
+  function finishRun(element: HTMLElement, save: boolean): boolean {
+    if (activeRun !== element) return true;
+    activeRun = null;
+    const id = element.dataset.graphiteProse ?? "";
+    const editor = rendered.markdownEdit;
+    const original = editor?.runs.get(id)?.text;
+    if (original === undefined || element.textContent === original) return true;
+    if (!save) {
+      element.textContent = original;
+      return true;
+    }
+    const next = editor?.rewrite(id, element.textContent ?? "");
+    if (next == null) {
+      element.textContent = original;
+      editNotice = "Use Markdown source to edit this text.";
+      return false;
+    }
+    editNotice = "";
+    onEditText?.(next);
+    return true;
+  }
+
+  function handleEditKey(event: KeyboardEvent) {
+    const run = activeRun;
+    if (!editText || !run || event.isComposing) return;
+    const save =
+      (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s";
+    if (event.key === "Enter" || event.key === "Escape" || save) {
+      event.preventDefault();
+      const accepted = finishRun(run, event.key !== "Escape");
+      run.blur();
+      if (save && accepted) onSaveText?.();
+    }
+  }
 
   $effect(() => {
     onOutlineChange?.(rendered.outline);
@@ -147,6 +221,7 @@
       LinkClickKind | "blocked" | undefined;
     const href = anchor.getAttribute("href") ?? "";
     event.preventDefault();
+    if (editText && textRun(event.target)) return;
 
     if (kind === "blocked") {
       return;
@@ -210,13 +285,34 @@
       bind:this={containerEl}
       class="graphite-doc"
       onclick={handleContainerClick}
+      onfocusin={(event) => {
+        if (editText) activeRun = textRun(event.target);
+      }}
+      onfocusout={(event) => {
+        const run = textRun(event.target);
+        if (run) finishRun(run, true);
+      }}
+      onkeydown={handleEditKey}
     >
       {@html rendered.html}
     </div>
   {/if}
+  {#if editNotice}
+    <p class="edit-notice" role="status">{editNotice}</p>
+  {/if}
 </div>
 
 <style>
+  .graphite-doc :global([data-graphite-prose][contenteditable]) {
+    outline: none;
+    cursor: text;
+  }
+
+  .edit-notice {
+    color: var(--color-text-muted);
+    font-size: var(--text-xs);
+  }
+
   .viewer-root {
     width: 100%;
     margin: 0 auto;

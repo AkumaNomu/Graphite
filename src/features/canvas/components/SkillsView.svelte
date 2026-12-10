@@ -31,7 +31,8 @@
   );
 
   let selectedSkillId = $state("");
-  let mode = $state<"split" | "edit" | "preview">("split");
+  let mode = $state<"split" | "source" | "preview">("preview");
+  let editText = $state(false);
   let newSkillName = $state("");
   let creating = $state(false);
   let saving = $state(false);
@@ -210,20 +211,39 @@
             <button
               type="button"
               class="quiet-button"
-              aria-pressed={mode === "edit"}
-              onclick={() => (mode = "edit")}>Edit</button
+              aria-pressed={mode === "source"}
+              onclick={() => {
+                mode = "source";
+                editText = false;
+              }}>Source</button
             >
             <button
               type="button"
               class="quiet-button"
               aria-pressed={mode === "split"}
-              onclick={() => (mode = "split")}>Split</button
+              onclick={() => {
+                mode = "split";
+                editText = false;
+              }}>Split</button
             >
             <button
               type="button"
               class="quiet-button"
-              aria-pressed={mode === "preview"}
-              onclick={() => (mode = "preview")}>Preview</button
+              aria-pressed={mode === "preview" && !editText}
+              onclick={() => {
+                mode = "preview";
+                editText = false;
+              }}>Preview</button
+            >
+            <button
+              type="button"
+              class="quiet-button"
+              disabled={saving}
+              aria-pressed={mode === "preview" && editText}
+              onclick={() => {
+                mode = "preview";
+                editText = true;
+              }}>Edit text</button
             >
           </div>
           {#if dirty}
@@ -256,7 +276,7 @@
             disabled={saving}
           ></textarea>
         {/if}
-        {#if mode !== "edit"}
+        {#if mode !== "source"}
           <div
             class="skills-preview-pane"
             style:--typeset-font-family={typesetFontStack(
@@ -275,6 +295,9 @@
               }}
               readingWidth={documentWidth}
               showFrontmatter={false}
+              editText={editText && !saving}
+              onEditText={(content) => (draftContent = content)}
+              onSaveText={() => void handleSave()}
             />
           </div>
         {/if}
@@ -406,7 +429,7 @@
   .skills-panes.mode-split {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
-  .skills-panes.mode-edit,
+  .skills-panes.mode-source,
   .skills-panes.mode-preview {
     grid-template-columns: 1fr;
   }

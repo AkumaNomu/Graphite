@@ -1,6 +1,6 @@
 # Architecture
 
-GPUI Typeset reads files and stored recovery drafts without an embedded editor. File drops and the native multi-file picker open supported documents; closing a recovery tab does not delete its stored draft. Interactive desktop verification remains outstanding.
+GPUI Typeset opens files and stored recovery drafts. Typeset and Atlas Skills share a rendered text editor in each host. On the web host, `src/lib/renderer/` maps editable text runs to Markdown and validates a reparse before returning updated source. The document and vault controllers own their respective drafts, saves, and conflict handling.
 
 On the Windows GPUI host, Atlas caches the vault graph projection and the base board scene. Viewport changes reuse the same scene. Card drags reuse the projection and build temporary geometry from the drag offsets. The canvas paints its background grid from one reusable image tile.
 

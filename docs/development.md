@@ -4,6 +4,8 @@ GPUI Typeset accepts multiple files through its native Open dialog and supported
 
 To test in-place editing, open a saved Markdown file in GPUI and select **Edit text** in the status bar. Check that its headings, paragraphs, and neighboring blocks keep their positions when you enter the mode. Click a plain heading or paragraph, type, and save with Enter or Ctrl+S. Escape cancels the active edit. Edit the file externally between typing and saving to exercise conflict handling.
 
+On the web host, select **Edit text** in Typeset or Atlas Skills. Enter commits the active text to the draft, Ctrl+S saves, and Escape cancels the active text edit. Compare the rendered positions before toggling and inspect the Markdown after saving a formatted link label or a table cell.
+
 ## Current Workspace Surface
 
 The title bar exposes Atlas (`canvas`) and Typeset (`documents`). The shared Settings page is registered as a destination and opened by the gear in either workspace, without adding a permanent workspace tab. Legacy modules may remain for compatibility or shared rendering. The interface uses a fixed dark palette; old `appearance` settings are ignored and removed when settings are next written.

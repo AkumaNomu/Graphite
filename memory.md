@@ -4,7 +4,7 @@ Graphite CLI exposes `inspect-vault <root>` for offline blueprint discovery. It 
 
 `preview-plan <root> <plan.json>` produces a Typeset review of proposed blueprint changes. The proposal schema lives in `schemas/blueprint-plan.schema.json`.
 
-GPUI Typeset no longer provides embedded editing or saves. SQLite recovery drafts remain readable. Multi-file open and file drop require interactive desktop verification.
+Typeset and Atlas Skills share rendered Markdown editing in GPUI and the web host. An isolated Chromium fixture confirmed unchanged layout when toggling Edit, a saved formatted link label through the Skills callback, and Escape cancellation in Typeset. The fixture used an in-memory vault callback. Real Tauri save and Fedora WebKitGTK editing still need interactive verification.
 
 Atlas GPUI reuses its base scene across viewport changes and its projection across card drags. The grid paints reusable image tiles. Four focused Atlas tests passed in an isolated optimized build. See [Performance Audit](docs/performance-audit.md) for the five-run shared-core baseline and open performance findings.
 

@@ -40,6 +40,7 @@
   let draggingTabId = $state<string | null>(null);
   let outlineOpen = $state(false);
   let editingView = $state(false);
+  let editText = $state(false);
   let preferencesReady = $state(false);
   let outline = $state<readonly OutlineHeading[]>([]);
   let documentMetadata = $state<FrontmatterResult | null>(null);
@@ -183,7 +184,8 @@
       !docs.activeTab.readOnly
     ) {
       event.preventDefault();
-      editingView = !editingView;
+      editingView = false;
+      editText = !editText;
       return;
     }
     if (
@@ -398,6 +400,7 @@
           onclick={() => {
             renaming = false;
             editingView = false;
+            editText = false;
             docs.selectTab(tab.id);
           }}
         >
@@ -645,6 +648,9 @@
               onLinkClick={handleLinkClick}
               readingWidth={documentWidth}
               showFrontmatter={false}
+              {editText}
+              onEditText={docs.editContent}
+              onSaveText={() => void docs.saveActive()}
             />
           </div>
         {:else}
@@ -714,11 +720,26 @@
           <button
             type="button"
             class="view-action"
-            aria-pressed={editingView}
-            onclick={() => (editingView = !editingView)}
+            aria-pressed={editText}
+            onclick={() => {
+              editingView = false;
+              editText = !editText;
+            }}
           >
-            <Icon name={editingView ? "text" : "edit"} size={16} />
-            {editingView ? "Reading view" : "Editing view"}
+            <Icon name="edit" size={16} />
+            Edit text
+          </button>
+          <button
+            type="button"
+            class="view-action"
+            aria-pressed={editingView}
+            onclick={() => {
+              editText = false;
+              editingView = !editingView;
+            }}
+          >
+            <Icon name="text" size={16} />
+            Markdown source
           </button>
         {/if}
       </div>
