@@ -1,0 +1,23 @@
+{
+  "schemaVersion": 1,
+  "intent": "Give new members an onboarding guide they can reach from the landing page.",
+  "changes": [
+    {
+      "action": "add",
+      "identity": "page:onboarding-guide",
+      "relativePath": "pages/onboarding-guide.json",
+      "summary": "Explain account setup, finding a community, and getting help."
+    },
+    {
+      "action": "edit",
+      "identity": "page:landing",
+      "summary": "Add a link to the guide and retain the bottom navigation.",
+      "references": ["component:bottom-navigation", "page:onboarding-guide"]
+    }
+  ],
+  "verification": [
+    "Inspect the vault and confirm the landing page references the guide and the bottom navigation.",
+    "Open Atlas Navigation and follow the connection from Landing to the guide."
+  ],
+  "questions": ["Which account setup steps should the guide cover?"]
+}

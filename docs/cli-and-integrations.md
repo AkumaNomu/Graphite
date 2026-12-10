@@ -79,6 +79,8 @@ projects = json.loads(res.stdout)["data"]
 
 For a proposal that needs a walkthrough, use [the proposal schema](../schemas/blueprint-plan.schema.json). Give each resource change an action, identity, and summary. An addition needs its intended vault-relative JSON path. For an edit, provide the intended complete list of outgoing references if the links will change. Omit it when the proposal leaves links as they are. Include open questions and verification steps where they affect the outcome.
 
+The [sample vault guide](../examples/blueprint-vault/AGENTS.md) and [example proposal](../examples/agents/blueprint-plan.json) demonstrate an addition and a link change with the existing relationships preserved.
+
 ```powershell
 graphite-cli preview-plan .\vault .\proposal.json > .\proposal.md
 graphite-cli view .\proposal.md
