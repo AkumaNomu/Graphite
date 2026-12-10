@@ -1,6 +1,6 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::ops::Range;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder;
@@ -10,8 +10,10 @@ use gpui::{
     Styled, Window, div, img, list, px,
 };
 use graphite_core::documents::{
-    LineEnding, check_document_status, record_recent_document, rename_document_file,
+    DocumentFileData, LineEnding, PdfBytesData, check_document_status, record_recent_document,
+    rename_document_file,
 };
+use graphite_core::error::AppError;
 use graphite_core::state::AppState;
 use graphite_core::ui_preferences::DocumentWidth;
 
@@ -57,9 +59,15 @@ struct ActiveProseEdit {
     draft: ProseDraft,
 }
 
+enum OpenedDocument {
+    Pdf(PdfBytesData),
+    Text(DocumentKind, DocumentFileData),
+}
+
 pub struct TypesetWorkspace {
     pub state: Arc<AppState>,
     pub tabs: Vec<TypesetTab>,
+    pending_opens: VecDeque<PathBuf>,
     pub active_tab_id: Option<String>,
     pub outline: OutlineState,
     pub pdf_worker: PdfWorkerHandle,
@@ -116,6 +124,7 @@ impl TypesetWorkspace {
         let mut ws = Self {
             state,
             tabs,
+            pending_opens: VecDeque::new(),
             active_tab_id,
             outline: OutlineState::default(),
             pdf_worker,
@@ -696,85 +705,122 @@ impl TypesetWorkspace {
             return;
         }
 
-        self.error = None;
-        let kind = classify_document_kind(&canonical);
-        if kind == DocumentKind::Pdf {
-            match open_pdf_file(&canonical) {
-                Ok(pdf) => {
-                    let _ = record_recent_document(&self.state.storage.db, &pdf.path, &pdf.title);
-                    let tab_id = self.allocate_tab_id(&format!("tab-{}", self.tabs.len() + 1));
-                    self.tabs.push(TypesetTab {
-                        id: tab_id.clone(),
-                        path: Some(canonical.clone()),
-                        title: pdf.title.clone(),
-                        kind: DocumentKind::Pdf,
-                        pinned: false,
-                        dirty: false,
-                        content: String::new(),
-                        saved_content: String::new(),
-                        fingerprint: Some(pdf.fingerprint.clone()),
-                        line_ending: LineEnding::Lf,
-                        has_bom: false,
-                        scroll_offset: 0.0,
-                        external_conflict: false,
-                    });
-                    normalize_pin_order(&mut self.tabs);
-                    self.active_tab_id = Some(tab_id);
-                    self.pdf_generation += 1;
-                    let req_gen = self.pdf_generation;
-                    self.pdf_state = Some(PdfViewerState::new(canonical, pdf.fingerprint, req_gen));
-                    self.pdf_worker.send(PdfWorkerRequest::OpenBytes {
-                        generation: req_gen,
-                        bytes: pdf.bytes,
-                        password: None,
-                    });
-                    persist_tabs(
-                        &self.state.storage.db,
-                        &self.tabs,
-                        self.active_tab_id.as_deref(),
-                    );
-                }
-                Err(err) => {
-                    self.error = Some(err.to_string());
-                }
-            }
-            cx.notify();
+        if self.pending_opens.contains(&canonical) {
             return;
         }
-
-        match open_text_file(&canonical) {
-            Ok(doc) => {
-                let _ = record_recent_document(&self.state.storage.db, &doc.path, &doc.title);
-                let tab_id = self.allocate_tab_id(&format!("tab-{}", self.tabs.len() + 1));
-                self.tabs.push(TypesetTab {
-                    id: tab_id.clone(),
-                    path: Some(canonical),
-                    title: doc.title,
-                    kind,
-                    pinned: false,
-                    dirty: false,
-                    saved_content: doc.content.clone(),
-                    content: doc.content,
-                    fingerprint: Some(doc.fingerprint),
-                    line_ending: doc.line_ending,
-                    has_bom: doc.has_bom,
-                    scroll_offset: 0.0,
-                    external_conflict: false,
-                });
-                normalize_pin_order(&mut self.tabs);
-                self.active_tab_id = Some(tab_id);
-                self.sync_active_tab_artifacts(cx);
-                persist_tabs(
-                    &self.state.storage.db,
-                    &self.tabs,
-                    self.active_tab_id.as_deref(),
-                );
-            }
-            Err(err) => {
-                self.error = Some(err.to_string());
-            }
+        let was_idle = self.pending_opens.is_empty();
+        self.pending_opens.push_back(canonical);
+        if was_idle {
+            self.error = None;
+            self.start_next_document_open(cx);
         }
         cx.notify();
+    }
+
+    fn start_next_document_open(&self, cx: &mut Context<Self>) {
+        let Some(path) = self.pending_opens.front().cloned() else {
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            let opened = cx
+                .background_executor()
+                .spawn(async move {
+                    let kind = classify_document_kind(&path);
+                    if kind == DocumentKind::Pdf {
+                        open_pdf_file(&path).map(OpenedDocument::Pdf)
+                    } else {
+                        open_text_file(&path).map(|file| OpenedDocument::Text(kind, file))
+                    }
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                let Some(path) = this.pending_opens.pop_front() else {
+                    return;
+                };
+                this.finish_document_open(path, opened, cx);
+                this.start_next_document_open(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn finish_document_open(
+        &mut self,
+        path: PathBuf,
+        opened: Result<OpenedDocument, AppError>,
+        cx: &mut Context<Self>,
+    ) {
+        let opened = match opened {
+            Ok(opened) => opened,
+            Err(error) => {
+                self.error = Some(error.to_string());
+                return;
+            }
+        };
+        self.error = None;
+        let tab_id = self.allocate_tab_id(&format!("tab-{}", self.tabs.len() + 1));
+        let (kind, original_path, title, content, fingerprint, line_ending, has_bom, pdf_bytes) =
+            match opened {
+                OpenedDocument::Pdf(pdf) => (
+                    DocumentKind::Pdf,
+                    pdf.path,
+                    pdf.title,
+                    String::new(),
+                    pdf.fingerprint,
+                    LineEnding::Lf,
+                    false,
+                    Some(pdf.bytes),
+                ),
+                OpenedDocument::Text(kind, file) => (
+                    kind,
+                    file.path,
+                    file.title,
+                    file.content,
+                    file.fingerprint,
+                    file.line_ending,
+                    file.has_bom,
+                    None,
+                ),
+            };
+        let _ = record_recent_document(&self.state.storage.db, &original_path, &title);
+        self.tabs.push(TypesetTab {
+            id: tab_id.clone(),
+            path: Some(path.clone()),
+            title,
+            kind,
+            pinned: false,
+            dirty: false,
+            saved_content: content.clone(),
+            content,
+            fingerprint: Some(fingerprint.clone()),
+            line_ending,
+            has_bom,
+            scroll_offset: 0.0,
+            external_conflict: false,
+        });
+        normalize_pin_order(&mut self.tabs);
+        if self.prose_edit.is_none() {
+            self.active_tab_id = Some(tab_id);
+            if let Some(bytes) = pdf_bytes {
+                self.render_generation = self.render_generation.wrapping_add(1);
+                self.pdf_generation = self.pdf_generation.wrapping_add(1);
+                let generation = self.pdf_generation;
+                self.pdf_state = Some(PdfViewerState::new(path, fingerprint, generation));
+                self.pdf_worker.send(PdfWorkerRequest::OpenBytes {
+                    generation,
+                    bytes,
+                    password: None,
+                });
+            } else {
+                self.sync_active_tab_artifacts(cx);
+            }
+        }
+        persist_tabs(
+            &self.state.storage.db,
+            &self.tabs,
+            self.active_tab_id.as_deref(),
+        );
     }
 
     pub fn close_tab(&mut self, tab_id: &str, cx: &mut Context<Self>) {
@@ -1645,6 +1691,8 @@ impl Render for TypesetWorkspace {
             } else {
                 BodyKind::PlainText(tab.content.clone(), tab.kind == DocumentKind::Json)
             }
+        } else if !self.pending_opens.is_empty() {
+            BodyKind::Loading
         } else {
             BodyKind::Empty
         };
