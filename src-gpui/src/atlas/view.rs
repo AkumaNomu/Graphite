@@ -2529,16 +2529,15 @@ impl AtlasWorkspace {
                                 callbacks.prose_input = self.skill_prose.as_ref().map(|draft| {
                                     (
                                         draft.target.block.clone(),
+                                        draft.target.context,
                                         draft.target.run,
                                         draft.input.clone(),
                                     )
                                 });
                                 callbacks.on_begin_prose_edit =
-                                    Some(Arc::new(move |range, run, cursor, text, window, cx| {
+                                    Some(Arc::new(move |hit, window, cx| {
                                         let _ = owner.update(cx, |ws, cx| {
-                                            ws.begin_skill_prose(
-                                                range, run, cursor, &text, window, cx,
-                                            )
+                                            ws.begin_skill_prose(hit, window, cx)
                                         });
                                     }));
                             }

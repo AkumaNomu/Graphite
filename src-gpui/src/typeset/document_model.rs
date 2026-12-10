@@ -95,8 +95,8 @@ pub enum Block {
     },
     Table {
         alignments: Vec<TableAlignment>,
-        headers: Vec<Vec<Inline>>,
-        rows: Vec<Vec<Vec<Inline>>>,
+        headers: Vec<TableCell>,
+        rows: Vec<Vec<TableCell>>,
         source_range: Range<usize>,
     },
     ThematicBreak {
@@ -107,6 +107,12 @@ pub enum Block {
         text: String,
         source_range: Range<usize>,
     },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct TableCell {
+    pub inlines: Vec<Inline>,
+    pub source_range: Range<usize>,
 }
 
 #[derive(Debug, Clone, PartialEq)]

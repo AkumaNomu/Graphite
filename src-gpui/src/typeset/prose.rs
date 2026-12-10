@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -20,6 +21,22 @@ pub struct ProseTarget {
     pub text: Range<usize>,
     pub run: usize,
     pub original_text: String,
+    pub context: ProseContext,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ProseContext {
+    Block,
+    TableCell,
+}
+
+impl ProseContext {
+    fn parser_input(self, raw: &str) -> (Cow<'_, str>, usize) {
+        match self {
+            Self::Block => (Cow::Borrowed(raw), 0),
+            Self::TableCell => (Cow::Owned(format!("|{raw}|\n|---|\n")), 1),
+        }
+    }
 }
 
 pub struct ProseDraft {
@@ -70,17 +87,29 @@ impl ProseDraft {
 }
 
 impl ProseTarget {
-    pub fn find(source: &str, block: Range<usize>, run: usize, displayed: &str) -> Option<Self> {
+    pub fn find(
+        source: &str,
+        block: Range<usize>,
+        context: ProseContext,
+        run: usize,
+        displayed: &str,
+    ) -> Option<Self> {
         let original = source.get(block.clone())?;
-        let (_, inlines) = prose_block(original)?;
+        let (_, inlines) = prose_block(original, context)?;
         let runs = prose_runs(&inlines)?;
         if *runs.get(run)? != displayed {
             return None;
         }
         let mut ranges: Vec<Range<usize>> = Vec::new();
         let mut new_run = true;
-        for (event, mut range) in Parser::new_ext(original, markdown_options()).into_offset_iter() {
+        let (parser_input, prefix) = context.parser_input(original);
+        for (event, mut range) in
+            Parser::new_ext(&parser_input, markdown_options()).into_offset_iter()
+        {
             if matches!(event, Event::Text(_)) {
+                range.start = range.start.checked_sub(prefix)?;
+                range.end = range.end.checked_sub(prefix)?;
+                original.get(range.clone())?;
                 if new_run {
                     if range.start > 0 && original.as_bytes()[range.start - 1] == b'\\' {
                         range.start -= 1;
@@ -104,6 +133,7 @@ impl ProseTarget {
             text,
             run,
             original_text: displayed.to_owned(),
+            context,
         })
     }
 
@@ -113,7 +143,7 @@ impl ProseTarget {
         }
         let original = source.get(self.block.clone())?;
         let local = self.text.start - self.block.start..self.text.end - self.block.start;
-        let (kind, mut expected) = prose_block(original)?;
+        let (kind, mut expected) = prose_block(original, self.context)?;
         let mut run = self.run;
         if !replace_prose_run(&mut expected, &mut run, text) {
             return None;
@@ -131,7 +161,7 @@ impl ProseTarget {
         for replacement in [text, escaped.as_str()] {
             let mut candidate = original.to_owned();
             candidate.replace_range(local.clone(), replacement);
-            if prose_block(&candidate).is_some_and(|(candidate_kind, actual)| {
+            if prose_block(&candidate, self.context).is_some_and(|(candidate_kind, actual)| {
                 candidate_kind == kind && actual == expected
             }) {
                 let mut updated = source.to_owned();
@@ -146,6 +176,7 @@ impl ProseTarget {
 #[derive(PartialEq, Eq, Debug)]
 enum ProseKind {
     Paragraph,
+    TableCell,
     Heading(u8),
     ListItem {
         ordered: bool,
@@ -153,8 +184,17 @@ enum ProseKind {
     },
 }
 
-fn prose_block(source: &str) -> Option<(ProseKind, Vec<Inline>)> {
-    let doc = parse_markdown_to_document(source, "");
+fn prose_block(source: &str, context: ProseContext) -> Option<(ProseKind, Vec<Inline>)> {
+    let (parser_input, _) = context.parser_input(source);
+    let doc = parse_markdown_to_document(&parser_input, "");
+    if context == ProseContext::TableCell {
+        return match doc.blocks.as_slice() {
+            [Block::Table { headers, rows, .. }] if headers.len() == 1 && rows.is_empty() => {
+                Some((ProseKind::TableCell, headers[0].inlines.clone()))
+            }
+            _ => None,
+        };
+    }
     let (kind, inlines) = match doc.blocks.as_slice() {
         [Block::Paragraph { inlines, .. }] => (ProseKind::Paragraph, inlines),
         [Block::Heading { level, inlines, .. }] => (ProseKind::Heading(*level), inlines),
@@ -214,14 +254,21 @@ pub fn replace_prose_run(inlines: &mut [Inline], index: &mut usize, replacement:
     false
 }
 
-pub type BeginProseEdit =
-    dyn Fn(Range<usize>, usize, usize, String, &mut Window, &mut App) + Send + Sync;
+pub struct ProseHit {
+    pub block: Range<usize>,
+    pub context: ProseContext,
+    pub run: usize,
+    pub cursor: usize,
+    pub text: String,
+}
+
+pub type BeginProseEdit = dyn Fn(ProseHit, &mut Window, &mut App) + Send + Sync;
 
 /// Uses the reader's styled text for layout and adds only caret and selection paint.
 pub struct EditableProse {
     pub styled: StyledText,
     pub input: Option<(Range<usize>, Entity<TextInput>)>,
-    pub begin: Option<(Range<usize>, Vec<String>, Arc<BeginProseEdit>)>,
+    pub begin: Option<(Range<usize>, ProseContext, Vec<String>, Arc<BeginProseEdit>)>,
 }
 
 impl Element for EditableProse {
@@ -339,17 +386,20 @@ impl Element for EditableProse {
                     input.select_offset(offset, event.modifiers.shift, cx)
                 });
                 window.focus(&focus, cx);
-            } else if let Some((block, runs, begin)) = &begin {
+            } else if let Some((block, context, runs, begin)) = &begin {
                 let mut end = 0;
                 for (index, text) in runs.iter().enumerate() {
                     let start = end;
                     end += text.len();
                     if offset < end || index + 1 == runs.len() {
                         begin(
-                            block.clone(),
-                            index,
-                            offset.clamp(start, end) - start,
-                            text.clone(),
+                            ProseHit {
+                                block: block.clone(),
+                                context: *context,
+                                run: index,
+                                cursor: offset.clamp(start, end) - start,
+                                text: text.clone(),
+                            },
                             window,
                             cx,
                         );
@@ -369,7 +419,7 @@ mod tests {
     fn replaces_heading_text_without_touching_delimiters_or_neighboring_blocks() {
         let source = "# Resume ###\r\n\r\nKeep this.\r\n";
         let range = 0..source.find("\r\n").unwrap();
-        let target = ProseTarget::find(source, range, 0, "Resume").unwrap();
+        let target = ProseTarget::find(source, range, ProseContext::Block, 0, "Resume").unwrap();
         assert_eq!(
             target.rewrite(source, "Résumé").unwrap(),
             "# Résumé ###\r\n\r\nKeep this.\r\n"
@@ -379,17 +429,24 @@ mod tests {
     #[test]
     fn writes_markdown_punctuation_as_literal_text_and_can_edit_it_again() {
         let source = "Original\n";
-        let target = ProseTarget::find(source, 0..source.len(), 0, "Original").unwrap();
+        let target =
+            ProseTarget::find(source, 0..source.len(), ProseContext::Block, 0, "Original").unwrap();
         let edited = target.rewrite(source, "*Literal* [Link](url)").unwrap();
         assert_eq!(
-            prose_block(&edited),
+            prose_block(&edited, ProseContext::Block),
             Some((
                 ProseKind::Paragraph,
                 vec![Inline::Text("*Literal* [Link](url)".into())]
             ))
         );
-        let target =
-            ProseTarget::find(&edited, 0..edited.len(), 0, "*Literal* [Link](url)").unwrap();
+        let target = ProseTarget::find(
+            &edited,
+            0..edited.len(),
+            ProseContext::Block,
+            0,
+            "*Literal* [Link](url)",
+        )
+        .unwrap();
         assert_eq!(target.rewrite(&edited, "New").unwrap(), "New\n");
         assert!(target.rewrite(&edited, "").is_none());
     }
@@ -398,10 +455,10 @@ mod tests {
     fn rewrites_a_styled_run_without_touching_adjacent_prose_or_its_formatting() {
         let source = "One **bold &amp; _italic_** ~~hidden~~ end.\n\nKeep this.\n";
         let end = source.find("\n\n").unwrap();
-        let target = ProseTarget::find(source, 0..end, 2, "italic").unwrap();
+        let target = ProseTarget::find(source, 0..end, ProseContext::Block, 2, "italic").unwrap();
         let changed = target.rewrite(source, "nested").unwrap();
         assert_eq!(changed, source.replace("_italic_", "_nested_"));
-        let target = ProseTarget::find(source, 0..end, 1, "bold & ").unwrap();
+        let target = ProseTarget::find(source, 0..end, ProseContext::Block, 1, "bold & ").unwrap();
         let changed = target.rewrite(source, "new & ").unwrap();
         assert_eq!(changed, source.replace("bold &amp; ", "new & "));
     }
@@ -417,15 +474,64 @@ mod tests {
             items.iter().map(|item| item.depth).collect::<Vec<_>>(),
             [0, 1, 0]
         );
-        let child = ProseTarget::find(source, items[1].source_range.clone(), 0, "Child").unwrap();
+        let child = ProseTarget::find(
+            source,
+            items[1].source_range.clone(),
+            ProseContext::Block,
+            0,
+            "Child",
+        )
+        .unwrap();
         assert_eq!(
             child.rewrite(source, "Nested").unwrap(),
             source.replace("**Child**", "**Nested**")
         );
-        let parent = ProseTarget::find(source, items[0].source_range.clone(), 0, "Parent").unwrap();
+        let parent = ProseTarget::find(
+            source,
+            items[0].source_range.clone(),
+            ProseContext::Block,
+            0,
+            "Parent",
+        )
+        .unwrap();
         assert_eq!(
             parent.rewrite(source, "Review").unwrap(),
             source.replace("[ ] Parent", "[ ] Review")
         );
+    }
+
+    #[test]
+    fn edits_a_table_cell_and_keeps_literal_pipes_inside_it() {
+        let source = "| **Left** | Right |\n| --- | --- |\n|  Old  | Keep |\n";
+        let doc = parse_markdown_to_document(source, "test.md");
+        let [Block::Table { headers, rows, .. }] = doc.blocks.as_slice() else {
+            panic!("expected a table");
+        };
+        let header = ProseTarget::find(
+            source,
+            headers[0].source_range.clone(),
+            ProseContext::TableCell,
+            0,
+            "Left",
+        )
+        .unwrap();
+        let edited = header.rewrite(source, "First").unwrap();
+        assert_eq!(edited, source.replace("**Left**", "**First**"));
+        let cell = ProseTarget::find(
+            source,
+            rows[0][0].source_range.clone(),
+            ProseContext::TableCell,
+            0,
+            "Old",
+        )
+        .unwrap();
+        let edited = cell.rewrite(source, "A | B").unwrap();
+        assert_eq!(edited, source.replace("Old", "A&#32;&#124;&#32;B"));
+        let result = parse_markdown_to_document(&edited, "test.md");
+        let [Block::Table { rows, .. }] = result.blocks.as_slice() else {
+            panic!("expected the edited table");
+        };
+        assert_eq!(rows[0][0].inlines, [Inline::Text("A | B".into())]);
+        assert_eq!(rows[0][1].inlines, [Inline::Text("Keep".into())]);
     }
 }

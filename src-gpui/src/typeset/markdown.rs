@@ -4,7 +4,7 @@ use std::ops::Range;
 use pulldown_cmark::{Alignment, CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 
 use crate::typeset::document_model::{
-    Block, CalloutKind, Document, Inline, ListItem, OutlineHeading, TableAlignment,
+    Block, CalloutKind, Document, Inline, ListItem, OutlineHeading, TableAlignment, TableCell,
 };
 use crate::typeset::frontmatter::parse_frontmatter;
 
@@ -250,9 +250,10 @@ pub fn parse_markdown_to_document(source: &str, fallback_title: &str) -> Documen
 
     let mut in_table = false;
     let mut table_alignments: Vec<TableAlignment> = Vec::new();
-    let mut table_headers: Vec<Vec<Inline>> = Vec::new();
-    let mut table_rows: Vec<Vec<Vec<Inline>>> = Vec::new();
-    let mut current_row: Vec<Vec<Inline>> = Vec::new();
+    let mut table_headers = Vec::new();
+    let mut table_rows = Vec::new();
+    let mut current_row = Vec::new();
+    let mut table_cell_range = 0..0;
     let mut in_table_head = false;
     let mut table_range: Range<usize> = 0..0;
 
@@ -373,6 +374,7 @@ pub fn parse_markdown_to_document(source: &str, fallback_title: &str) -> Documen
                     current_row.clear();
                 }
                 Tag::TableCell => {
+                    table_cell_range = range;
                     current_inlines.clear();
                 }
                 Tag::FootnoteDefinition(label) => {
@@ -557,7 +559,10 @@ pub fn parse_markdown_to_document(source: &str, fallback_title: &str) -> Documen
                         &mut footnotes,
                         &mut inline_footnote_counter,
                     );
-                    current_row.push(std::mem::take(&mut current_inlines));
+                    current_row.push(TableCell {
+                        inlines: std::mem::take(&mut current_inlines),
+                        source_range: table_cell_range.clone(),
+                    });
                 }
                 TagEnd::TableHead => {
                     in_table_head = false;

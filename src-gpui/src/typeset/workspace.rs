@@ -1,5 +1,4 @@
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -37,7 +36,7 @@ use crate::typeset::palette::{
 use crate::typeset::pdf::{PdfCacheKey, PdfViewerState};
 use crate::typeset::pdf_worker::{PdfWorkerHandle, PdfWorkerRequest, PdfWorkerResponse};
 use crate::typeset::playback::TracePlayer;
-use crate::typeset::prose::{ProseDraft, ProseTarget};
+use crate::typeset::prose::{ProseDraft, ProseHit, ProseTarget};
 use crate::typeset::reader::{ReaderCallbacks, TraceAction, TypesetDocumentCache, hash_content};
 use crate::typeset::session::{load_persisted_tabs, persist_tabs, recent_document_paths};
 use crate::typeset::smooth_scroll::{
@@ -991,15 +990,7 @@ impl TypesetWorkspace {
         cx.notify();
     }
 
-    fn begin_prose_edit(
-        &mut self,
-        range: Range<usize>,
-        run: usize,
-        cursor: usize,
-        text: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn begin_prose_edit(&mut self, hit: ProseHit, window: &mut Window, cx: &mut Context<Self>) {
         if self.prose_edit.is_some() {
             self.set_status_notice("Press Enter to save this edit or Escape to cancel.", cx);
             return;
@@ -1017,7 +1008,9 @@ impl TypesetWorkspace {
         {
             return;
         }
-        let Some(target) = ProseTarget::find(&tab.content, range, run, &text) else {
+        let Some(target) =
+            ProseTarget::find(&tab.content, hit.block, hit.context, hit.run, &hit.text)
+        else {
             self.set_status_notice(
                 "This text uses Markdown structure that requires source editing.",
                 cx,
@@ -1027,7 +1020,7 @@ impl TypesetWorkspace {
         let tab_id = tab.id.clone();
         let draft = ProseDraft::begin(
             target,
-            cursor,
+            hit.cursor,
             |this: &mut Self, cx| {
                 this.list_state
                     .remeasure_items(0..this.list_state.item_count());
@@ -2262,23 +2255,16 @@ impl Render for TypesetWorkspace {
                     prose_input: self.prose_edit.as_ref().map(|edit| {
                         (
                             edit.draft.target.block.clone(),
+                            edit.draft.target.context,
                             edit.draft.target.run,
                             edit.draft.input.clone(),
                         )
                     }),
                     on_begin_prose_edit: self.prose_mode.then(|| {
-                        Arc::new(
-                            move |range,
-                                  run,
-                                  cursor,
-                                  text,
-                                  window: &mut Window,
-                                  cx: &mut gpui::App| {
-                                let _ = prose_owner.update(cx, |ws, cx| {
-                                    ws.begin_prose_edit(range, run, cursor, text, window, cx)
-                                });
-                            },
-                        ) as _
+                        Arc::new(move |hit, window: &mut Window, cx: &mut gpui::App| {
+                            let _ = prose_owner
+                                .update(cx, |ws, cx| ws.begin_prose_edit(hit, window, cx));
+                        }) as _
                     }),
                 };
                 let list_el = list(list_state.clone(), move |ix, _window, _cx| {

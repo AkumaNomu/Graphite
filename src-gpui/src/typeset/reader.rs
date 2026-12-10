@@ -24,7 +24,9 @@ use crate::typeset::math::render_math_tex;
 use crate::typeset::mermaid::render_mermaid_diagram;
 use crate::typeset::playback::TracePlayer;
 use crate::typeset::plot::PlotSeries;
-use crate::typeset::prose::{BeginProseEdit, CommitProseEdit, EditableProse, prose_runs, replace_prose_run};
+use crate::typeset::prose::{
+    BeginProseEdit, CommitProseEdit, EditableProse, ProseContext, prose_runs, replace_prose_run,
+};
 use crate::typeset::viz::{ParsedVizSpec, parse_viz_block, parse_viz_block_with_dir};
 use crate::ui::icons::{IconKind, render_icon};
 use crate::ui::text_input::TextInput;
@@ -90,7 +92,7 @@ pub struct ReaderCallbacks {
         Option<Arc<dyn Fn(usize, TraceAction, &mut gpui::Window, &mut gpui::App) + Send + Sync>>,
     pub on_toggle_checkbox:
         Option<Arc<dyn Fn(usize, &mut gpui::Window, &mut gpui::App) + Send + Sync>>,
-    pub prose_input: Option<(Range<usize>, usize, gpui::Entity<TextInput>)>,
+    pub prose_input: Option<(Range<usize>, ProseContext, usize, gpui::Entity<TextInput>)>,
     pub on_begin_prose_edit: Option<Arc<BeginProseEdit>>,
 }
 
@@ -157,8 +159,8 @@ impl TypesetDocumentCache {
             }
             Block::List { items, .. } => items.iter().any(|it| has_ref(&it.inlines, label)),
             Block::Table { headers, rows, .. } => {
-                headers.iter().any(|h| has_ref(h, label))
-                    || rows.iter().any(|r| r.iter().any(|c| has_ref(c, label)))
+                headers.iter().any(|h| has_ref(&h.inlines, label))
+                    || rows.iter().any(|r| r.iter().any(|c| has_ref(&c.inlines, label)))
             }
             _ => false,
         })
@@ -430,11 +432,11 @@ fn populate_block_caches(
             }
             Block::Table { headers, rows, .. } => {
                 for h in headers {
-                    collect_inline_assets(h, doc_path, math_images, data_images);
+                    collect_inline_assets(&h.inlines, doc_path, math_images, data_images);
                 }
                 for row in rows {
                     for cell in row {
-                        collect_inline_assets(cell, doc_path, math_images, data_images);
+                        collect_inline_assets(&cell.inlines, doc_path, math_images, data_images);
                     }
                 }
             }
@@ -793,6 +795,7 @@ fn render_block(
                 .child(render_prose(
                     inlines,
                     source_range,
+                    ProseContext::Block,
                     cache,
                     body_text_color,
                     FontWeight::SEMIBOLD,
@@ -815,6 +818,7 @@ fn render_block(
                 .child(render_prose(
                     inlines,
                     source_range,
+                    ProseContext::Block,
                     cache,
                     body_text_color,
                     FontWeight::NORMAL,
@@ -972,6 +976,7 @@ fn render_block(
                             .child(render_prose(
                                 &item.inlines,
                                 &item.source_range,
+                                ProseContext::Block,
                                 cache,
                                 text_color,
                                 FontWeight::NORMAL,
@@ -2174,7 +2179,7 @@ fn render_block(
                     let longest = std::iter::once(&headers[column])
                         .chain(rows.iter().filter_map(|row| row.get(column)))
                         .map(|cell| {
-                            crate::typeset::markdown::inlines_plain_text(cell)
+                            crate::typeset::markdown::inlines_plain_text(&cell.inlines)
                                 .chars()
                                 .count()
                         })
@@ -2228,8 +2233,10 @@ fn render_block(
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(rgb(READER_TEXT)),
                             )
-                            .child(render_inlines_with_math(
-                                cell,
+                            .child(render_prose(
+                                &cell.inlines,
+                                &cell.source_range,
+                                ProseContext::TableCell,
                                 cache,
                                 rgb(READER_TEXT).into(),
                                 FontWeight::SEMIBOLD,
@@ -2259,8 +2266,10 @@ fn render_block(
                                     .text_size(scale_px(12.5, ui_scale))
                                     .text_color(rgb(READER_TEXT_MUTED)),
                             )
-                            .child(render_inlines_with_math(
-                                cell,
+                            .child(render_prose(
+                                &cell.inlines,
+                                &cell.source_range,
+                                ProseContext::TableCell,
                                 cache,
                                 rgb(READER_TEXT_MUTED).into(),
                                 FontWeight::NORMAL,
@@ -2309,6 +2318,7 @@ fn has_interactive_or_math_inlines(inlines: &[Inline]) -> bool {
 fn render_prose(
     inlines: &[Inline],
     source_range: &Range<usize>,
+    context: ProseContext,
     cache: &TypesetDocumentCache,
     color: Hsla,
     weight: FontWeight,
@@ -2319,15 +2329,20 @@ fn render_prose(
     if let Some(begin) = &callbacks.on_begin_prose_edit
         && let Some(runs) = prose_runs(inlines)
     {
-        let input = callbacks
-            .prose_input
-            .as_ref()
-            .and_then(|(range, run, input)| (range == source_range).then(|| (*run, input.clone())));
+        let input =
+            callbacks
+                .prose_input
+                .as_ref()
+                .and_then(|(range, input_context, run, input)| {
+                    (range == source_range && *input_context == context)
+                        .then(|| (*run, input.clone()))
+                });
         return ProseInput {
             input,
             inlines: inlines.to_vec(),
             begin: (
                 source_range.clone(),
+                context,
                 runs.into_iter().map(str::to_owned).collect(),
                 Arc::clone(begin),
             ),
@@ -2346,7 +2361,7 @@ fn render_prose(
 struct ProseInput {
     input: Option<(usize, gpui::Entity<TextInput>)>,
     inlines: Vec<Inline>,
-    begin: (Range<usize>, Vec<String>, Arc<BeginProseEdit>),
+    begin: (Range<usize>, ProseContext, Vec<String>, Arc<BeginProseEdit>),
     color: Hsla,
     weight: FontWeight,
     family: String,

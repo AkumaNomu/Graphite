@@ -1,5 +1,4 @@
 use std::collections::{HashMap, HashSet};
-use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -35,7 +34,7 @@ use crate::atlas::session::{AtlasScope, AtlasSessionController, PageDisplayMode}
 use crate::atlas::skills::{SkillPreview, is_skill_resource, skill_content};
 use crate::atlas::viewport::Viewport;
 use crate::platform::dialogs::{DialogOutcome, pick_folder, pick_open_file};
-use crate::typeset::prose::{ProseDraft, ProseTarget};
+use crate::typeset::prose::{ProseDraft, ProseHit, ProseTarget};
 use crate::ui::text_input::TextInput;
 
 #[derive(Debug, Clone)]
@@ -2738,10 +2737,7 @@ impl AtlasWorkspace {
 
     pub fn begin_skill_prose(
         &mut self,
-        range: Range<usize>,
-        run: usize,
-        cursor: usize,
-        text: &str,
+        hit: ProseHit,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -2749,7 +2745,8 @@ impl AtlasWorkspace {
             return;
         }
         let raw = self.skill_editor_input.read(cx).text();
-        let Some(target) = ProseTarget::find(raw, range, run, text) else {
+        let Some(target) = ProseTarget::find(raw, hit.block, hit.context, hit.run, &hit.text)
+        else {
             self.layer_error =
                 Some("This text uses Markdown structure that requires source editing.".into());
             cx.notify();
@@ -2757,7 +2754,7 @@ impl AtlasWorkspace {
         };
         self.skill_prose = Some(ProseDraft::begin(
             target,
-            cursor,
+            hit.cursor,
             |_, cx| cx.notify(),
             |this: &mut Self, cx| {
                 this.apply_skill_prose(cx);

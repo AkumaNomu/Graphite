@@ -4,7 +4,7 @@ The current product direction is filesystem-first. Atlas opens a user-selected b
 
 ## Current workflow audit
 
-- Typeset and Atlas Skills share in-place editing for text runs in headings, paragraphs, and list items with emphasis, strong text, and strikethrough. Linked text and table cells remain open. Verify caret placement, undo, scroll position, Markdown preservation, and conflict behavior when extending the editor.
+- Typeset and Atlas Skills share in-place editing for text runs in headings, paragraphs, list items, and table cells with emphasis, strong text, and strikethrough. Linked text remains open. Verify caret placement, undo, scroll position, Markdown preservation, and conflict behavior when extending the editor.
 - Atlas Design system derives its themes and tokens from the active vault. Exercise it with both sample vaults and a small unrelated vault whose theme names, override keys, and token types differ.
 - Agents can locate resources with `graphite-cli inspect-vault` and review proposed resource and relationship changes with `graphite-cli preview-plan` in Typeset. Verify a proposal against the same vault again if its source files change before editing.
 - [The performance audit](performance-audit.md) records the measured vault indexing change and the desktop measurements still needed.
