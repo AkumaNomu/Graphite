@@ -2,6 +2,13 @@
 
 The current product direction is filesystem-first. Atlas opens a user-selected blueprint vault. Ordinary vault files are authoritative and `.graphite/` holds rebuildable view and session state. The vault contract and current behavior are documented in [`blueprint-vault.md`](blueprint-vault.md) and [`architecture.md`](architecture.md). The title bar switches between Atlas and Typeset. Typeset opens individual MDX, Markdown, text, and PDF files independently of Atlas. Keep unrelated feature destinations hidden, keep Agent Inbox retired, and preserve existing user data and backup compatibility.
 
+## Current workflow audit
+
+- Typeset and Atlas Skills share in-place editing for heading and paragraph text runs with emphasis, strong text, and strikethrough. The next editing coverage to verify is linked text, list items, and table cells. Use a document containing all three to check caret placement, undo, scroll position, preserved Markdown, and conflict behavior.
+- Atlas Design system derives its themes and tokens from the active vault. Exercise it with both sample vaults and a small unrelated vault whose theme names, override keys, and token types differ.
+- Agents can locate resources with `graphite-cli inspect-vault` and present proposals as Typeset documents. The remaining workflow gap is a preview of proposed resource and relationship changes against the actual vault before applying them. Use existing resource identities and fingerprints as the comparison inputs.
+- [The performance audit](performance-audit.md) records the measured vault indexing change and the desktop measurements still needed.
+
 The visual and interaction guidance below describes the retired standalone `.atlas` map editor. It is historical reference only; its empty-canvas startup, floating dock, freeform entities, and `.atlas` persistence are not current Atlas requirements. The app now projects blueprint resources into the canvas and edits the source files through the vault service.
 
 ## Visual direction

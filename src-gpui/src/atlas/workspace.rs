@@ -2739,6 +2739,8 @@ impl AtlasWorkspace {
     pub fn begin_skill_prose(
         &mut self,
         range: Range<usize>,
+        run: usize,
+        cursor: usize,
         text: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -2747,7 +2749,7 @@ impl AtlasWorkspace {
             return;
         }
         let raw = self.skill_editor_input.read(cx).text();
-        let Some(target) = ProseTarget::find(raw, range, text) else {
+        let Some(target) = ProseTarget::find(raw, range, run, text) else {
             self.layer_error =
                 Some("This text uses Markdown structure that requires source editing.".into());
             cx.notify();
@@ -2755,6 +2757,7 @@ impl AtlasWorkspace {
         };
         self.skill_prose = Some(ProseDraft::begin(
             target,
+            cursor,
             |_, cx| cx.notify(),
             |this: &mut Self, cx| {
                 this.apply_skill_prose(cx);

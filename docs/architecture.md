@@ -478,7 +478,7 @@ GPUI and Tauri use the bundled Cantarell family for the shell and as the Typeset
 
 GPUI Typeset task checkboxes reference the exact source marker, including inside nested lists and quotes. Toggling a saved document writes through the shared fingerprint-checked document service and updates the displayed marker in the existing layout.
 
-GPUI Typeset and Atlas Skills share the in-place editor for plain prose in headings and paragraphs. It uses the reader's styled text layout for caret and selection painting and checks that the replacement renders as the same Markdown block kind. Typeset saves against the document fingerprint and retains the reader's scroll position through cache refresh. Skills applies edits to the current vault draft and saves through the resource conflict path.
+GPUI Typeset and Atlas Skills share the in-place editor for text runs in headings and paragraphs, including mixed emphasis, strong text, and strikethrough. Caret and selection painting use the reader's styled text layout. A save verifies the surrounding runs and Markdown block structure before rewriting the selected source span. Typeset saves against the document fingerprint and retains the reader's scroll position through cache refresh. Skills applies edits to the current vault draft and saves through the resource conflict path.
 
 ## Offline vault inventory
 

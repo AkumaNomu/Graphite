@@ -948,6 +948,8 @@ impl TypesetWorkspace {
     fn begin_prose_edit(
         &mut self,
         range: Range<usize>,
+        run: usize,
+        cursor: usize,
         text: String,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -969,7 +971,7 @@ impl TypesetWorkspace {
         {
             return;
         }
-        let Some(target) = ProseTarget::find(&tab.content, range, &text) else {
+        let Some(target) = ProseTarget::find(&tab.content, range, run, &text) else {
             self.set_status_notice(
                 "This text uses Markdown structure that requires source editing.",
                 cx,
@@ -979,6 +981,7 @@ impl TypesetWorkspace {
         let tab_id = tab.id.clone();
         let draft = ProseDraft::begin(
             target,
+            cursor,
             |this: &mut Self, cx| {
                 this.list_state
                     .remeasure_items(0..this.list_state.item_count());
@@ -2208,15 +2211,23 @@ impl Render for TypesetWorkspace {
                             });
                         }) as _
                     }),
-                    prose_input: self
-                        .prose_edit
-                        .as_ref()
-                        .map(|edit| (edit.draft.target.block.clone(), edit.draft.input.clone())),
+                    prose_input: self.prose_edit.as_ref().map(|edit| {
+                        (
+                            edit.draft.target.block.clone(),
+                            edit.draft.target.run,
+                            edit.draft.input.clone(),
+                        )
+                    }),
                     on_begin_prose_edit: self.prose_mode.then(|| {
                         Arc::new(
-                            move |range, text, window: &mut Window, cx: &mut gpui::App| {
+                            move |range,
+                                  run,
+                                  cursor,
+                                  text,
+                                  window: &mut Window,
+                                  cx: &mut gpui::App| {
                                 let _ = prose_owner.update(cx, |ws, cx| {
-                                    ws.begin_prose_edit(range, text, window, cx)
+                                    ws.begin_prose_edit(range, run, cursor, text, window, cx)
                                 });
                             },
                         ) as _

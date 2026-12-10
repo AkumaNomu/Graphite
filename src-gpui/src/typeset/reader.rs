@@ -24,7 +24,7 @@ use crate::typeset::math::render_math_tex;
 use crate::typeset::mermaid::render_mermaid_diagram;
 use crate::typeset::playback::TracePlayer;
 use crate::typeset::plot::PlotSeries;
-use crate::typeset::prose::EditableProse;
+use crate::typeset::prose::{BeginProseEdit, EditableProse, prose_runs, replace_prose_run};
 use crate::typeset::viz::{ParsedVizSpec, parse_viz_block, parse_viz_block_with_dir};
 use crate::ui::icons::{IconKind, render_icon};
 use crate::ui::text_input::TextInput;
@@ -49,8 +49,6 @@ pub enum TraceAction {
     CycleSpeed,
     SetStep(usize),
 }
-
-type BeginProseEdit = dyn Fn(Range<usize>, String, &mut gpui::Window, &mut gpui::App) + Send + Sync;
 
 #[derive(Clone)]
 pub struct ReaderCallbacks {
@@ -89,7 +87,7 @@ pub struct ReaderCallbacks {
         Option<Arc<dyn Fn(usize, TraceAction, &mut gpui::Window, &mut gpui::App) + Send + Sync>>,
     pub on_toggle_checkbox:
         Option<Arc<dyn Fn(usize, &mut gpui::Window, &mut gpui::App) + Send + Sync>>,
-    pub prose_input: Option<(Range<usize>, gpui::Entity<TextInput>)>,
+    pub prose_input: Option<(Range<usize>, usize, gpui::Entity<TextInput>)>,
     pub on_begin_prose_edit: Option<Arc<BeginProseEdit>>,
 }
 
@@ -2315,84 +2313,97 @@ fn render_prose(
     theme: &GraphiteTheme,
     callbacks: &ReaderCallbacks,
 ) -> AnyElement {
-    if let Some((range, input)) = &callbacks.prose_input
-        && range == source_range
+    if let Some(begin) = &callbacks.on_begin_prose_edit
+        && let Some(runs) = prose_runs(inlines)
     {
+        let input = callbacks
+            .prose_input
+            .as_ref()
+            .and_then(|(range, run, input)| (range == source_range).then(|| (*run, input.clone())));
         return ProseInput {
-            input: input.clone(),
+            input,
+            inlines: inlines.to_vec(),
+            begin: (
+                source_range.clone(),
+                runs.into_iter().map(str::to_owned).collect(),
+                Arc::clone(begin),
+            ),
             color,
             weight,
             family: family.to_owned(),
+            theme: *theme,
         }
         .into_any_element();
     }
     let content = render_inlines_with_math(inlines, cache, color, weight, family, theme, callbacks);
-    div()
-        .when_some(
-            callbacks.on_begin_prose_edit.as_ref().zip(match inlines {
-                [Inline::Text(text)] => Some(text),
-                _ => None,
-            }),
-            |el, (begin, text)| {
-                let begin = Arc::clone(begin);
-                let range = source_range.clone();
-                let text = text.clone();
-                el.cursor(gpui::CursorStyle::IBeam).on_mouse_down(
-                    MouseButton::Left,
-                    move |_, window, cx| {
-                        begin(range.clone(), text.clone(), window, cx);
-                    },
-                )
-            },
-        )
-        .child(content)
-        .into_any_element()
+    div().child(content).into_any_element()
 }
 
 #[derive(IntoElement)]
 struct ProseInput {
-    input: gpui::Entity<TextInput>,
+    input: Option<(usize, gpui::Entity<TextInput>)>,
+    inlines: Vec<Inline>,
+    begin: (Range<usize>, Vec<String>, Arc<BeginProseEdit>),
     color: Hsla,
     weight: FontWeight,
     family: String,
+    theme: GraphiteTheme,
 }
 
 impl gpui::RenderOnce for ProseInput {
-    fn render(self, _window: &mut gpui::Window, cx: &mut gpui::App) -> impl IntoElement {
-        let input = self.input.read(cx);
-        let focus = input.focus_handle.clone();
-        let text = if input.text().is_empty() {
-            "\u{200b}"
-        } else {
-            input.text()
-        };
-        let styled =
-            StyledText::new(SharedString::from(text.to_owned())).with_runs(vec![TextRun {
-                len: text.len(),
-                font: Font {
-                    family: self.family.into(),
-                    weight: self.weight,
-                    ..Font::default()
-                },
+    fn render(mut self, _window: &mut gpui::Window, cx: &mut gpui::App) -> impl IntoElement {
+        if let Some((run, input)) = &self.input {
+            let mut run = *run;
+            let text = input.read(cx).text();
+            replace_prose_run(
+                &mut self.inlines,
+                &mut run,
+                if text.is_empty() { "\u{200b}" } else { text },
+            );
+        }
+        let mut text = String::new();
+        let mut runs = Vec::new();
+        push_styled_runs(
+            &self.inlines,
+            InlineStyle {
                 color: self.color,
-                background_color: None,
-                underline: None,
-                strikethrough: None,
-            }]);
-        let keys = self.input.clone();
-        div()
-            .track_focus(&focus)
-            .key_context("TextInput")
-            .cursor(gpui::CursorStyle::IBeam)
-            .on_key_down(move |event, window, cx| {
-                keys.update(cx, |input, cx| {
-                    input.handle_rendered_key_down(event, window, cx)
+                weight: self.weight,
+                italic: false,
+                strike: false,
+                underline: false,
+                bg: None,
+                mono: false,
+            },
+            &self.family,
+            &self.theme,
+            &mut text,
+            &mut runs,
+        );
+        let input = self.input.and_then(|(run, input)| {
+            let start = runs.iter().take(run).map(|run| run.len).sum::<usize>();
+            let span = start..start + runs.get(run)?.len;
+            Some((span, input))
+        });
+        let begin = input.is_none().then_some(self.begin);
+        let styled = StyledText::new(SharedString::from(text)).with_runs(runs);
+        let mut element = div().cursor(gpui::CursorStyle::IBeam);
+        if let Some((_, input)) = &input {
+            let focus = input.read(cx).focus_handle.clone();
+            let keys = input.clone();
+            element = element
+                .track_focus(&focus)
+                .key_context("TextInput")
+                .on_key_down(move |event, window, cx| {
+                    keys.update(cx, |input, cx| {
+                        input.handle_rendered_key_down(event, window, cx)
+                    });
                 });
-            })
-            .child(EditableProse {
-                input: self.input,
-                styled,
-            })
+        }
+        element.child(EditableProse {
+            input,
+            styled,
+            begin,
+        })
     }
 }
 

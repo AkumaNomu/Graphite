@@ -2507,14 +2507,19 @@ impl AtlasWorkspace {
                             let mut callbacks = ReaderCallbacks::default();
                             if mode == SkillEditorMode::InPlace {
                                 let owner = cx.entity().downgrade();
-                                callbacks.prose_input = self
-                                    .skill_prose
-                                    .as_ref()
-                                    .map(|draft| (draft.target.block.clone(), draft.input.clone()));
+                                callbacks.prose_input = self.skill_prose.as_ref().map(|draft| {
+                                    (
+                                        draft.target.block.clone(),
+                                        draft.target.run,
+                                        draft.input.clone(),
+                                    )
+                                });
                                 callbacks.on_begin_prose_edit =
-                                    Some(Arc::new(move |range, text, window, cx| {
+                                    Some(Arc::new(move |range, run, cursor, text, window, cx| {
                                         let _ = owner.update(cx, |ws, cx| {
-                                            ws.begin_skill_prose(range, &text, window, cx)
+                                            ws.begin_skill_prose(
+                                                range, run, cursor, &text, window, cx,
+                                            )
                                         });
                                     }));
                             }
