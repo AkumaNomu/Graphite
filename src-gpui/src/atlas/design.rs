@@ -82,14 +82,7 @@ pub fn collect_token_map(resources: &[VaultResource]) -> HashMap<String, String>
         if res.kind != "token" {
             continue;
         }
-        let alias = res.value.get("alias").and_then(|alias| match alias {
-            Value::String(id) if id.starts_with("token:") => Some(id.clone()),
-            Value::String(id) => Some(format!("token:{id}")),
-            Value::Object(_) if alias.get("kind")?.as_str()? == "token" => {
-                Some(format!("token:{}", alias.get("id")?.as_str()?))
-            }
-            _ => None,
-        });
+        let alias = res.value.get("alias").and_then(token_alias);
         let value = alias.or_else(|| {
             res.value
                 .get("value")
@@ -103,6 +96,17 @@ pub fn collect_token_map(resources: &[VaultResource]) -> HashMap<String, String>
         }
     }
     map
+}
+
+pub fn token_alias(value: &Value) -> Option<String> {
+    match value {
+        Value::String(id) if id.starts_with("token:") => Some(id.clone()),
+        Value::String(id) => Some(format!("token:{id}")),
+        Value::Object(_) if value.get("kind")?.as_str()? == "token" => {
+            Some(format!("token:{}", value.get("id")?.as_str()?))
+        }
+        _ => None,
+    }
 }
 
 #[cfg(test)]

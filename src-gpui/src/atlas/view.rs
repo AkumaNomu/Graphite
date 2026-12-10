@@ -14,7 +14,7 @@ use crate::app::theme::{GraphiteTheme, RAIL_WIDTH_PX, density_scale, scale_px};
 use crate::atlas::canvas_element::render_board_canvas;
 use crate::atlas::component_editor::ComponentEditorTab;
 use crate::atlas::design::{
-    collect_token_map, design_color, design_preview_fields, is_design_resource, resolve_token_value,
+    collect_token_map, design_color, design_preview_fields, is_design_resource, resolve_token_value, token_alias,
 };
 use crate::atlas::diagnostics::collect_atlas_diagnostics;
 use crate::atlas::gestures::ActiveGesture;
@@ -1567,10 +1567,7 @@ impl Render for AtlasWorkspace {
                     .child(scope_body)
                     .when_some(inspector, |el, insp| el.child(insp))
                     .when(
-                        matches!(
-                            self.scope,
-                            AtlasScope::Board | AtlasScope::DesignSystem | AtlasScope::Resource(_)
-                        ),
+                        self.scope.shows_board(),
                         |el| el.child(toolbar).child(zoom_toolbar),
                     )
                     .when_some(multi_select_bar, |el, bar| el.child(bar))
@@ -2202,7 +2199,8 @@ impl AtlasWorkspace {
                         design_preview_fields(resource)
                             .into_iter()
                             .map(|(label, value)| {
-                                let text = match value {
+                                let alias = if label == "alias" { token_alias(value) } else { None };
+                                let text = alias.unwrap_or_else(|| match value {
                                     serde_json::Value::String(text) => text.clone(),
                                     serde_json::Value::Array(items) => {
                                         format!("{} items", items.len())
@@ -2211,7 +2209,7 @@ impl AtlasWorkspace {
                                         format!("{} fields", fields.len())
                                     }
                                     value => value.to_string(),
-                                };
+                                });
                                 let resolved = resolve_token_value(&text, &tokens).ok();
                                 let swatch = resolved.as_deref().and_then(design_color);
                                 div()
@@ -2227,6 +2225,8 @@ impl AtlasWorkspace {
                                             div()
                                                 .size(px(14.0))
                                                 .rounded(px(3.0))
+                                                .border_1()
+                                                .border_color(theme.border_strong)
                                                 .bg(gpui::rgb(color)),
                                         )
                                     })
