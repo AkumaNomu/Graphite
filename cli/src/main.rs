@@ -11,6 +11,8 @@ use clap::{Args, Parser, Subcommand};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+mod plan;
+
 const LOCAL_IPC_SCHEMA_VERSION: u32 = 1;
 const LAUNCH_WAIT_TIMEOUT: Duration = Duration::from_secs(8);
 const LAUNCH_POLL_INTERVAL: Duration = Duration::from_millis(120);
@@ -65,6 +67,13 @@ enum TopCommand {
     InspectVault {
         /// Directory containing graphite.json
         root: PathBuf,
+    },
+    /// Check a proposal against a vault and render it as Markdown for review
+    PreviewPlan {
+        /// Directory containing graphite.json
+        root: PathBuf,
+        /// Blueprint proposal JSON file
+        plan: PathBuf,
     },
     /// Check whether Graphite is running and reachable over local IPC
     Status(StatusArgs),
@@ -485,6 +494,20 @@ fn validate_local_artifact_file(path: &Path) -> Result<Value, String> {
 }
 
 fn run(cli: Cli) -> Result<(), (String, bool)> {
+    if let TopCommand::PreviewPlan { ref root, ref plan } = cli.command {
+        let inventory = graphite_core::vault::inspect_vault(root)
+            .map_err(|error| (error.to_string(), cli.json))?;
+        let markdown = plan::preview_plan(&inventory, plan).map_err(|error| (error, cli.json))?;
+        if cli.json {
+            println!(
+                "{}",
+                serde_json::json!({"ok": true, "data": {"markdown": markdown}})
+            );
+        } else {
+            print!("{markdown}");
+        }
+        return Ok(());
+    }
     if let TopCommand::InspectVault { ref root } = cli.command {
         let inventory = graphite_core::vault::inspect_vault(root)
             .map_err(|error| (error.to_string(), cli.json))?;
@@ -651,7 +674,9 @@ fn run(cli: Cli) -> Result<(), (String, bool)> {
             (LocalIpcCommand::Status, !cli.no_launch)
         }
         TopCommand::Diagnostics => (LocalIpcCommand::Diagnostics, !cli.no_launch),
-        TopCommand::Validate { .. } | TopCommand::InspectVault { .. } => {
+        TopCommand::Validate { .. }
+        | TopCommand::InspectVault { .. }
+        | TopCommand::PreviewPlan { .. } => {
             unreachable!("handled above")
         }
     };

@@ -2,6 +2,8 @@
 
 Graphite CLI exposes `inspect-vault <root>` for offline blueprint discovery. It uses the same resource scanner as Atlas and reports source locations, typed references, and diagnostics.
 
+`preview-plan <root> <plan.json>` produces a Typeset review of proposed blueprint changes. The proposal schema lives in `schemas/blueprint-plan.schema.json`.
+
 GPUI Typeset no longer provides embedded editing or saves. SQLite recovery drafts remain readable. Multi-file open and file drop require interactive desktop verification.
 
 Atlas GPUI reuses its base scene across viewport changes and its projection across card drags. The grid paints reusable image tiles. Four focused Atlas tests passed in an isolated optimized build. See [Performance Audit](docs/performance-audit.md) for the five-run shared-core baseline and open performance findings.

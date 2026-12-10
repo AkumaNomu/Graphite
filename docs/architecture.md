@@ -484,6 +484,8 @@ GPUI Typeset and Atlas Skills share the in-place editor for text runs in heading
 
 `graphite-cli inspect-vault` calls the shared core manifest reader and resource scanner. It returns the manifest, resource locations and outgoing references, and source diagnostics. The scan runs without a desktop session, file watcher, or writes to the vault.
 
+`graphite-cli preview-plan` compares a proposed resource change list against that inventory and emits a Markdown review for Typeset. A proposal states intended behavior and references. Vault mutations still use the normal resource editing paths.
+
 ## Atlas design resources
 
 The GPUI Design system view reads themes, tokens, and token collections from the active vault. It previews user-defined token values, theme overrides, and legacy palette properties. Selecting a resource opens its inspector and uses the existing fingerprint-checked property editor.

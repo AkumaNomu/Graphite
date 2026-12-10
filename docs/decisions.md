@@ -4,6 +4,8 @@
 
 The CLI uses the in-repository `graphite-core` crate for vault inventory so agents see the same resource identities, paths, links, and source diagnostics as Atlas. The CLI build now compiles the shared core and its bundled SQLite dependency. The inventory command uses the scanner directly and does not initialize storage or start a watcher.
 
+The proposal schema records intended changes separately from vault files. The CLI uses the same resource identities and path checks to resolve the proposal for review. This keeps proposal generation and user review independent from vault edits.
+
 GPUI Typeset is a read-only document workspace. Existing recovery drafts remain accessible; content editing belongs in an external editor.
 
 ## GPUI Atlas frame rendering

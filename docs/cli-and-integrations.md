@@ -18,6 +18,7 @@ graphite-cli [--json] [--no-launch] <command>
 | `graphite-cli status [--launch]`                                            | Report whether Graphite is running and reachable over local IPC.               |
 | `graphite-cli diagnostics`                                                  | Fetch runtime and persistence diagnostics from the running instance.           |
 | `graphite-cli inspect-vault <root>`                                         | List blueprint resources, file locations, references, and diagnostics offline. |
+| `graphite-cli preview-plan <root> <plan.json>`                              | Check a blueprint proposal against the vault and render a Markdown review.     |
 
 ## Flags & Exit Codes
 
@@ -76,4 +77,11 @@ projects = json.loads(res.stdout)["data"]
 - Run `graphite-cli view <path>` to open a standalone reference window next to your editor or terminal.
 - Inside Graphite's **Projects** view, use **Open Terminal** (`cmd.exe` or Windows Terminal at `primaryDir`), **Open Editor** (uses `preferredEditorPath` in `settings.json` or falls back to system handler without shell interpolation), and **Open URL** (`http://` / `https://` resources only).
 
-For a proposal that needs a walkthrough, write a Markdown document and open it with `graphite-cli view <path>`. Use a short flow diagram when it clarifies the behavior. Include existing resource identities and paths, proposed additions and edits, unresolved decisions, and checks. Each change should be traceable to a resource or a proposed new identity the user can review in Typeset before the blueprint is edited.
+For a proposal that needs a walkthrough, use [the proposal schema](../schemas/blueprint-plan.schema.json). Give each resource change an action, identity, and summary. An addition needs its intended vault-relative JSON path. For an edit, provide the intended complete list of outgoing references if the links will change. Omit it when the proposal leaves links as they are. Include open questions and verification steps where they affect the outcome.
+
+```powershell
+graphite-cli preview-plan .\vault .\proposal.json > .\proposal.md
+graphite-cli view .\proposal.md
+```
+
+The preview resolves existing source locations, checks proposed references against the vault and proposal, and shows added and removed links. It reads the vault without applying the proposal. Use `--json` when a client needs the Markdown inside the standard CLI response envelope.

@@ -27,3 +27,44 @@ fn reports_resource_locations_and_references_as_json() {
     assert!(!landing["references"].as_array().unwrap().is_empty());
     assert!(response["data"]["diagnostics"].is_array());
 }
+
+#[test]
+fn previews_proposed_locations_and_relationship_changes() {
+    let vault = Path::new(env!("CARGO_MANIFEST_DIR")).join("../examples/blueprint-vault");
+    let proposal =
+        std::env::temp_dir().join(format!("graphite-proposal-{}.json", std::process::id()));
+    let inspect = |target| {
+        let plan = serde_json::json!({
+            "schemaVersion": 1,
+            "intent": "Add an onboarding guide.",
+            "changes": [
+                {"action": "add", "identity": "page:guide", "relativePath": "pages/guide.json",
+                 "summary": "Explain the first three steps."},
+                {"action": "edit", "identity": "page:landing", "references": [target],
+                 "summary": "Link to the guide."}
+            ]
+        });
+        std::fs::write(&proposal, plan.to_string()).unwrap();
+        Command::new(env!("CARGO_BIN_EXE_graphite-cli"))
+            .arg("preview-plan")
+            .arg(&vault)
+            .arg(&proposal)
+            .output()
+            .expect("render proposal")
+    };
+    let output = inspect("page:guide");
+    assert!(output.status.success(), "{:?}", output.stderr);
+    let markdown = String::from_utf8(output.stdout).unwrap();
+    assert!(markdown.contains("Source: pages/guide.json"));
+    assert!(markdown.contains("Source: pages/pages.collection.json"));
+    assert!(markdown.contains("Add reference to page:guide"));
+    assert!(markdown.contains("Remove reference to component:bottom-navigation"));
+    let output = inspect("page:missing");
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8(output.stderr)
+            .unwrap()
+            .contains("unavailable target 'page:missing'")
+    );
+    std::fs::remove_file(proposal).unwrap();
+}

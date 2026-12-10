@@ -3719,7 +3719,7 @@ fn build_reverse_index(
     reverse
 }
 
-fn is_resource_identity(identity: &str) -> bool {
+pub fn is_resource_identity(identity: &str) -> bool {
     let Some((kind, id)) = identity.split_once(':') else {
         return false;
     };
@@ -3755,7 +3755,7 @@ fn is_editable_kind(kind: &str) -> bool {
     )
 }
 
-fn is_safe_relative_path(path: &str) -> bool {
+pub fn is_safe_relative_path(path: &str) -> bool {
     !path.is_empty()
         && !path.contains('\\')
         && !path.starts_with('/')
