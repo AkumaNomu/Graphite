@@ -106,6 +106,33 @@ fn render_plan(inventory: &VaultInventory, plan: &BlueprintPlan) -> Result<Strin
             }
         }
     }
+    let is_removed = |id: &str| {
+        proposed
+            .get(id)
+            .is_some_and(|change| change.action == Action::Remove)
+    };
+    if let Some(entry) = &inventory.manifest.entry
+        && is_removed(entry)
+    {
+        return Err(format!(
+            "Cannot remove '{entry}' while it is the vault entry in graphite.json."
+        ));
+    }
+    for resource in &inventory.resources {
+        let owner = resource.identity.as_str();
+        if is_removed(owner) {
+            continue;
+        }
+        let references = proposed
+            .get(owner)
+            .and_then(|change| change.references.as_ref())
+            .unwrap_or(&resource.references);
+        if let Some(target) = references.iter().find(|target| is_removed(target)) {
+            return Err(format!(
+                "'{owner}' still references '{target}'. Include an edit to its outgoing references before removing '{target}'."
+            ));
+        }
+    }
 
     let mut output = format!(
         "# Blueprint proposal\n\nVault: {}\n\n## Intent\n\n{}\n\n## Changes\n",

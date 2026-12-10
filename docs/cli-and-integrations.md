@@ -84,4 +84,4 @@ graphite-cli preview-plan .\vault .\proposal.json > .\proposal.md
 graphite-cli view .\proposal.md
 ```
 
-The preview resolves existing source locations, checks proposed references against the vault and proposal, and shows added and removed links. It reads the vault without applying the proposal. Use `--json` when a client needs the Markdown inside the standard CLI response envelope.
+The preview resolves existing source locations, checks proposed references against the vault and proposal, and shows added and removed links. A removal requires updating any resources that would still point to the removed identity. Changing the entry page requires a manifest change before proposing removal of the previous entry. The preview reads the vault without applying the proposal. Use `--json` when a client needs the Markdown inside the standard CLI response envelope.

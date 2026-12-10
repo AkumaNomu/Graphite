@@ -68,3 +68,35 @@ fn previews_proposed_locations_and_relationship_changes() {
     );
     std::fs::remove_file(proposal).unwrap();
 }
+
+#[test]
+fn refuses_removals_that_leave_live_references() {
+    let vault = Path::new(env!("CARGO_MANIFEST_DIR")).join("../examples/blueprint-vault");
+    let proposal = std::env::temp_dir().join(format!(
+        "graphite-proposal-removal-{}.json",
+        std::process::id()
+    ));
+    for (id, message) in [
+        (
+            "component:bottom-navigation",
+            "still references 'component:bottom-navigation'",
+        ),
+        ("page:landing", "vault entry in graphite.json"),
+    ] {
+        let plan = serde_json::json!({
+            "schemaVersion": 1,
+            "intent": "Remove the old resource.",
+            "changes": [{"action": "remove", "identity": id, "summary": "Remove the resource."}]
+        });
+        std::fs::write(&proposal, plan.to_string()).unwrap();
+        let result = Command::new(env!("CARGO_BIN_EXE_graphite-cli"))
+            .arg("preview-plan")
+            .arg(&vault)
+            .arg(&proposal)
+            .output()
+            .expect("render removal proposal");
+        assert!(!result.status.success());
+        assert!(String::from_utf8(result.stderr).unwrap().contains(message));
+    }
+    std::fs::remove_file(proposal).unwrap();
+}
