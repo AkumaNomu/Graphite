@@ -1,8 +1,8 @@
 <script lang="ts">
   import { onDestroy, tick } from "svelte";
   import {
-    DESIGN_GROUPS,
     designGroup,
+    groupDesignTokens,
     resolveDesignToken,
   } from "../../lib/atlas-vault/designSystemCore.ts";
   import "../../styles/atlas-utilities.css";
@@ -1142,6 +1142,7 @@
       if (typeof reference.id === "string") {
         return `${String(reference.kind ?? "token")}:${reference.id}`;
       }
+      return JSON.stringify(value);
     }
     return String(value ?? "Not set");
   }
@@ -1153,6 +1154,7 @@
         .map((resource) => [resource.identity, resource]),
     ),
   );
+  const designGroups = $derived(groupDesignTokens(currentCollectionResources));
 </script>
 
 <svelte:window onkeydown={dismissTransientOverlays} />
@@ -3330,122 +3332,130 @@
                         ><Icon name="plus" size={15} /> Add token</button
                       >
                     </div>
-                    {#each DESIGN_GROUPS as group (group)}
-                      {@const tokens = currentCollectionResources.filter(
-                        (resource) =>
-                          resource.kind === "token" &&
-                          designGroup(resource) === group,
-                      )}
-                      {#if tokens.length}
-                        <section class="design-section">
-                          <h2>{group}</h2>
-                          {#if group.includes("colors")}
-                            <div class="palette-list">
-                              {#each tokens as token (token.identity)}
-                                {@const resolved = resolveDesignToken(
-                                  token,
-                                  designTokenMap,
-                                )}
-                                {@const color = safeCssColor(resolved.value)}
-                                <button
-                                  type="button"
-                                  class="palette-item"
-                                  class:selected={selectedIdentity ===
-                                    token.identity}
-                                  onclick={() => {
-                                    controller.selectedIdentity =
-                                      token.identity;
-                                    controller.inspectorOpen = true;
-                                  }}
+                    {#each designGroups as group (group.id)}
+                      {@const tokens = group.tokens}
+                      <section class="design-section">
+                        <h2>{group.name}</h2>
+                        {#if group.collection}
+                          {@const identity = group.collection.identity}
+                          <button
+                            type="button"
+                            class="quiet-button"
+                            onclick={() => {
+                              controller.selectedIdentity = identity;
+                              controller.inspectorOpen = true;
+                            }}>Open collection</button
+                          >
+                        {/if}
+                        {#if tokens.length > 0 && tokens.every( (token) => designGroup(token).endsWith("colors") )}
+                          <div class="palette-list">
+                            {#each tokens as token (token.identity)}
+                              {@const resolved = resolveDesignToken(
+                                token,
+                                designTokenMap,
+                              )}
+                              {@const color = safeCssColor(resolved.value)}
+                              <button
+                                type="button"
+                                class="palette-item"
+                                class:selected={selectedIdentity ===
+                                  token.identity}
+                                onclick={() => {
+                                  controller.selectedIdentity = token.identity;
+                                  controller.inspectorOpen = true;
+                                }}
+                              >
+                                <span
+                                  class="palette-swatch"
+                                  style:background={color ?? "transparent"}
+                                ></span>
+                                <strong>{token.name}</strong>
+                                <small
+                                  >{resolved.error ??
+                                    displayTokenValue(resolved.value)}</small
                                 >
+                                {#if resolved.alias}<small
+                                    >→ {resolved.alias}</small
+                                  >{/if}
+                              </button>
+                            {/each}
+                          </div>
+                        {:else}
+                          <div class="design-rows">
+                            {#each tokens as token (token.identity)}
+                              {@const resolved = resolveDesignToken(
+                                token,
+                                designTokenMap,
+                              )}
+                              {@const preview = designGroup(token)}
+                              {@const color = safeCssColor(resolved.value)}
+                              <button
+                                type="button"
+                                class="design-row"
+                                class:selected={selectedIdentity ===
+                                  token.identity}
+                                onclick={() => {
+                                  controller.selectedIdentity = token.identity;
+                                  controller.inspectorOpen = true;
+                                }}
+                              >
+                                <strong>{token.name}</strong>
+                                {#if color}
                                   <span
                                     class="palette-swatch"
-                                    style:background={color ?? "transparent"}
+                                    style:background={color}
                                   ></span>
-                                  <strong>{token.name}</strong>
-                                  <small
-                                    >{resolved.error ??
-                                      displayTokenValue(resolved.value)}</small
+                                {:else if preview === "Typography"}
+                                  <span
+                                    class="type-sample"
+                                    style:font-family={Array.isArray(
+                                      resolved.value,
+                                    )
+                                      ? resolved.value.join(", ")
+                                      : String(resolved.value ?? "Cantarell")}
+                                    >Ag</span
                                   >
-                                  {#if resolved.alias}<small
-                                      >→ {resolved.alias}</small
-                                    >{/if}
-                                </button>
-                              {/each}
-                            </div>
-                          {:else}
-                            <div class="design-rows">
-                              {#each tokens as token (token.identity)}
-                                {@const resolved = resolveDesignToken(
-                                  token,
-                                  designTokenMap,
-                                )}
-                                <button
-                                  type="button"
-                                  class="design-row"
-                                  class:selected={selectedIdentity ===
-                                    token.identity}
-                                  onclick={() => {
-                                    controller.selectedIdentity =
-                                      token.identity;
-                                    controller.inspectorOpen = true;
-                                  }}
+                                {:else if preview === "Border radii"}
+                                  <span
+                                    class="radius-sample"
+                                    style:border-radius={typeof resolved.value ===
+                                      "string" &&
+                                    /^\d+(\.\d+)?(px|rem|em|%)$/.test(
+                                      resolved.value,
+                                    )
+                                      ? resolved.value
+                                      : "0"}
+                                  ></span>
+                                {:else if preview === "Spacing" || preview === "Sizing"}
+                                  <span
+                                    class="dimension-sample"
+                                    style:width={typeof resolved.value ===
+                                      "string" &&
+                                    /^\d+(\.\d+)?(px|rem|em)$/.test(
+                                      resolved.value,
+                                    )
+                                      ? resolved.value
+                                      : "0"}
+                                  ></span>
+                                {/if}
+                                <span
+                                  >{resolved.alias
+                                    ? "→ " + resolved.alias
+                                    : String(token.value?.type ?? "Value")}</span
                                 >
-                                  <strong>{token.name}</strong>
-                                  {#if group === "Typography"}
-                                    <span
-                                      class="type-sample"
-                                      style:font-family={Array.isArray(
-                                        resolved.value,
-                                      )
-                                        ? resolved.value.join(", ")
-                                        : String(resolved.value ?? "Cantarell")}
-                                      >Ag</span
-                                    >
-                                  {:else if group === "Border radii"}
-                                    <span
-                                      class="radius-sample"
-                                      style:border-radius={typeof resolved.value ===
-                                        "string" &&
-                                      /^\d+(\.\d+)?(px|rem|em|%)$/.test(
-                                        resolved.value,
-                                      )
-                                        ? resolved.value
-                                        : "0"}
-                                    ></span>
-                                  {:else if group === "Spacing" || group === "Sizing"}
-                                    <span
-                                      class="dimension-sample"
-                                      style:width={typeof resolved.value ===
-                                        "string" &&
-                                      /^\d+(\.\d+)?(px|rem|em)$/.test(
-                                        resolved.value,
-                                      )
-                                        ? resolved.value
-                                        : "0"}
-                                    ></span>
-                                  {/if}
-                                  <span
-                                    >{resolved.alias
-                                      ? "→ " + resolved.alias
-                                      : String(
-                                          token.value.type ?? "Value",
-                                        )}</span
-                                  >
-                                  <span
-                                    >{resolved.error ??
-                                      (Array.isArray(resolved.value)
-                                        ? resolved.value.join(", ")
-                                        : displayTokenValue(
-                                            resolved.value,
-                                          ))}</span
-                                  >
-                                </button>
-                              {/each}
-                            </div>
-                          {/if}
-                        </section>
-                      {/if}
+                                <span
+                                  >{resolved.error ??
+                                    (Array.isArray(resolved.value)
+                                      ? resolved.value.join(", ")
+                                      : displayTokenValue(
+                                          resolved.value,
+                                        ))}</span
+                                >
+                              </button>
+                            {/each}
+                          </div>
+                        {/if}
+                      </section>
                     {/each}
                     {#if currentCollectionResources.some((resource) => resource.kind === "theme")}
                       <section class="design-section">

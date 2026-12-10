@@ -1,25 +1,8 @@
 import type { BlueprintResource } from "../ipc/vault.ts";
 
-export const DESIGN_GROUPS = [
-  "Brand colors",
-  "Neutral colors",
-  "Semantic colors",
-  "Typography",
-  "Type scale",
-  "Spacing",
-  "Sizing",
-  "Border radii",
-  "Borders",
-  "Elevation",
-  "Breakpoints",
-  "Motion",
-  "Other tokens",
-] as const;
-
-export function designGroup(
-  token: BlueprintResource,
-): (typeof DESIGN_GROUPS)[number] {
-  const name = (token.id + " " + String(token.value.type ?? "")).toLowerCase();
+export function designGroup(token: BlueprintResource): string {
+  const type = token.value?.type;
+  const name = (token.id + " " + String(type ?? "")).toLowerCase();
   if (/color|colour/.test(name)) {
     if (
       /brand|primary|accent/.test(name) &&
@@ -40,7 +23,51 @@ export function designGroup(
   if (/breakpoint/.test(name)) return "Breakpoints";
   if (/duration|motion|easing/.test(name)) return "Motion";
   if (/size|width|height/.test(name)) return "Sizing";
-  return "Other tokens";
+  return typeof type === "string" && type.trim() ? type.trim() : "Other tokens";
+}
+
+interface DesignTokenGroup {
+  readonly id: string;
+  readonly name: string;
+  readonly tokens: BlueprintResource[];
+  readonly collection?: BlueprintResource;
+}
+
+export function groupDesignTokens(
+  resources: readonly BlueprintResource[],
+): DesignTokenGroup[] {
+  const owners = new Map<string, BlueprintResource>();
+  const groups = new Map<string, DesignTokenGroup>();
+  for (const resource of resources) {
+    if (resource.kind !== "tokenCollection") continue;
+    groups.set(resource.identity, {
+      id: resource.identity,
+      name: resource.name,
+      tokens: [],
+      collection: resource,
+    });
+    const tokens = resource.value.tokens;
+    if (typeof tokens !== "object" || !tokens || Array.isArray(tokens))
+      continue;
+    const path = resource.relativePath.replace(/(\.json)#[^#]+\[\d+\]$/, "$1");
+    for (const id of Object.keys(tokens)) {
+      owners.set(`${path}#tokens[${id}]`, resource);
+    }
+  }
+  for (const token of resources) {
+    if (token.kind !== "token") continue;
+    const owner = owners.get(token.relativePath);
+    const declared = token.value?.group;
+    const name =
+      typeof declared === "string" && declared.trim()
+        ? declared.trim()
+        : designGroup(token);
+    const id = owner?.identity ?? `group:${name}`;
+    const group = groups.get(id);
+    if (group) group.tokens.push(token);
+    else groups.set(id, { id, name, tokens: [token] });
+  }
+  return [...groups.values()];
 }
 
 export function resolveDesignToken(
@@ -54,8 +81,12 @@ export function resolveDesignToken(
     if (visited.has(current.identity))
       return { value: null, error: "Circular reference", alias };
     visited.add(current.identity);
-    const reference = current.value.alias;
-    if (!reference) return { value: current.value.value ?? null, alias };
+    const value = current.value;
+    if (value === null || typeof value !== "object" || Array.isArray(value)) {
+      return { value, alias };
+    }
+    const reference = value.alias;
+    if (!reference) return { value: value.value ?? null, alias };
     const id =
       typeof reference === "string"
         ? reference.replace(/^token:/, "")
