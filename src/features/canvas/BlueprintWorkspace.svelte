@@ -1308,7 +1308,7 @@
             title="Unlink component"
             onclick={() =>
               childId && void changePageComposition(childId, "remove")}
-            >×</button
+            ><Icon name="close" size={15} /></button
           >
         </div>
       {:else}
@@ -2042,7 +2042,7 @@
                   class="group-chip"
                   title={`Ungroup ${group.name}`}
                   onclick={() => removeVisualGroup(group.id)}
-                  >{group.name} ×</button
+                  >{group.name} <Icon name="close" size={12} /></button
                 >
               {/each}
             </div>
@@ -3571,7 +3571,7 @@
               <strong>Overview</strong><button
                 type="button"
                 aria-label="Hide minimap"
-                onclick={() => (controller.minimapOpen = false)}>×</button
+                onclick={() => (controller.minimapOpen = false)}><Icon name="close" size={15} /></button
               >
             </div>
             <svg
@@ -4105,7 +4105,7 @@
               type="button"
               class="diagnostics-close"
               aria-label="Close diagnostics"
-              onclick={() => (diagnosticsOpen = false)}>×</button
+              onclick={() => (diagnosticsOpen = false)}><Icon name="close" size={15} /></button
             >
             {#each visibleDiagnostics as diagnostic, index (`${diagnostic.code}-${diagnostic.relativePath}-${index}`)}
               <button
@@ -4493,7 +4493,7 @@
                               title="Remove override"
                               onclick={() =>
                                 void controller.resetVariantEdit(editIndex)}
-                              >×</button
+                              ><Icon name="close" size={15} /></button
                             >
                           </div>
                         {/each}
@@ -4947,8 +4947,9 @@
                           <button
                             type="button"
                             class="quiet-button"
+                            aria-label="Remove interaction"
                             onclick={() => void deletePageInteraction(idx)}
-                            >×</button
+                            ><Icon name="close" size={15} /></button
                           >
                         </li>
                       {/each}
@@ -5440,7 +5441,7 @@
                                   title="Remove override"
                                   onclick={() =>
                                     void controller.resetVariantEdit(index)}
-                                  >×</button
+                                  ><Icon name="close" size={15} /></button
                                 >
                               </div>
                             {/each}
@@ -6356,7 +6357,7 @@
               type="button"
               class="inspector-close"
               aria-label="Cancel resource creation"
-              onclick={controller.cancelQuickCreate}>×</button
+              onclick={controller.cancelQuickCreate}><Icon name="close" size={15} /></button
             >
           </div>
           <label>
@@ -6412,7 +6413,7 @@
             class="inspector-close"
             aria-label="Cancel element creation"
             disabled={controller.boardElementSaving}
-            onclick={() => (controller.boardElementTarget = "")}>×</button
+            onclick={() => (controller.boardElementTarget = "")}><Icon name="close" size={15} /></button
           >
         </div>
         <label
@@ -6505,7 +6506,7 @@
             class="inspector-close"
             aria-label="Close extraction"
             disabled={controller.extractionSaving}
-            onclick={controller.closeExtraction}>×</button
+            onclick={controller.closeExtraction}><Icon name="close" size={15} /></button
           >
         </div>
         <label
@@ -6564,7 +6565,7 @@
             class="inspector-close"
             aria-label="Close override editor"
             disabled={controller.overrideSaving}
-            onclick={controller.closeOverrideEditor}>×</button
+            onclick={controller.closeOverrideEditor}><Icon name="close" size={15} /></button
           >
         </div>
         {#if controller.overrideOptions.length}
@@ -6662,7 +6663,7 @@
             class="inspector-close"
             aria-label="Close variant editor"
             disabled={controller.variantSaving}
-            onclick={controller.closeVariantEditor}>×</button
+            onclick={controller.closeVariantEditor}><Icon name="close" size={15} /></button
           >
         </div>
         <div class="variant-field-group">
@@ -6744,7 +6745,7 @@
             class="inspector-close"
             aria-label="Close collection editor"
             disabled={controller.collectionSaving}
-            onclick={controller.closeCollectionEditor}>×</button
+            onclick={controller.closeCollectionEditor}><Icon name="close" size={15} /></button
           >
         </div>
         <label
@@ -6959,7 +6960,7 @@
             class="inspector-close"
             aria-label="Cancel connection"
             disabled={controller.connectionSaving}
-            onclick={controller.closeConnectionPicker}>×</button
+            onclick={controller.closeConnectionPicker}><Icon name="close" size={15} /></button
           >
         </div>
         {#if !controller.connectionCreateKind}
@@ -7103,7 +7104,7 @@
             type="button"
             class="atlas-error-dialog-close"
             aria-label="Close error details"
-            onclick={() => errorDialogElement?.close()}>×</button
+            onclick={() => errorDialogElement?.close()}><Icon name="close" size={15} /></button
           >
         </header>
         <p class="atlas-error-message">{error.message}</p>
