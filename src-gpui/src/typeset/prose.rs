@@ -220,7 +220,8 @@ pub fn prose_runs(inlines: &[Inline]) -> Option<Vec<&str>> {
                 Inline::Text(text) => runs.push(text),
                 Inline::Strong(children)
                 | Inline::Emphasis(children)
-                | Inline::Strikethrough(children) => collect(children, runs)?,
+                | Inline::Strikethrough(children)
+                | Inline::Link { text: children, .. } => collect(children, runs)?,
                 _ => return None,
             }
         }
@@ -243,7 +244,8 @@ pub fn replace_prose_run(inlines: &mut [Inline], index: &mut usize, replacement:
             }
             Inline::Strong(children)
             | Inline::Emphasis(children)
-            | Inline::Strikethrough(children) => {
+            | Inline::Strikethrough(children)
+            | Inline::Link { text: children, .. } => {
                 if replace_prose_run(children, index, replacement) {
                     return true;
                 }
@@ -461,6 +463,18 @@ mod tests {
         let target = ProseTarget::find(source, 0..end, ProseContext::Block, 1, "bold & ").unwrap();
         let changed = target.rewrite(source, "new & ").unwrap();
         assert_eq!(changed, source.replace("bold &amp; ", "new & "));
+    }
+
+    #[test]
+    fn edits_formatted_link_labels_and_preserves_the_destination_and_title() {
+        let source = "Read [**this**](guide.md#start \"Guide\") before continuing.\r\n";
+        let target =
+            ProseTarget::find(source, 0..source.len(), ProseContext::Block, 1, "this").unwrap();
+        let edited = target.rewrite(source, "résumé [draft]").unwrap();
+        let (_, inlines) = prose_block(&edited, ProseContext::Block).unwrap();
+        assert_eq!(prose_runs(&inlines).unwrap()[1], "résumé [draft]");
+        assert!(edited.starts_with("Read [**"));
+        assert!(edited.ends_with("**](guide.md#start \"Guide\") before continuing.\r\n"));
     }
 
     #[test]

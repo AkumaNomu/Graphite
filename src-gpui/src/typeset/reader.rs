@@ -31,6 +31,8 @@ use crate::typeset::viz::{ParsedVizSpec, parse_viz_block, parse_viz_block_with_d
 use crate::ui::icons::{IconKind, render_icon};
 use crate::ui::text_input::TextInput;
 
+type OpenReaderLink = dyn Fn(String, &mut gpui::Window, &mut gpui::App) + Send + Sync;
+
 pub type CachedRasterImage = Result<(Arc<RenderImage>, f32, f32), String>;
 
 const READER_BLOCK_GAP: f32 = 14.0;
@@ -79,7 +81,7 @@ pub struct ReaderCallbacks {
     pub on_mermaid_fullscreen: Option<
         Arc<dyn Fn(Arc<RenderImage>, f32, f32, &mut gpui::Window, &mut gpui::App) + Send + Sync>,
     >,
-    pub on_open_link: Option<Arc<dyn Fn(String, &mut gpui::Window, &mut gpui::App) + Send + Sync>>,
+    pub on_open_link: Option<Arc<OpenReaderLink>>,
     pub on_open_image: Option<
         Arc<
             dyn Fn(String, Arc<RenderImage>, f32, f32, &mut gpui::Window, &mut gpui::App)
@@ -2326,7 +2328,10 @@ fn render_prose(
     theme: &GraphiteTheme,
     callbacks: &ReaderCallbacks,
 ) -> AnyElement {
-    if let Some(begin) = &callbacks.on_begin_prose_edit
+    let mut links = Vec::new();
+    let mut offset = 0;
+    let has_links = collect_prose_links(inlines, &mut offset, &mut links);
+    if (callbacks.on_begin_prose_edit.is_some() || has_links)
         && let Some(runs) = prose_runs(inlines)
     {
         let input =
@@ -2340,12 +2345,23 @@ fn render_prose(
         return ProseInput {
             input,
             inlines: inlines.to_vec(),
-            begin: (
-                source_range.clone(),
-                context,
-                runs.into_iter().map(str::to_owned).collect(),
-                Arc::clone(begin),
-            ),
+            begin: callbacks.on_begin_prose_edit.as_ref().map(|begin| {
+                (
+                    source_range.clone(),
+                    context,
+                    runs.into_iter().map(str::to_owned).collect(),
+                    Arc::clone(begin),
+                )
+            }),
+            link_id: SharedString::from(format!(
+                "prose-links-{}-{}",
+                source_range.start, source_range.end
+            )),
+            links: links
+                .into_iter()
+                .map(|(range, href)| (range, href.to_owned()))
+                .collect(),
+            open_link: callbacks.on_open_link.clone(),
             color,
             weight,
             family: family.to_owned(),
@@ -2357,11 +2373,42 @@ fn render_prose(
     div().child(content).into_any_element()
 }
 
+fn collect_prose_links<'a>(
+    inlines: &'a [Inline],
+    offset: &mut usize,
+    links: &mut Vec<(Range<usize>, &'a str)>,
+) -> bool {
+    let mut has_links = false;
+    for inline in inlines {
+        match inline {
+            Inline::Text(text) => *offset += text.len(),
+            Inline::Strong(children)
+            | Inline::Emphasis(children)
+            | Inline::Strikethrough(children) => {
+                has_links |= collect_prose_links(children, offset, links);
+            }
+            Inline::Link { text, href } => {
+                has_links = true;
+                let start = *offset;
+                collect_prose_links(text, offset, links);
+                if start < *offset && classify_link(href) != LinkClassification::Blocked {
+                    links.push((start..*offset, href));
+                }
+            }
+            _ => {}
+        }
+    }
+    has_links
+}
+
 #[derive(IntoElement)]
 struct ProseInput {
     input: Option<(usize, gpui::Entity<TextInput>)>,
     inlines: Vec<Inline>,
-    begin: (Range<usize>, ProseContext, Vec<String>, Arc<BeginProseEdit>),
+    begin: Option<(Range<usize>, ProseContext, Vec<String>, Arc<BeginProseEdit>)>,
+    link_id: SharedString,
+    links: Vec<(Range<usize>, String)>,
+    open_link: Option<Arc<OpenReaderLink>>,
     color: Hsla,
     weight: FontWeight,
     family: String,
@@ -2402,8 +2449,18 @@ impl gpui::RenderOnce for ProseInput {
             let span = start..start + runs.get(run)?.len;
             Some((span, input))
         });
-        let begin = input.is_none().then_some(self.begin);
         let styled = StyledText::new(SharedString::from(text)).with_runs(runs);
+        if self.begin.is_none() {
+            if let Some(open_link) = self.open_link.filter(|_| !self.links.is_empty()) {
+                let (ranges, destinations): (Vec<_>, Vec<_>) = self.links.into_iter().unzip();
+                return div().child(gpui::InteractiveText::new(self.link_id, styled).on_click(
+                    ranges,
+                    move |index, window, cx| open_link(destinations[index].clone(), window, cx),
+                ));
+            }
+            return div().child(styled);
+        }
+        let begin = if input.is_none() { self.begin } else { None };
         let mut element = div().cursor(gpui::CursorStyle::IBeam);
         if let Some((_, input)) = &input {
             let focus = input.read(cx).focus_handle.clone();

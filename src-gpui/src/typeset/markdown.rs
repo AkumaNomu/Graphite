@@ -89,10 +89,15 @@ struct InlineFrame {
 }
 
 fn push_inline(inline: Inline, stack: &mut [InlineFrame], root: &mut Vec<Inline>) {
-    if let Some(frame) = stack.last_mut() {
-        frame.children.push(inline);
+    let inlines = if let Some(frame) = stack.last_mut() {
+        &mut frame.children
     } else {
-        root.push(inline);
+        root
+    };
+    if let (Some(Inline::Text(previous)), Inline::Text(text)) = (inlines.last_mut(), &inline) {
+        previous.push_str(text);
+    } else {
+        inlines.push(inline);
     }
 }
 
