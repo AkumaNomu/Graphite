@@ -1161,7 +1161,7 @@
   <details class="composition-row-menu" ontoggle={positionCompositionMenu}>
     <summary
       aria-label={`More actions for ${childId || "element"}`}
-      title="More actions">…</summary
+      title="More actions"><Icon name="more" size={14} /></summary
     >
     <div class="composition-row-menu-items">
       <button
@@ -1251,7 +1251,7 @@
               }
             }}
             ondragend={() => (compositionDragId = "")}
-            disabled={!childId}>⠿</button
+            disabled={!childId}><Icon name="drag-handle" size={14} /></button
           >
           <span class="ordinal">{String(index + 1).padStart(2, "0")}</span>
           <button
@@ -1286,7 +1286,8 @@
                 : "Variant: Base"}
               onclick={() =>
                 controller.openVariantEditor(selected.identity, childId)}
-              >{activeVariantId || "Base"} ▾</button
+              >{activeVariantId || "Base"}
+              <Icon name="chevron-down" size={12} /></button
             >
           {/if}
           <button
@@ -1296,7 +1297,7 @@
             title="Open component"
             onclick={() =>
               openCompositionComponent(`component:${componentRef.id}`)}
-            ><span aria-hidden="true">↗</span></button
+            ><Icon name="open-resource" size={13} /></button
           >
           <button
             type="button"
@@ -1323,7 +1324,7 @@
             }
           }}
           ondragend={() => (compositionDragId = "")}
-          disabled={!childId}>⠿</button
+          disabled={!childId}><Icon name="drag-handle" size={14} /></button
         >
         <span class="ordinal">{String(index + 1).padStart(2, "0")}</span>
         <span class="primitive-kind"
@@ -1429,7 +1430,7 @@
           class="quiet-button"
           disabled={atlasScope === "overview" && !selectedIdentity}
           onclick={() => navigateAtlasScope("overview")}
-          >← Back to canvas</button
+          ><Icon name="back" size={14} /> Back to canvas</button
         >
         <button
           type="button"
@@ -1481,7 +1482,7 @@
           type="button"
           class="quiet-button rail-back-button"
           disabled={!canNavigateBack}
-          onclick={navigateBack}>← Back</button
+          onclick={navigateBack}><Icon name="back" size={14} /> Back</button
         >
         <label class="search-field">
           <Icon name="search" size={14} />
@@ -1892,7 +1893,10 @@
                   })}
               >
                 <span class="atlas-rail-check" aria-hidden="true"
-                  >{boardLayers[layer.key] ? "✓" : ""}</span
+                  >{#if boardLayers[layer.key]}<Icon
+                      name="check"
+                      size={12}
+                    />{/if}</span
                 >
                 {layer.label}
               </button>
@@ -1907,7 +1911,8 @@
                 type="button"
                 class="quiet-button"
                 disabled={navigationHistory.length === 0}
-                onclick={navigateBack}>← Back</button
+                onclick={navigateBack}
+                ><Icon name="back" size={14} /> Back</button
               >
               {#each breadcrumbs as crumb, index (crumb.identity)}
                 <button
@@ -2150,7 +2155,12 @@
                           aria-expanded={!collapsedFrames[frame.id]}
                           onclick={() =>
                             controller.toggleFrameCollapsed(frame.id)}
-                          >{collapsedFrames[frame.id] ? "▸" : "▾"}</button
+                          ><Icon
+                            name={collapsedFrames[frame.id]
+                              ? "chevron-right"
+                              : "chevron-down"}
+                            size={12}
+                          /></button
                         >
                       </foreignObject>
                       {#if !collapsedFrames[frame.id]}
@@ -2652,7 +2662,12 @@
                                         );
                                       }}
                                     >
-                                      {row.expanded ? "▾" : "▸"}
+                                      <Icon
+                                        name={row.expanded
+                                          ? "chevron-down"
+                                          : "chevron-right"}
+                                        size={12}
+                                      />
                                     </button>
                                   </foreignObject>
                                   {#if !row.expanded && row.childCount > 0}
@@ -2738,7 +2753,7 @@
                                       onpointermove={moveConnection}
                                       onpointerup={endConnection}
                                       onpointercancel={endConnection}
-                                      ><span aria-hidden="true">○</span></button
+                                      ><Icon name="circle" size={10} /></button
                                     >
                                   </foreignObject>
                                 {/if}
@@ -4075,7 +4090,7 @@
                 type="button"
                 class="inspector-context-back"
                 onclick={() => void returnToComponentParent()}
-                ><span aria-hidden="true">←</span> Back to {componentReturnContext.pageName}</button
+                ><Icon name="back" size={14} /> Back to {componentReturnContext.pageName}</button
               >
             {/if}
             <div class="detail-heading">
@@ -4451,9 +4466,10 @@
                                     ? "Set route action"
                                     : controller.variantEditKind === "hide"
                                       ? "Hide row"
-                                      : "Add text after"}<span
-                                aria-hidden="true">▾</span
-                              >
+                                      : "Add text after"}<Icon
+                                name="chevron-down"
+                                size={12}
+                              />
                             </button>
                             {#if variantEditMenuOpen}
                               <div
@@ -5398,7 +5414,7 @@
                                         : controller.variantEditKind === "hide"
                                           ? "Hide row"
                                           : "Add text after"}
-                                  <span aria-hidden="true">▾</span>
+                                  <Icon name="chevron-down" size={12} />
                                 </button>
                                 {#if variantEditMenuOpen}
                                   <div
@@ -6593,7 +6609,7 @@
                 const target = editor.component;
                 controller.closeVariantEditor();
                 navigateResource(target);
-              }}>Open component ↗</button
+              }}>Open component <Icon name="open-resource" size={13} /></button
             >
           </div>
           <select

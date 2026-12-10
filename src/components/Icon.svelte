@@ -27,6 +27,10 @@
     | "command"
     | "canvas"
     | "atlas"
+    | "back"
+    | "open-resource"
+    | "drag-handle"
+    | "circle"
     | "chevron-down"
     | "more"
     | "chevron-right"
@@ -76,6 +80,10 @@
     Command,
     PanelsTopLeft,
     Network,
+    ArrowLeft,
+    ArrowUpRight,
+    GripVertical,
+    Circle,
     ChevronDown,
     Ellipsis,
     ChevronRight,
@@ -123,6 +131,10 @@
     command: Command,
     canvas: PanelsTopLeft,
     atlas: Network,
+    back: ArrowLeft,
+    "open-resource": ArrowUpRight,
+    "drag-handle": GripVertical,
+    circle: Circle,
     "chevron-down": ChevronDown,
     more: Ellipsis,
     "chevron-right": ChevronRight,

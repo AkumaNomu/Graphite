@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { Snippet } from "svelte";
   import Button from "../Button.svelte";
+  import IconButton from "../IconButton.svelte";
   import {
     computeDiagramBounds,
     snapValueToGrid,
@@ -460,7 +461,12 @@
       >
         Pan
       </Button>
-      <Button variant="ghost" size="sm" onclick={() => zoomBy(-0.15)}>−</Button>
+      <IconButton
+        icon="zoom-out"
+        label="Zoom out"
+        size="sm"
+        onclick={() => zoomBy(-0.15)}
+      />
       <Button
         variant="ghost"
         size="sm"
@@ -469,7 +475,12 @@
       >
         {Math.round(zoom * 100)}%
       </Button>
-      <Button variant="ghost" size="sm" onclick={() => zoomBy(0.15)}>+</Button>
+      <IconButton
+        icon="zoom-in"
+        label="Zoom in"
+        size="sm"
+        onclick={() => zoomBy(0.15)}
+      />
       <Button variant="ghost" size="sm" onclick={() => fitToView()}>Fit</Button>
       {#if selectedNodeIds.size === 1}
         {@const onlyId = Array.from(selectedNodeIds)[0]!}
@@ -479,7 +490,7 @@
           onclick={() =>
             (connectingFromId = connectingFromId === onlyId ? null : onlyId)}
         >
-          {connectingFromId === onlyId ? "Pick Target…" : "Connect →"}
+          {connectingFromId === onlyId ? "Pick Target…" : "Connect"}
         </Button>
       {/if}
     </div>
