@@ -1326,13 +1326,19 @@ impl Render for SettingsWorkspace {
                                                     .child(
                                                         action_button(
                                                             format!("sc-rst-{}", def.id),
-                                                            "↺",
+                                                            "",
                                                             ButtonVariant::Ghost,
                                                             ButtonSize::Sm,
                                                             false,
                                                             &theme,
                                                             ui_scale,
                                                         )
+                                                        .gap(px(0.0))
+                                                        .child(render_icon(
+                                                            IconKind::Undo,
+                                                            scale_px(14.0, ui_scale),
+                                                            theme.text_secondary,
+                                                        ))
                                                         .on_mouse_down(
                                                             MouseButton::Left,
                                                             cx.listener(move |this, _, _, cx| {
@@ -2365,13 +2371,19 @@ fn stepper_control(
         .child(
             action_button(
                 format!("{id_prefix}-dec"),
-                "−",
+                "",
                 ButtonVariant::Secondary,
                 ButtonSize::Sm,
                 at_min,
                 theme,
                 ui_scale,
             )
+            .gap(px(0.0))
+            .child(render_icon(
+                IconKind::Minimize,
+                scale_px(14.0, ui_scale),
+                theme.text_primary,
+            ))
             .when(!at_min, |el| el.on_mouse_down(MouseButton::Left, on_dec)),
         )
         .child(
@@ -2385,25 +2397,37 @@ fn stepper_control(
         .child(
             action_button(
                 format!("{id_prefix}-inc"),
-                "+",
+                "",
                 ButtonVariant::Secondary,
                 ButtonSize::Sm,
                 at_max,
                 theme,
                 ui_scale,
             )
+            .gap(px(0.0))
+            .child(render_icon(
+                IconKind::Plus,
+                scale_px(14.0, ui_scale),
+                theme.text_primary,
+            ))
             .when(!at_max, |el| el.on_mouse_down(MouseButton::Left, on_inc)),
         )
         .child(
             action_button(
                 format!("{id_prefix}-rst"),
-                "↺",
+                "",
                 ButtonVariant::Ghost,
                 ButtonSize::Sm,
                 false,
                 theme,
                 ui_scale,
             )
+            .gap(px(0.0))
+            .child(render_icon(
+                IconKind::Undo,
+                scale_px(14.0, ui_scale),
+                theme.text_secondary,
+            ))
             .on_mouse_down(MouseButton::Left, on_reset),
         )
         .into_any_element()
