@@ -565,11 +565,15 @@ export function createBlueprintWorkspaceController(isActive: () => boolean) {
           "create:page",
           "create:overlay",
           "create:component",
+          "create:token",
           "focus",
           "lens:overview",
           "lens:pages",
           "lens:navigation",
           "lens:composition",
+          "lens:components",
+          "lens:design",
+          "scope:skills",
           "undo",
           "redo",
         ].includes(result.id),
@@ -1549,6 +1553,8 @@ export function createBlueprintWorkspaceController(isActive: () => boolean) {
           error = classifyError(cause, { source: "vault:search-row" });
         }
       }
+    } else if (id === "scope:skills") {
+      navigateAtlasScope("skills");
     } else if (lens) {
       if (lens === "overview" || lens === "all") {
         navigateAtlasScope("overview");
@@ -1586,7 +1592,10 @@ export function createBlueprintWorkspaceController(isActive: () => boolean) {
         ? document.activeElement
         : null;
     newResourceKind =
-      requestedKind === "overlay" || requestedKind === "component"
+      requestedKind === "overlay" ||
+      requestedKind === "component" ||
+      requestedKind === "token" ||
+      requestedKind === "theme"
         ? requestedKind
         : "page";
     newResourceName = "";
@@ -1685,6 +1694,8 @@ export function createBlueprintWorkspaceController(isActive: () => boolean) {
       scope !== "pages" &&
       scope !== "composition" &&
       scope !== "components" &&
+      scope !== "design" &&
+      scope !== "skills" &&
       scope !== "settings"
     )
       return;
@@ -3667,12 +3678,15 @@ export function createBlueprintWorkspaceController(isActive: () => boolean) {
     try {
       if (boardPoint && !(await flushBoardSave())) return;
       if (!snapshot) return;
+      const kind = newResourceKind === "overlay" ? "page" : newResourceKind;
       const resource: Record<string, unknown> = {
-        kind: newResourceKind === "component" ? "component" : "page",
+        kind,
         id: newResourceId,
         name: newResourceName.trim(),
-        children: [],
       };
+      if (kind === "page" || kind === "component") resource.children = [];
+      if (kind === "token") resource.value = "";
+      if (kind === "theme") resource.tokens = {};
       if (newResourceKind === "overlay") resource.presentation = "overlay";
       else if (newResourceKind === "page" && newResourceRoute.trim())
         resource.route = `/${newResourceRoute.trim().replace(/^\/+/, "")}`;
@@ -3734,6 +3748,11 @@ export function createBlueprintWorkspaceController(isActive: () => boolean) {
           };
           scheduleBoardSave();
           if (!(await flushBoardSave())) return;
+        } else if (
+          atlasScope === scopeForResourceKind(created.kind) &&
+          atlasScope !== "pages"
+        ) {
+          selectAtlasResource(result.identity);
         } else {
           rememberCurrentViewport();
           atlasScope = "overview";

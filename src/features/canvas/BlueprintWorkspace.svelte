@@ -3371,6 +3371,12 @@
                         onclick={() => controller.openQuickCreate("token")}
                         ><Icon name="plus" size={15} /> Add token</button
                       >
+                      <button
+                        type="button"
+                        class="quiet-button"
+                        onclick={() => controller.openQuickCreate("theme")}
+                        ><Icon name="plus" size={15} /> Add theme</button
+                      >
                     </div>
                     {#each designGroups as group (group.id)}
                       {@const tokens = group.tokens}
