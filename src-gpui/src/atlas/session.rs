@@ -13,6 +13,12 @@ pub enum AtlasScope {
     Settings,
 }
 
+impl AtlasScope {
+    pub fn shows_board(&self) -> bool {
+        matches!(self, Self::Board | Self::Collection(_) | Self::Resource(_))
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum PageDisplayMode {
     #[default]

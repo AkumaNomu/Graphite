@@ -158,7 +158,9 @@ impl Render for AtlasWorkspace {
         let diags = &snap.diagnostics;
 
         let rail_w_px = f32::from(scale_px(sidebar_w, ui_scale));
-        let left_rail_overlay = if self.rail_progress > 0.01 {
+        let left_rail_overlay = if !self.scope.shows_board() {
+            None
+        } else if self.rail_progress > 0.01 {
             let mut preferences = self.board_preferences.clone();
             let this_mode_res = cx.entity().clone();
             let this_mode_diag = cx.entity().clone();
@@ -638,6 +640,7 @@ impl Render for AtlasWorkspace {
                         }),
                 )
                 .into_any_element()
+                .into()
         } else {
             div()
                 .id("atlas-left-rail-trigger")
@@ -654,6 +657,7 @@ impl Render for AtlasWorkspace {
                     }
                 }))
                 .into_any_element()
+                .into()
         };
 
         let board_canvas = render_board_canvas(
@@ -1570,7 +1574,7 @@ impl Render for AtlasWorkspace {
                         |el| el.child(toolbar).child(zoom_toolbar),
                     )
                     .when_some(multi_select_bar, |el, bar| el.child(bar))
-                    .child(left_rail_overlay),
+                    .when_some(left_rail_overlay, |el, rail| el.child(rail)),
             )
             .when_some(palette_overlay, |el, modal| el.child(modal))
             .when_some(init_modal, |el, modal| el.child(modal))
@@ -1628,19 +1632,22 @@ impl AtlasWorkspace {
                     .flex()
                     .items_center()
                     .gap(scale_px(6.0, ui_scale))
-                    .child(
-                        div()
-                            .id("hdr-rail-toggle")
-                            .px(scale_px(6.0, ui_scale))
-                            .py(scale_px(3.0, ui_scale))
-                            .rounded(px(4.0))
-                            .cursor_pointer()
-                            .hover(|s| s.bg(theme.bg_subtle))
-                            .text_size(scale_px(11.5, ui_scale))
-                            .text_color(theme.text_secondary)
-                            .child(render_icon(IconKind::Rail, scale_px(14.0, ui_scale), theme.text_secondary))
+                    .when(self.scope.shows_board(), |el| {
+                        el.child(
+                            icon_button(
+                                "hdr-rail-toggle",
+                                render_icon(
+                                    IconKind::Rail,
+                                    scale_px(14.0, ui_scale),
+                                    theme.text_secondary,
+                                ),
+                                false,
+                                theme,
+                                ui_scale,
+                            )
                             .on_click(cx.listener(|this, _, _, cx| this.toggle_rail(cx))),
-                    )
+                        )
+                    })
                     .child(
                         div()
                             .id("hdr-back")
