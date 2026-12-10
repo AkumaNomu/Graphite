@@ -4,6 +4,8 @@
 
 The CLI uses the in-repository `graphite-core` crate for vault inventory so agents see the same resource identities, paths, links, and source diagnostics as Atlas. The CLI build now compiles the shared core and its bundled SQLite dependency. The inventory command uses the scanner directly and does not initialize storage or start a watcher.
 
+The optional repeatable `--resource` filter limits the returned resources while keeping the full vault available for resolving incoming references.
+
 The proposal schema records intended changes separately from vault files. The CLI uses the same resource identities and path checks to resolve the proposal for review. This keeps proposal generation and user review independent from vault edits.
 
 ## Rendered Markdown editing

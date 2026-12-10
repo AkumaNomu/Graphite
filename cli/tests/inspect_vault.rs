@@ -29,6 +29,31 @@ fn reports_resource_locations_and_references_as_json() {
 }
 
 #[test]
+fn inspects_selected_vault_resources_and_reports_their_incoming_references() {
+    let vault = Path::new(env!("CARGO_MANIFEST_DIR")).join("../examples/blueprint-vault");
+    let run = |resources: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_graphite-cli"))
+            .args(["--json", "inspect-vault"])
+            .arg(&vault)
+            .args(resources.iter().flat_map(|id| ["--resource", id]))
+            .output()
+            .expect("inspect vault")
+    };
+    let output = run(&["page:landing", "component:bottom-navigation"]);
+    assert!(output.status.success(), "{:?}", output.stderr);
+    let response: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(response["data"]["resources"].as_array().unwrap().len(), 2);
+    assert!(
+        response["data"]["incomingReferences"]["component:bottom-navigation"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|id| id == "page:landing")
+    );
+    assert!(!run(&["page:missing"]).status.success());
+}
+
+#[test]
 fn previews_proposed_locations_and_relationship_changes() {
     let vault = Path::new(env!("CARGO_MANIFEST_DIR")).join("../examples/blueprint-vault");
     let proposal =

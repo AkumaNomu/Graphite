@@ -71,6 +71,7 @@ projects = json.loads(res.stdout)["data"]
 ### External Coding Agents (Codex, Claude Code, OpenCode, scripts)
 
 - Run `graphite-cli --json inspect-vault <root>` to get the manifest, each stable resource identity and vault-relative location, outgoing references, and diagnostics. Collection members and virtual tokens use a `#` suffix to identify their location within the source file.
+- Add a repeatable `--resource <kind:id>` to inspect only the resources under review. Focused output includes the selected resources' incoming and outgoing references.
 - Before proposing a change, inspect the relevant source files and follow their existing typed references. Explain the desired behavior, the resource identities and files that would change, and how the user can verify the result. Identify decisions that affect the requested outcome before modifying the blueprint.
 - Once the user asks to apply the blueprint change, preserve stable IDs and unrelated fields. Run the inventory command again and compare the touched resources, references, and diagnostics. Its exit status reports whether scanning succeeded. Read the diagnostics array to determine whether the vault contains issues.
 - See the [vault contract](blueprint-vault.md), [manifest schema](../schemas/graphite-vault.schema.json), and [resource schema](../schemas/graphite-resource.schema.json) for authoring details.

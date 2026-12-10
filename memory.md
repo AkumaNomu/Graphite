@@ -2,6 +2,8 @@
 
 Graphite CLI exposes `inspect-vault <root>` for offline blueprint discovery. It uses the same resource scanner as Atlas and reports source locations, typed references, and diagnostics.
 
+Repeat `--resource <kind:id>` to limit inventory output and include incoming references for each selected resource. On the 37-resource sample vault, a two-resource query returned 1.1 KB of JSON instead of the full 13.9 KB.
+
 `preview-plan <root> <plan.json>` produces a Typeset review of proposed blueprint changes. The proposal schema lives in `schemas/blueprint-plan.schema.json`.
 
 Typeset and Atlas Skills share rendered Markdown editing in GPUI and the web host. An isolated Chromium fixture confirmed unchanged layout when toggling Edit, a saved formatted link label through the Skills callback, and Escape cancellation in Typeset. The fixture used an in-memory vault callback. Real Tauri save and Fedora WebKitGTK editing still need interactive verification.

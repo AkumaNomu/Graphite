@@ -4,6 +4,8 @@ GPUI Typeset opens files and stored recovery drafts. Typeset and Atlas Skills sh
 
 On the Windows GPUI host, Atlas caches the vault graph projection and the base board scene. Viewport changes reuse the same scene. Card drags reuse the projection and build temporary geometry from the drag offsets. The canvas paints its background grid from one reusable image tile.
 
+The offline CLI uses the same vault scanner as Atlas. A focused inventory filters the scan results by stable resource identities and derives incoming references from the full inventory.
+
 Linux desktop integration uses `xdg-open` for files, directories, and URLs, and `gnome-terminal` for the terminal action. The CLI and single-instance handoff use a private Unix socket in `XDG_RUNTIME_DIR` on Linux and a named pipe on Windows. Fedora CI verifies compilation, tests, debug RPM packaging, and desktop startup with CLI IPC under Xvfb. Interactive desktop behavior remains unverified.
 
 Graphite uses a **modular monolith** with strict separation between the desktop host layer (Tauri / WebView2), core Rust domain modules, the application shell, and independent vertical features.

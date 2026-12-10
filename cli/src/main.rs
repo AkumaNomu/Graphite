@@ -67,6 +67,9 @@ enum TopCommand {
     InspectVault {
         /// Directory containing graphite.json
         root: PathBuf,
+        /// Limit output to an exact kind:id. Repeat to inspect multiple resources.
+        #[arg(long = "resource", value_name = "KIND:ID")]
+        resources: Vec<String>,
     },
     /// Check a proposal against a vault and render it as Markdown for review
     PreviewPlan {
@@ -508,13 +511,56 @@ fn run(cli: Cli) -> Result<(), (String, bool)> {
         }
         return Ok(());
     }
-    if let TopCommand::InspectVault { ref root } = cli.command {
-        let inventory = graphite_core::vault::inspect_vault(root)
+    if let TopCommand::InspectVault {
+        ref root,
+        ref resources,
+    } = cli.command
+    {
+        let mut inventory = graphite_core::vault::inspect_vault(root)
             .map_err(|error| (error.to_string(), cli.json))?;
+        let mut incoming = std::collections::BTreeMap::<String, Vec<String>>::new();
+        if !resources.is_empty() {
+            for id in resources {
+                if !inventory.resources.iter().any(|item| &item.identity == id) {
+                    return Err((
+                        format!("Resource '{id}' was not found in the vault."),
+                        cli.json,
+                    ));
+                }
+                incoming.entry(id.clone()).or_default();
+            }
+            for resource in &inventory.resources {
+                for target in &resource.references {
+                    if let Some(sources) = incoming.get_mut(target) {
+                        sources.push(resource.identity.clone());
+                    }
+                }
+            }
+            inventory
+                .resources
+                .retain(|item| incoming.contains_key(&item.identity));
+            inventory.diagnostics.retain(|diagnostic| {
+                if let Some(id) = &diagnostic.resource_identity {
+                    return incoming.contains_key(id);
+                }
+                inventory.resources.iter().any(|item| {
+                    item.relative_path == diagnostic.relative_path
+                        || item
+                            .relative_path
+                            .strip_prefix(diagnostic.relative_path.as_str())
+                            .is_some_and(|suffix| suffix.starts_with('#'))
+                })
+            });
+        }
         if cli.json {
+            let mut result =
+                serde_json::to_value(&inventory).map_err(|error| (error.to_string(), true))?;
+            if !incoming.is_empty() {
+                result["incomingReferences"] = serde_json::json!(incoming);
+            }
             println!(
                 "{}",
-                serde_json::to_string_pretty(&serde_json::json!({"ok": true, "data": inventory}))
+                serde_json::to_string_pretty(&serde_json::json!({"ok": true, "data": result}))
                     .map_err(|error| (error.to_string(), true))?
             );
         } else {
@@ -528,6 +574,14 @@ fn run(cli: Cli) -> Result<(), (String, bool)> {
                     "{}\t{}\t{}",
                     resource.identity, resource.relative_path, resource.name
                 );
+                if let Some(sources) = incoming.get(&resource.identity) {
+                    for target in resource.references {
+                        println!("  references\t{target}");
+                    }
+                    for source in sources {
+                        println!("  referenced by\t{source}");
+                    }
+                }
             }
             for diagnostic in inventory.diagnostics {
                 println!(

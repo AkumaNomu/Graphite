@@ -2,7 +2,7 @@
 
 ## Review a proposal
 
-1. From this vault root, run `graphite-cli --json inspect-vault .`. Use the returned identities, source locations, and references to find the files that own the requested behavior.
+1. From this vault root, run `graphite-cli --json inspect-vault .`. Use the returned identities, source locations, and references to find the files that own the requested behavior. When you already know the identities, pass `--resource <kind:id>` for each one to include its incoming references and limit the output.
 2. Write a proposal outside the vault. Explain the intended behavior, list affected resources, and include verification steps and open questions. Use [the example proposal](../agents/blueprint-plan.json) and [the schema](../../schemas/blueprint-plan.schema.json).
 3. Run `graphite-cli preview-plan . <proposal.json>` and share the Markdown with the user for review before editing vault files. Open a saved copy in Typeset with `graphite-cli view <proposal.md>`.
 4. After applying an approved proposal, run the inventory again and check the changed resources, references, and diagnostics.

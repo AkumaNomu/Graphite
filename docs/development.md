@@ -6,6 +6,8 @@ To test in-place editing, open a saved Markdown file in GPUI and select **Edit t
 
 On the web host, select **Edit text** in Typeset or Atlas Skills. Enter commits the active text to the draft, Ctrl+S saves, and Escape cancels the active text edit. Compare the rendered positions before toggling and inspect the Markdown after saving a formatted link label or a table cell.
 
+Exercise focused vault discovery with `graphite-cli --json inspect-vault examples/blueprint-vault --resource component:bottom-navigation`. Confirm that `page:landing` appears in the incoming references.
+
 ## Current Workspace Surface
 
 The title bar exposes Atlas (`canvas`) and Typeset (`documents`). The shared Settings page is registered as a destination and opened by the gear in either workspace, without adding a permanent workspace tab. Legacy modules may remain for compatibility or shared rendering. The interface uses a fixed dark palette; old `appearance` settings are ignored and removed when settings are next written.
