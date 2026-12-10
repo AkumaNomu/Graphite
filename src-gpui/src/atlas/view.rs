@@ -1532,10 +1532,10 @@ impl Render for AtlasWorkspace {
             self.render_vault_header(snap, diag_items.len(), ui_scale, dens, &theme, cx);
         let tab_strip = self.render_open_tabs_strip(snap, ui_scale, &theme, cx);
         let scope_body = match &self.scope {
-            AtlasScope::Board
-            | AtlasScope::DesignSystem
-            | AtlasScope::Collection(_)
-            | AtlasScope::Resource(_) => canvas_stage.into_any_element(),
+            AtlasScope::Board | AtlasScope::Collection(_) | AtlasScope::Resource(_) => {
+                canvas_stage.into_any_element()
+            }
+            AtlasScope::DesignSystem => self.render_design_scope(snap, ui_scale, &theme, cx),
             AtlasScope::Assets => self.render_assets_scope(snap, ui_scale, &theme, cx),
             AtlasScope::Skills => self.render_skills_scope(snap, ui_scale, &theme, cx),
             AtlasScope::Settings => self.render_settings_scope(snap, ui_scale, &theme, cx),
