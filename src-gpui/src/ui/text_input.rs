@@ -261,6 +261,13 @@ impl TextInput {
         self.edit_key_down(event, window, cx, false);
     }
 
+    pub fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(callback) = self.on_submit.take() {
+            callback(&self.text, window, cx);
+            self.on_submit = Some(callback);
+        }
+    }
+
     fn edit_key_down(
         &mut self,
         event: &KeyDownEvent,
@@ -346,9 +353,8 @@ impl TextInput {
                 if self.multiline {
                     let range = self.selection_utf8();
                     self.replace_utf8_range(range, "\n", window, cx);
-                } else if let Some(cb) = self.on_submit.take() {
-                    cb(&self.text, window, cx);
-                    self.on_submit = Some(cb);
+                } else {
+                    self.submit(window, cx);
                 }
             }
             _ => {

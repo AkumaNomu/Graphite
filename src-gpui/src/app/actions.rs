@@ -442,6 +442,11 @@ pub fn register_keybindings_from_settings(settings: &AppSettings, cx: &mut App) 
         KeyBinding::new("ctrl-tab", TypesetNextTab, None),
         KeyBinding::new("ctrl-shift-tab", TypesetPreviousTab, None),
     ]);
+    cx.bind_keys([KeyBinding::new(
+        "enter",
+        crate::typeset::prose::CommitProseEdit,
+        Some("TypesetProseInput"),
+    )]);
 }
 
 #[cfg(test)]

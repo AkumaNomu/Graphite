@@ -940,7 +940,7 @@ impl TypesetWorkspace {
         }
         self.prose_mode = !self.prose_mode;
         if self.prose_mode {
-            self.set_status_notice("Click plain text to edit. Enter saves. Escape cancels.", cx);
+            self.set_status_notice("Click text to edit. Enter saves. Escape cancels.", cx);
         }
         cx.notify();
     }
@@ -2865,7 +2865,7 @@ impl Render for TypesetWorkspace {
                         .child(if tab.external_conflict {
                             "Changed on disk"
                         } else if can_edit {
-                            "Read-only · Click to edit"
+                            "Open externally"
                         } else {
                             "Read-only"
                         }),

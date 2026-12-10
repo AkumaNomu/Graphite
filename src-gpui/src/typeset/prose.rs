@@ -12,6 +12,8 @@ use crate::typeset::document_model::{Block, Inline};
 use crate::typeset::markdown::parse_markdown_to_document;
 use crate::ui::text_input::TextInput;
 
+gpui::actions!(typeset, [CommitProseEdit]);
+
 #[derive(Clone)]
 pub struct ProseTarget {
     pub block: Range<usize>,
@@ -49,7 +51,7 @@ impl ProseDraft {
             input
         });
         let focus = input.read(cx).focus_handle.clone();
-        window.focus(&focus, cx);
+        window.on_next_frame(move |window, cx| window.focus(&focus, cx));
         let subscription = cx.observe(&input, move |owner, _, cx| on_change(owner, cx));
         Self {
             target,

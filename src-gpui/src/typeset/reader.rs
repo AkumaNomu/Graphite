@@ -24,7 +24,7 @@ use crate::typeset::math::render_math_tex;
 use crate::typeset::mermaid::render_mermaid_diagram;
 use crate::typeset::playback::TracePlayer;
 use crate::typeset::plot::PlotSeries;
-use crate::typeset::prose::{BeginProseEdit, EditableProse, prose_runs, replace_prose_run};
+use crate::typeset::prose::{BeginProseEdit, CommitProseEdit, EditableProse, prose_runs, replace_prose_run};
 use crate::typeset::viz::{ParsedVizSpec, parse_viz_block, parse_viz_block_with_dir};
 use crate::ui::icons::{IconKind, render_icon};
 use crate::ui::text_input::TextInput;
@@ -2390,9 +2390,13 @@ impl gpui::RenderOnce for ProseInput {
         if let Some((_, input)) = &input {
             let focus = input.read(cx).focus_handle.clone();
             let keys = input.clone();
+            let submit = input.clone();
             element = element
                 .track_focus(&focus)
-                .key_context("TextInput")
+                .key_context("TextInput TypesetProseInput")
+                .on_action(move |_: &CommitProseEdit, window, cx| {
+                    submit.update(cx, |input, cx| input.submit(window, cx));
+                })
                 .on_key_down(move |event, window, cx| {
                     keys.update(cx, |input, cx| {
                         input.handle_rendered_key_down(event, window, cx)
