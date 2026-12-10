@@ -31,7 +31,7 @@ use crate::atlas::projection::{ProjectedGraph, project_graph};
 use crate::atlas::recovery::merge_resource_values;
 use crate::atlas::service::AtlasVaultService;
 use crate::atlas::session::{AtlasScope, AtlasSessionController, PageDisplayMode};
-use crate::atlas::skills::{SkillPreview, is_skill_resource, skill_content};
+use crate::atlas::skills::{SkillPreview, is_skill_resource, skill_content, skill_content_field};
 use crate::atlas::viewport::Viewport;
 use crate::platform::dialogs::{DialogOutcome, pick_folder, pick_open_file};
 use crate::typeset::prose::{ProseDraft, ProseHit, ProseTarget};
@@ -2700,7 +2700,7 @@ impl AtlasWorkspace {
         match self.service.apply_resource_patch(
             &snapshot.handle,
             &identity,
-            serde_json::json!({ "content": text }),
+            serde_json::json!({ (skill_content_field(base)): text }),
             &base.fingerprint,
             Some(base.value.clone()),
         ) {
