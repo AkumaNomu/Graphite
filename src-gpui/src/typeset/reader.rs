@@ -25,7 +25,7 @@ use crate::typeset::mermaid::render_mermaid_diagram;
 use crate::typeset::playback::TracePlayer;
 use crate::typeset::plot::PlotSeries;
 use crate::typeset::prose::{
-    BeginProseEdit, CommitProseEdit, EditableProse, ProseContext, prose_runs, replace_prose_run,
+    BeginProseEdit, CommitProseEdit, EditableProse, ProseContext, ProseInteraction, prose_runs, replace_prose_run,
 };
 use crate::typeset::viz::{ParsedVizSpec, parse_viz_block, parse_viz_block_with_dir};
 use crate::ui::icons::{IconKind, render_icon};
@@ -2349,7 +2349,7 @@ fn render_prose(
                 (
                     source_range.clone(),
                     context,
-                    runs.into_iter().map(str::to_owned).collect(),
+                    runs.into_iter().map(|text| text.map(str::to_owned)).collect(),
                     Arc::clone(begin),
                 )
             }),
@@ -2382,6 +2382,7 @@ fn collect_prose_links<'a>(
     for inline in inlines {
         match inline {
             Inline::Text(text) => *offset += text.len(),
+            Inline::SoftBreak | Inline::HardBreak => *offset += 1,
             Inline::Strong(children)
             | Inline::Emphasis(children)
             | Inline::Strikethrough(children) => {
@@ -2405,7 +2406,7 @@ fn collect_prose_links<'a>(
 struct ProseInput {
     input: Option<(usize, gpui::Entity<TextInput>)>,
     inlines: Vec<Inline>,
-    begin: Option<(Range<usize>, ProseContext, Vec<String>, Arc<BeginProseEdit>)>,
+    begin: Option<ProseInteraction>,
     link_id: SharedString,
     links: Vec<(Range<usize>, String)>,
     open_link: Option<Arc<OpenReaderLink>>,
@@ -2445,8 +2446,14 @@ impl gpui::RenderOnce for ProseInput {
             &mut runs,
         );
         let input = self.input.and_then(|(run, input)| {
-            let start = runs.iter().take(run).map(|run| run.len).sum::<usize>();
-            let span = start..start + runs.get(run)?.len;
+            let (_, _, text_runs, _) = self.begin.as_ref()?;
+            let (display_index, _) = text_runs
+                .iter()
+                .enumerate()
+                .filter(|(_, text)| text.is_some())
+                .nth(run)?;
+            let start = runs.iter().take(display_index).map(|run| run.len).sum::<usize>();
+            let span = start..start + runs.get(display_index)?.len;
             Some((span, input))
         });
         let styled = StyledText::new(SharedString::from(text)).with_runs(runs);
