@@ -15,7 +15,10 @@ pub enum AtlasScope {
 
 impl AtlasScope {
     pub fn shows_board(&self) -> bool {
-        matches!(self, Self::Board | Self::Collection(_) | Self::Resource(_))
+        matches!(
+            self,
+            Self::Board | Self::Collection(_) | Self::Resource(_) | Self::DesignSystem
+        )
     }
 }
 

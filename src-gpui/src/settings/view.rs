@@ -955,7 +955,8 @@ impl Render for SettingsWorkspace {
                                                         let r = this.prefs.set_typography(
                                                             TypesetTypographyPatch {
                                                                 font_family: Some(
-                                                                    DEFAULT_TYPESET_FONT_FAMILY.to_string(),
+                                                                    DEFAULT_TYPESET_FONT_FAMILY
+                                                                        .to_string(),
                                                                 ),
                                                                 ..Default::default()
                                                             },

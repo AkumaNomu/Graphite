@@ -182,7 +182,10 @@ impl GraphiteShell {
                     allow_close = false;
                     return;
                 }
-                if !shell.typeset.update(cx, |typeset, cx| typeset.save_prose(cx)) {
+                if !shell
+                    .typeset
+                    .update(cx, |typeset, cx| typeset.save_prose(cx))
+                {
                     allow_close = false;
                     return;
                 }
@@ -384,7 +387,10 @@ impl GraphiteShell {
             self.show_toast("Please wait for the board to finish saving", cx);
             return;
         }
-        if !self.typeset.update(cx, |typeset, cx| typeset.save_prose(cx)) {
+        if !self
+            .typeset
+            .update(cx, |typeset, cx| typeset.save_prose(cx))
+        {
             return;
         }
         let geom = geometry_from_gpui_window(window);
@@ -622,7 +628,10 @@ impl GraphiteShell {
                         self.show_toast("Please wait for the board to finish saving", cx);
                         continue;
                     }
-                    if !self.typeset.update(cx, |typeset, cx| typeset.save_prose(cx)) {
+                    if !self
+                        .typeset
+                        .update(cx, |typeset, cx| typeset.save_prose(cx))
+                    {
                         continue;
                     }
                     let geom = geometry_from_gpui_window(window);
@@ -944,7 +953,8 @@ impl Render for GraphiteShell {
                     this.atlas.update(cx, |at, cx| at.save_resource_edit(cx));
                     this.drain_pending_saves(cx);
                 } else if this.active_workspace == Workspace::Typeset {
-                    this.typeset.update(cx, |typeset, cx| typeset.save_prose(cx));
+                    this.typeset
+                        .update(cx, |typeset, cx| typeset.save_prose(cx));
                 }
             }))
             .on_action(cx.listener(|this, _: &AtlasSelectTool, _, cx| {
@@ -1148,7 +1158,10 @@ impl Render for GraphiteShell {
                     this.show_toast("Please wait for the board to finish saving", cx);
                     return;
                 }
-                if !this.typeset.update(cx, |typeset, cx| typeset.save_prose(cx)) {
+                if !this
+                    .typeset
+                    .update(cx, |typeset, cx| typeset.save_prose(cx))
+                {
                     return;
                 }
                 let geom = geometry_from_gpui_window(window);

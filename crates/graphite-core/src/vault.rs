@@ -5239,10 +5239,11 @@ pub fn inspect_vault(requested_root: &Path) -> Result<VaultInventory, AppError> 
 }
 
 fn read_vault_manifest(root: &Path) -> Result<VaultManifest, AppError> {
-    let raw = fs::read_to_string(root.join(MANIFEST_FILE)).map_err(|err| AppError::Application {
-        code: "VAULT_MANIFEST_MISSING",
-        message: format!("could not read graphite.json: {err}"),
-    })?;
+    let raw =
+        fs::read_to_string(root.join(MANIFEST_FILE)).map_err(|err| AppError::Application {
+            code: "VAULT_MANIFEST_MISSING",
+            message: format!("could not read graphite.json: {err}"),
+        })?;
     let manifest = serde_json::from_str(&raw).map_err(|err| AppError::Application {
         code: "VAULT_MANIFEST_INVALID",
         message: format!("graphite.json is invalid: {err}"),
@@ -7415,7 +7416,8 @@ mod tests {
 
     #[test]
     fn opens_representative_sample_vault_from_ordinary_files() {
-        let source = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/blueprint-vault");
+        let source =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/blueprint-vault");
         let root = temp_dir("sample_open");
         copy_directory_tree(&source, &root).unwrap();
         let editor_state = root.join(".graphite");
@@ -7447,7 +7449,8 @@ mod tests {
 
     #[test]
     fn copied_vault_rebuilds_resources_and_graph_after_editor_state_is_removed() {
-        let source = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/blueprint-vault");
+        let source =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/blueprint-vault");
         let root = temp_dir("portable_copy");
         copy_directory_tree(&source, &root).unwrap();
         let service = VaultService::default();

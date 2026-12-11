@@ -371,7 +371,8 @@ impl AtlasWorkspace {
         .detach();
         cx.observe(&ws.component_picker_search, |_, _, cx| cx.notify())
             .detach();
-        cx.observe(&ws.skill_editor_input, |_, _, cx| cx.notify()).detach();
+        cx.observe(&ws.skill_editor_input, |_, _, cx| cx.notify())
+            .detach();
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor()
@@ -1891,7 +1892,8 @@ impl AtlasWorkspace {
 
     pub fn create_resource_of_kind(&mut self, kind: &str, raw_name: &str, cx: &mut Context<Self>) {
         if kind == "documentation" && self.skill_draft_dirty(cx) {
-            self.layer_error = Some("Save or discard the skill draft before creating another.".into());
+            self.layer_error =
+                Some("Save or discard the skill draft before creating another.".into());
             cx.notify();
             return;
         }

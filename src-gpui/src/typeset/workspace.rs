@@ -1289,6 +1289,45 @@ impl TypesetWorkspace {
         }
     }
 
+    fn launch_file_externally(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        let preferred_editor = self
+            .state
+            .storage
+            .settings
+            .get()
+            .unwrap_or_default()
+            .preferred_editor_path;
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { open_file_externally(&path, preferred_editor.as_deref()) })
+                .await;
+            if let Err(error) = result {
+                let _ = this.update(cx, |workspace, cx| {
+                    workspace.error = Some(error.to_string());
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn launch_external_url(&mut self, url: String, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { open_external_url(&url) })
+                .await;
+            if let Err(error) = result {
+                let _ = this.update(cx, |workspace, cx| {
+                    workspace.error = Some(error.to_string());
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
     fn handle_reader_link(&mut self, href: &str, cx: &mut Context<Self>) {
         match classify_link(href) {
             LinkClassification::Anchor => {
@@ -1308,10 +1347,7 @@ impl TypesetWorkspace {
                 }
             }
             LinkClassification::ExternalHttp | LinkClassification::Mailto => {
-                if let Err(err) = open_external_url(href) {
-                    self.error = Some(err.to_string());
-                    cx.notify();
-                }
+                self.launch_external_url(href.to_string(), cx);
             }
             LinkClassification::Blocked => {}
         }
@@ -1472,7 +1508,11 @@ impl TypesetWorkspace {
                         cx.notify();
                     }
                 }
-                PdfWorkerResponse::SearchResults { generation, query, pages } => {
+                PdfWorkerResponse::SearchResults {
+                    generation,
+                    query,
+                    pages,
+                } => {
                     if let Some(pdf) = &mut self.pdf_state
                         && pdf.generation == generation
                         && pdf.accept_search_results(&query, pages)
@@ -2145,9 +2185,9 @@ impl Render for TypesetWorkspace {
                                                         ui_scale,
                                                     )
                                                     .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                                                        h_ext.update(cx, |ws, _| {
+                                                        h_ext.update(cx, |ws, cx| {
                                                             if let Some(p) = ws.active_tab().and_then(|t| t.path.clone()) {
-                                                                let _ = open_file_externally(&p, None);
+                                                                ws.launch_file_externally(p, cx);
                                                             }
                                                         });
                                                     }),
@@ -2660,16 +2700,8 @@ impl Render for TypesetWorkspace {
                                             "reveal" => reveal_file(&path),
                                             "copy" => write_text(&path.display().to_string()),
                                             "external" => {
-                                                let settings = ws
-                                                    .state
-                                                    .storage
-                                                    .settings
-                                                    .get()
-                                                    .unwrap_or_default();
-                                                open_file_externally(
-                                                    &path,
-                                                    settings.preferred_editor_path.as_deref(),
-                                                )
+                                                ws.launch_file_externally(path.clone(), cx);
+                                                Ok(())
                                             }
                                             _ => match build_and_record_standalone_viewer(
                                                 &ws.state.storage.db,
@@ -2998,15 +3030,7 @@ impl Render for TypesetWorkspace {
                                         if let Some(path) =
                                             ws.active_tab().and_then(|tab| tab.path.clone())
                                         {
-                                            let settings =
-                                                ws.state.storage.settings.get().unwrap_or_default();
-                                            if let Err(err) = open_file_externally(
-                                                &path,
-                                                settings.preferred_editor_path.as_deref(),
-                                            ) {
-                                                ws.error = Some(err.to_string());
-                                            }
-                                            cx.notify();
+                                            ws.launch_file_externally(path, cx);
                                         }
                                     });
                                 })

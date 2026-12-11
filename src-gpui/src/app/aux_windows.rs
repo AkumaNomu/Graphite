@@ -434,11 +434,17 @@ impl Render for StandaloneViewerWindow {
                                 )
                                 .on_mouse_down(
                                     MouseButton::Left,
-                                    move |_, _, _| {
-                                        let _ = open_file_externally(
-                                            Path::new(&doc_path),
-                                            preferred_editor.as_deref(),
-                                        );
+                                    move |_, _, cx| {
+                                        let path = doc_path.clone();
+                                        let preferred_editor = preferred_editor.clone();
+                                        cx.background_executor()
+                                            .spawn(async move {
+                                                let _ = open_file_externally(
+                                                    Path::new(&path),
+                                                    preferred_editor.as_deref(),
+                                                );
+                                            })
+                                            .detach();
                                     },
                                 ),
                             ),

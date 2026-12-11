@@ -13,9 +13,6 @@ use graphite_core::vault::VaultBoardPreferences;
 use crate::app::theme::{GraphiteTheme, RAIL_WIDTH_PX, density_scale, scale_px};
 use crate::atlas::canvas_element::render_board_canvas;
 use crate::atlas::component_editor::ComponentEditorTab;
-use crate::atlas::design::{
-    collect_token_map, design_color, design_preview_fields, is_design_resource, resolve_token_value, token_alias,
-};
 use crate::atlas::diagnostics::{DiagnosticSeverity, collect_atlas_diagnostics};
 use crate::atlas::gestures::ActiveGesture;
 use crate::atlas::inspector::{InspectorContext, render_inspector_panel};
@@ -159,7 +156,6 @@ impl Render for AtlasWorkspace {
             .and_then(|id| snap.resources.iter().find(|r| &r.identity == id));
 
         let diag_items = collect_atlas_diagnostics(snap);
-        let diags = &snap.diagnostics;
 
         let rail_w_px = f32::from(scale_px(sidebar_w, ui_scale));
         let left_rail_overlay = if !self.scope.shows_board() {
@@ -1622,7 +1618,7 @@ impl Render for AtlasWorkspace {
             AtlasScope::Board | AtlasScope::Collection(_) | AtlasScope::Resource(_) => {
                 canvas_stage.into_any_element()
             }
-            AtlasScope::DesignSystem => self.render_design_scope(snap, ui_scale, &theme, cx),
+            AtlasScope::DesignSystem => canvas_stage.into_any_element(),
             AtlasScope::Assets => self.render_assets_scope(snap, ui_scale, &theme, cx),
             AtlasScope::Skills => self.render_skills_scope(snap, ui_scale, &theme, cx),
             AtlasScope::Settings => self.render_settings_scope(snap, ui_scale, &theme, cx),
@@ -1653,10 +1649,9 @@ impl Render for AtlasWorkspace {
                     .flex()
                     .child(scope_body)
                     .when_some(inspector, |el, insp| el.child(insp))
-                    .when(
-                        self.scope.shows_board(),
-                        |el| el.child(toolbar).child(zoom_toolbar),
-                    )
+                    .when(self.scope.shows_board(), |el| {
+                        el.child(toolbar).child(zoom_toolbar)
+                    })
                     .when_some(multi_select_bar, |el, bar| el.child(bar))
                     .when_some(left_rail_overlay, |el, rail| el.child(rail)),
             )
@@ -1842,9 +1837,20 @@ impl AtlasWorkspace {
                             .flex()
                             .items_center()
                             .gap(scale_px(4.0, ui_scale))
-                            .child(render_icon(IconKind::Plus, scale_px(12.0, ui_scale), theme.accent_contrast))
+                            .child(render_icon(
+                                IconKind::Plus,
+                                scale_px(12.0, ui_scale),
+                                theme.accent_contrast,
+                            ))
                             .child("New")
                             .on_click(cx.listener(|this, _, _, cx| {
+                                this.quick_create_kind =
+                                    if this.scope == AtlasScope::DesignSystem {
+                                        "token"
+                                    } else {
+                                        "page"
+                                    }
+                                    .to_string();
                                 this.quick_create_open = true;
                                 this.quick_create_error = None;
                                 cx.notify();
@@ -2070,148 +2076,6 @@ impl AtlasWorkspace {
                 )
                 .into_any_element(),
         )
-    }
-
-    fn render_design_scope(
-        &self,
-        snap: &graphite_core::vault::VaultSnapshot,
-        ui_scale: u32,
-        theme: &GraphiteTheme,
-        cx: &mut Context<Self>,
-    ) -> gpui::AnyElement {
-        let tokens = collect_token_map(&snap.resources);
-        let mut resources: Vec<_> = snap
-            .resources
-            .iter()
-            .filter(|r| is_design_resource(r))
-            .collect();
-        resources.sort_by_key(|r| r.kind != "theme");
-
-        div()
-            .id("atlas-design-scope")
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .bg(theme.bg_canvas)
-            .p(scale_px(20.0, ui_scale))
-            .overflow_y_scroll()
-            .flex()
-            .flex_col()
-            .gap(scale_px(10.0, ui_scale))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .text_size(scale_px(18.0, ui_scale))
-                            .text_color(theme.text_primary)
-                            .child("Design system"),
-                    )
-                    .child(div().flex().gap(scale_px(8.0, ui_scale)).children(
-                        [("theme", "New theme"), ("token", "New token")].map(|(kind, label)| {
-                            crate::ui::controls::action_button(
-                                gpui::SharedString::from(format!("design-new-{kind}")),
-                                label,
-                                crate::ui::controls::ButtonVariant::Secondary,
-                                crate::ui::controls::ButtonSize::Sm,
-                                false,
-                                theme,
-                                ui_scale,
-                            )
-                            .on_click(cx.listener(
-                                move |this, _, window, cx| {
-                                    this.quick_create_kind = kind.into();
-                                    this.quick_create_name
-                                        .update(cx, |input, cx| input.set_text("", cx));
-                                    this.quick_create_error = None;
-                                    this.quick_create_open = true;
-                                    let focus =
-                                        this.quick_create_name.read(cx).focus_handle.clone();
-                                    window.focus(&focus, cx);
-                                    cx.notify();
-                                },
-                            ))
-                        }),
-                    )),
-            )
-            .when(resources.is_empty(), |el| {
-                el.child(
-                    div()
-                        .text_color(theme.text_muted)
-                        .child("No themes or tokens in this vault."),
-                )
-            })
-            .children(resources.into_iter().map(|resource| {
-                let identity = resource.identity.clone();
-                div()
-                    .id(gpui::SharedString::from(format!("design-{identity}")))
-                    .p(scale_px(12.0, ui_scale))
-                    .rounded(px(6.0))
-                    .border_1()
-                    .border_color(theme.border_subtle)
-                    .bg(theme.bg_surface)
-                    .hover(|style| style.bg(theme.bg_elevated))
-                    .cursor_pointer()
-                    .flex()
-                    .flex_col()
-                    .gap(scale_px(5.0, ui_scale))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.select_and_focus_resource(&identity, true, cx);
-                    }))
-                    .child(
-                        div()
-                            .text_size(scale_px(14.0, ui_scale))
-                            .text_color(theme.text_primary)
-                            .child(resource.name.clone()),
-                    )
-                    .child(
-                        div()
-                            .text_size(scale_px(11.0, ui_scale))
-                            .text_color(theme.text_muted)
-                            .child(resource.identity.clone()),
-                    )
-                    .children(
-                        design_preview_fields(resource)
-                            .into_iter()
-                            .map(|(label, value)| {
-                                let alias = if label == "alias" { token_alias(value) } else { None };
-                                let text = alias.unwrap_or_else(|| match value {
-                                    serde_json::Value::String(text) => text.clone(),
-                                    serde_json::Value::Array(items) => {
-                                        format!("{} items", items.len())
-                                    }
-                                    serde_json::Value::Object(fields) => {
-                                        format!("{} fields", fields.len())
-                                    }
-                                    value => value.to_string(),
-                                });
-                                let resolved = resolve_token_value(&text, &tokens).ok();
-                                let swatch = resolved.as_deref().and_then(design_color);
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(scale_px(8.0, ui_scale))
-                                    .text_size(scale_px(12.0, ui_scale))
-                                    .child(
-                                        div().text_color(theme.text_muted).child(label.to_owned()),
-                                    )
-                                    .when_some(swatch, |el, color| {
-                                        el.child(
-                                            div()
-                                                .size(px(14.0))
-                                                .rounded(px(3.0))
-                                                .border_1()
-                                                .border_color(theme.border_strong)
-                                                .bg(gpui::rgb(color)),
-                                        )
-                                    })
-                                    .child(div().text_color(theme.text_secondary).child(text))
-                            }),
-                    )
-            }))
-            .into_any_element()
     }
 
     fn render_assets_scope(
@@ -2839,15 +2703,16 @@ impl AtlasWorkspace {
                                         .flex()
                                         .items_center()
                                         .gap(scale_px(6.0, ui_scale))
-                                        .child(
-                                            div().w(scale_px(12.0, ui_scale)).when(active, |el| {
+                                        .child(div().w(scale_px(12.0, ui_scale)).when(
+                                            active,
+                                            |el| {
                                                 el.child(render_icon(
                                                     IconKind::Check,
                                                     scale_px(12.0, ui_scale),
                                                     theme.accent_hover,
                                                 ))
-                                            }),
-                                        )
+                                            },
+                                        ))
                                         .child(res.name.clone())
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.set_entry_page(&id, cx)

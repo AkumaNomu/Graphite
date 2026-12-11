@@ -24,7 +24,10 @@ use crate::typeset::math::render_math_tex;
 use crate::typeset::mermaid::render_mermaid_diagram;
 use crate::typeset::playback::TracePlayer;
 use crate::typeset::plot::PlotSeries;
-use crate::typeset::prose::{BeginProseEdit, CommitProseEdit, EditableProse, ProseContext, ProseInteraction, ProseRun, prose_runs, replace_prose_run};
+use crate::typeset::prose::{
+    BeginProseEdit, CommitProseEdit, EditableProse, ProseContext, ProseInteraction, ProseRun,
+    prose_runs, replace_prose_run,
+};
 use crate::typeset::viz::{ParsedVizSpec, parse_viz_block, parse_viz_block_with_dir};
 use crate::ui::icons::{IconKind, render_icon};
 use crate::ui::text_input::TextInput;
@@ -54,7 +57,6 @@ pub enum TraceAction {
     CycleSpeed,
     SetStep(usize),
 }
-
 
 #[derive(Clone)]
 pub struct ReaderCallbacks {
@@ -161,7 +163,9 @@ impl TypesetDocumentCache {
             Block::List { items, .. } => items.iter().any(|it| has_ref(&it.inlines, label)),
             Block::Table { headers, rows, .. } => {
                 headers.iter().any(|h| has_ref(&h.inlines, label))
-                    || rows.iter().any(|r| r.iter().any(|c| has_ref(&c.inlines, label)))
+                    || rows
+                        .iter()
+                        .any(|r| r.iter().any(|c| has_ref(&c.inlines, label)))
             }
             _ => false,
         })
@@ -227,7 +231,11 @@ impl TypesetDocumentCache {
                                             cb(bix, window, cx);
                                         }
                                     })
-                                    .child(render_icon(IconKind::Undo, scale_px(12.0, ui_scale), rgb(READER_LINK).into())),
+                                    .child(render_icon(
+                                        IconKind::Undo,
+                                        scale_px(12.0, ui_scale),
+                                        rgb(READER_LINK).into(),
+                                    )),
                             )
                         }),
                 );
@@ -580,7 +588,12 @@ pub fn render_document_blocks(
         data_images,
     };
     render_document_blocks_cached(
-        &cache, width_pref, typography, ui_scale, theme, &ReaderCallbacks::default(),
+        &cache,
+        width_pref,
+        typography,
+        ui_scale,
+        theme,
+        &ReaderCallbacks::default(),
     )
 }
 
@@ -780,7 +793,12 @@ fn render_block(
     let lh = gpui::relative(typography.line_height as f32);
     let font_fam = typography.font_family.as_str();
     match block {
-        Block::Heading { level, inlines, source_range, .. } => {
+        Block::Heading {
+            level,
+            inlines,
+            source_range,
+            ..
+        } => {
             let (scale, top_pad, bot_pad) = match level {
                 1 => (1.85, 4.0, 8.0),
                 2 => (1.42, 22.0, 4.0),
@@ -807,7 +825,10 @@ fn render_block(
                 ))
                 .into_any_element()
         }
-        Block::Paragraph { inlines, source_range } => {
+        Block::Paragraph {
+            inlines,
+            source_range,
+        } => {
             if inlines.len() == 1
                 && let Inline::Image { alt, src } = &inlines[0]
             {
@@ -886,7 +907,9 @@ fn render_block(
                     )
                 })
                 .children(blocks.iter().map(|b| {
-                    render_block(b, block_ix, cache, base_font, typography, theme, ui_scale, callbacks)
+                    render_block(
+                        b, block_ix, cache, base_font, typography, theme, ui_scale, callbacks,
+                    )
                 }))
                 .into_any_element()
         }
@@ -2456,7 +2479,11 @@ impl gpui::RenderOnce for ProseInput {
                 .enumerate()
                 .filter(|(_, run)| run.text().is_some())
                 .nth(run)?;
-            let start = runs.iter().take(display_index).map(|run| run.len).sum::<usize>();
+            let start = runs
+                .iter()
+                .take(display_index)
+                .map(|run| run.len)
+                .sum::<usize>();
             let span = start..start + runs.get(display_index)?.len;
             Some((span, input))
         });
@@ -2464,10 +2491,12 @@ impl gpui::RenderOnce for ProseInput {
         if self.begin.is_none() {
             if let Some(open_link) = self.open_link.filter(|_| !self.links.is_empty()) {
                 let (ranges, destinations): (Vec<_>, Vec<_>) = self.links.into_iter().unzip();
-                return div().child(gpui::InteractiveText::new(self.link_id, styled).on_click(
-                    ranges,
-                    move |index, window, cx| open_link(destinations[index].clone(), window, cx),
-                ));
+                return div().child(
+                    gpui::InteractiveText::new(self.link_id, styled)
+                        .on_click(ranges, move |index, window, cx| {
+                            open_link(destinations[index].clone(), window, cx)
+                        }),
+                );
             }
             return div().child(styled);
         }
@@ -2805,7 +2834,8 @@ impl gpui::Element for SelectableStyledText {
         window: &mut gpui::Window,
         cx: &mut gpui::App,
     ) -> Self::PrepaintState {
-        self.styled.prepaint(None, None, bounds, &mut (), window, cx);
+        self.styled
+            .prepaint(None, None, bounds, &mut (), window, cx);
     }
 
     fn paint(
@@ -2827,9 +2857,10 @@ impl gpui::Element for SelectableStyledText {
             let end = sel.anchor.max(sel.head);
             if start < end {
                 let lh = layout.line_height();
-                if let (Some(p0), Some(p1)) =
-                    (layout.position_for_index(start), layout.position_for_index(end))
-                {
+                if let (Some(p0), Some(p1)) = (
+                    layout.position_for_index(start),
+                    layout.position_for_index(end),
+                ) {
                     let sel_bg = hsla(0.99, 0.45, 0.50, 0.28);
                     let row_tol = f32::from(lh) * 0.4;
                     if (f32::from(p0.y) - f32::from(p1.y)).abs() <= row_tol {
@@ -2871,7 +2902,8 @@ impl gpui::Element for SelectableStyledText {
             }
         }
 
-        self.styled.paint(None, None, bounds, &mut (), &mut (), window, cx);
+        self.styled
+            .paint(None, None, bounds, &mut (), &mut (), window, cx);
 
         let id = self.id;
         let text_down = self.text.clone();
@@ -2894,7 +2926,9 @@ impl gpui::Element for SelectableStyledText {
                     window.refresh();
                 }
             } else if let Ok(mut guard) = active_text_selection().lock()
-                && guard.as_ref().is_some_and(|sel| sel.id == id && !sel.dragging)
+                && guard
+                    .as_ref()
+                    .is_some_and(|sel| sel.id == id && !sel.dragging)
             {
                 *guard = None;
                 window.refresh();

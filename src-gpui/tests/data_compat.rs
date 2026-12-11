@@ -25,12 +25,12 @@ fn temp_profile(name: &str) -> (PathBuf, AppDirectories) {
 }
 
 #[test]
-fn tauri_and_gpui_share_sqlite_settings_and_ui_preferences_roundtrip() {
+fn legacy_profile_settings_and_workspace_session_remain_readable_in_gpui() {
     let (root, dirs) = temp_profile("roundtrip");
 
-    // 1. Simulate Tauri bridge startup: initialize core, import legacy browser preferences.
+    // 1. Import preferences from the retired browser host into the shared native profile.
     {
-        let state = initialize(dirs.clone()).expect("tauri-side init");
+        let state = initialize(dirs.clone()).expect("legacy profile init");
         let snap = state.storage.ui_preferences.snapshot().unwrap();
         assert!(snap.import_available);
 
@@ -88,9 +88,9 @@ fn tauri_and_gpui_share_sqlite_settings_and_ui_preferences_roundtrip() {
             .unwrap();
     }
 
-    // 3. Simulate Tauri rollback: reads GPUI's updated 120% UI scale.
+    // 3. A later native startup reads GPUI's updated 120% UI scale.
     {
-        let state = initialize(dirs).expect("rollback init");
+        let state = initialize(dirs).expect("restart init");
         let snap = state.storage.ui_preferences.snapshot().unwrap();
         assert_eq!(snap.preferences.ui_scale, 120);
         assert_eq!(snap.preferences.document_width, DocumentWidth::Wide);

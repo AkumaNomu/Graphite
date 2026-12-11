@@ -1,10 +1,10 @@
 use std::collections::HashSet;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 
 use gpui::{
     AnyElement, App, BorderStyle, Bounds, Corners, Edges, Font, FontWeight, Hsla, IntoElement,
-    PathBuilder, Pixels, Point, RenderImage, SharedString, Styled, TextAlign, TextRun, Window,
-    canvas, hsla, px, quad, size,
+    PathBuilder, Pixels, Point, SharedString, Styled, TextAlign, TextRun, Window, canvas, hsla, px,
+    quad, size,
 };
 
 use crate::app::theme::GraphiteTheme;

@@ -225,7 +225,10 @@ mod tests {
         );
         let partial = BTreeMap::from([("open_settings".to_string(), String::new())]);
         assert_eq!(clean_shortcut_overrides(&partial), partial);
-        assert_eq!(effective_drafts_from_settings(&partial)["open_settings"], "");
+        assert_eq!(
+            effective_drafts_from_settings(&partial)["open_settings"],
+            ""
+        );
     }
 
     #[test]

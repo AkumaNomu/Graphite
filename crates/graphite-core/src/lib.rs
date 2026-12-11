@@ -48,4 +48,3 @@ pub fn initialize(dirs: AppDirectories) -> Result<AppState, AppError> {
 
     Ok(AppState::new(storage))
 }
-

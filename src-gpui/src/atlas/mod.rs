@@ -5,6 +5,7 @@ pub mod canvas_element;
 pub mod cards;
 pub mod component_editor;
 pub mod composition;
+#[cfg(test)]
 pub mod design;
 pub mod diagnostics;
 pub mod frames;

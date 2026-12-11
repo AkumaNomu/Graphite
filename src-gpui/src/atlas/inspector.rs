@@ -58,7 +58,12 @@ fn inline_field(
                     .flex()
                     .items_center()
                     .gap(px(4.0))
-                    .child(div().flex_1().min_w_0().child(render_input_box(&ctx.inline_input, theme)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(render_input_box(&ctx.inline_input, theme)),
+                    )
                     .child(
                         div()
                             .id(SharedString::from(format!("{id}-save")))
