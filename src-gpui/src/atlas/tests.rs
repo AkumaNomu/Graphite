@@ -7,7 +7,7 @@ mod tests {
     use graphite_core::initialize;
     use graphite_core::vault::{VaultBoard, VaultBoardPreferences};
 
-    use crate::atlas::arrange::compute_grid_arrangement;
+    use crate::atlas::arrange::compute_board_arrangement;
     use crate::atlas::assets::rasterize_safe_svg;
     use crate::atlas::board::BoardScene;
     use crate::atlas::composition::{
@@ -76,9 +76,32 @@ mod tests {
             &VaultBoardPreferences::default(),
             &selected,
         );
-        assert!(components.wires.iter().any(
-            |wire| wire.from_identity == "page:home" && wire.to_identity == "component:top-bar"
-        ));
+        // Shared global chrome (e.g. Top Bar) is pulled into the Global Layout container
+        // and shown as compact badges on pages rather than spawning crossing wires.
+        let top_bar_card = components
+            .cards
+            .iter()
+            .find(|c| c.identity == "component:top-bar")
+            .expect("top-bar component card");
+        assert!(top_bar_card.is_global);
+        assert!(components.frames.iter().any(|f| f.id == "__global-layout"));
+        let home_card = components
+            .cards
+            .iter()
+            .find(|c| c.identity == "page:home")
+            .expect("home page card");
+        assert!(
+            home_card
+                .global_badges
+                .iter()
+                .any(|b| b == &top_bar_card.title)
+        );
+        assert!(
+            !components
+                .wires
+                .iter()
+                .any(|wire| wire.to_identity == "component:top-bar")
+        );
 
         let hidden = project_graph(
             &snap,
@@ -199,12 +222,13 @@ mod tests {
             assert_eq!(full.geometry, reused.geometry);
         }
         let dragged_wire = &drag_scene.wires[0];
-        assert!((dragged_wire.geometry.start_x - wire.geometry.start_x - 40.0).abs() < 0.001);
-        assert!((dragged_wire.geometry.start_y - wire.geometry.start_y - 20.0).abs() < 0.001);
+        assert!((dragged_wire.geometry.start().0 - wire.geometry.start().0 - 40.0).abs() < 0.001);
+        assert!((dragged_wire.geometry.start().1 - wire.geometry.start().1 - 20.0).abs() < 0.001);
         let restored_scene = BoardScene::from_projection(&proj, &Default::default());
         assert_eq!(restored_scene.cards, scene.cards);
 
-        let arranged: VaultBoard = compute_grid_arrangement(&scene.cards, &[], board);
+        let arranged: VaultBoard =
+            compute_board_arrangement(&scene.cards, &[], board, &[], &[], None);
         assert!(!arranged.positions.is_empty());
 
         let _ = fs::remove_dir_all(&temp_root);
@@ -374,5 +398,140 @@ mod tests {
         let diags = crate::atlas::diagnostics::collect_atlas_diagnostics(&snap);
         assert!(diags.len() >= 2);
         assert_eq!(diags[0].staged_operation_id.as_deref(), Some("op-1"));
+    }
+
+    #[test]
+    fn parent_trigger_elements_collect_parent_and_nested_components() {
+        let make_res = |kind: &str, id: &str, name: &str, value: serde_json::Value| {
+            graphite_core::vault::VaultResource {
+                identity: format!("{kind}:{id}"),
+                kind: kind.into(),
+                id: id.into(),
+                name: name.into(),
+                relative_path: format!("{id}.json"),
+                fingerprint: "fp".into(),
+                stale: false,
+                references: Vec::new(),
+                value,
+            }
+        };
+
+        let parent = make_res(
+            "page",
+            "profile",
+            "Profile",
+            serde_json::json!({
+                "kind": "page",
+                "id": "profile",
+                "name": "Profile",
+                "children": [
+                    {
+                        "id": "inst-top-bar",
+                        "name": "Top Bar",
+                        "component": { "kind": "component", "id": "top-bar" }
+                    },
+                    {
+                        "id": "inst-save-btn",
+                        "name": "Save",
+                        "type": "button"
+                    }
+                ]
+            }),
+        );
+        let top_bar = make_res(
+            "component",
+            "top-bar",
+            "Top Bar",
+            serde_json::json!({
+                "kind": "component",
+                "id": "top-bar",
+                "name": "Top Bar",
+                "children": [
+                    { "id": "brand-text", "type": "text", "props": { "text": "LP" } },
+                    { "id": "admin-btn", "name": "Admin", "type": "iconButton" },
+                    {
+                        "id": "inst-search",
+                        "name": "Search",
+                        "component": { "kind": "component", "id": "search-button" }
+                    }
+                ]
+            }),
+        );
+        let search_btn = make_res(
+            "component",
+            "search-button",
+            "Search Button",
+            serde_json::json!({
+                "kind": "component",
+                "id": "search-button",
+                "name": "Search Button",
+                "children": [
+                    {
+                        "id": "cycle-back",
+                        "component": { "kind": "component", "id": "top-bar" }
+                    }
+                ]
+            }),
+        );
+        let resources = vec![parent.clone(), top_bar, search_btn];
+        let collected =
+            crate::atlas::inspector::collect_parent_trigger_elements(&parent, &resources);
+        let names: Vec<&str> = collected.iter().map(|c| c.name.as_str()).collect();
+        assert!(names.contains(&"Save"));
+        assert!(names.contains(&"Admin"));
+        assert!(names.contains(&"Top Bar"));
+        assert!(names.contains(&"Search"));
+        assert!(
+            !names.contains(&"LP"),
+            "plain text inside nested component should be skipped"
+        );
+
+        let admin = collected.iter().find(|c| c.name == "Admin").unwrap();
+        assert_eq!(admin.kind_label, "Top Bar · iconButton");
+        let search = collected.iter().find(|c| c.name == "Search").unwrap();
+        assert_eq!(
+            search.component_identity.as_deref(),
+            Some("component:search-button")
+        );
+        assert_eq!(search.kind_label, "Top Bar · component");
+
+        // Wire labels should not double-prefix legacy "Click '...'" labels.
+        let state_page_new = make_res(
+            "page",
+            "profile-search",
+            "Profile (Search)",
+            serde_json::json!({
+                "kind": "page",
+                "id": "profile-search",
+                "name": "Profile (Search)",
+                "stateOf": {
+                    "page": "page:profile",
+                    "trigger": "action",
+                    "label": "Search",
+                    "component": "component:search-button"
+                }
+            }),
+        );
+        let state_page_legacy = make_res(
+            "page",
+            "profile-edit",
+            "Profile (Edit)",
+            serde_json::json!({
+                "kind": "page",
+                "id": "profile-edit",
+                "name": "Profile (Edit)",
+                "stateOf": {
+                    "page": "page:profile",
+                    "trigger": "action",
+                    "label": "Click 'Edit'"
+                }
+            }),
+        );
+        let pages = [&parent, &state_page_new, &state_page_legacy];
+        let components = std::collections::HashMap::new();
+        let wires = crate::atlas::page_flow::derive_page_flow_wires(&pages, None, &components);
+        let labels: Vec<&str> = wires.iter().filter_map(|w| w.label.as_deref()).collect();
+        assert!(labels.contains(&"Click: Search"));
+        assert!(labels.contains(&"Click 'Edit'"));
     }
 }

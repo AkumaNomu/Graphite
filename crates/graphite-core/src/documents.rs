@@ -15,7 +15,7 @@ pub const LARGE_FILE_BYTES: u64 = 512 * 1024;
 pub const MAX_ASSET_BYTES: u64 = 15 * 1024 * 1024;
 pub const MAX_PDF_DOCUMENT_BYTES: u64 = 30 * 1024 * 1024;
 
-pub const DOCUMENTS_MIGRATIONS: [Migration; 2] = [
+pub const DOCUMENTS_MIGRATIONS: [Migration; 3] = [
     Migration {
         version: 1,
         name: "create_documents_workspace_tables",
@@ -66,6 +66,11 @@ pub const DOCUMENTS_MIGRATIONS: [Migration; 2] = [
         name: "pin_document_workspace_tabs",
         sql: "ALTER TABLE workspace_tabs ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0;",
     },
+    Migration {
+        version: 3,
+        name: "group_document_workspace_tabs",
+        sql: "ALTER TABLE workspace_tabs ADD COLUMN group_name TEXT;",
+    },
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -83,6 +88,7 @@ pub struct DocumentFileData {
     pub title: String,
     pub content: String,
     pub line_ending: LineEnding,
+    pub mixed_line_endings: bool,
     pub has_bom: bool,
     pub fingerprint: String,
     pub byte_len: u64,
@@ -154,6 +160,8 @@ pub struct WorkspaceTabRecord {
     pub is_active: bool,
     #[serde(default)]
     pub pinned: bool,
+    #[serde(default)]
+    pub group_name: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -220,6 +228,13 @@ fn detect_line_ending(text: &str) -> LineEnding {
     } else {
         LineEnding::Lf
     }
+}
+
+fn has_mixed_or_unsupported_line_endings(text: &str) -> bool {
+    let crlf = text.matches("\r\n").count();
+    let lf = text.matches('\n').count().saturating_sub(crlf);
+    let carriage_returns = text.matches('\r').count().saturating_sub(crlf);
+    carriage_returns > 0 || (crlf > 0 && lf > 0)
 }
 
 fn normalize_to_lf(text: &str) -> String {
@@ -299,6 +314,7 @@ pub fn read_text_document(raw_path: &str) -> Result<DocumentFileData, AppError> 
     };
 
     let line_ending = detect_line_ending(stripped);
+    let mixed_line_endings = has_mixed_or_unsupported_line_endings(stripped);
     let content = normalize_to_lf(stripped);
     let canonical = fs::canonicalize(&path).unwrap_or(path);
     let title = canonical
@@ -312,6 +328,7 @@ pub fn read_text_document(raw_path: &str) -> Result<DocumentFileData, AppError> 
         title,
         content,
         line_ending,
+        mixed_line_endings,
         has_bom,
         fingerprint,
         byte_len: meta.len(),
@@ -682,8 +699,8 @@ pub fn save_workspace_session(db: &Database, tabs: &[WorkspaceTabRecord]) -> Res
 
         for tab in tabs {
             tx.execute(
-                "INSERT INTO workspace_tabs (id, path, title, mode, sort_order, is_active, pinned, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                "INSERT INTO workspace_tabs (id, path, title, mode, sort_order, is_active, pinned, group_name, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
                 params![
                     tab.id,
                     tab.path,
@@ -692,6 +709,7 @@ pub fn save_workspace_session(db: &Database, tabs: &[WorkspaceTabRecord]) -> Res
                     tab.sort_order,
                     i32::from(tab.is_active),
                     i32::from(tab.pinned),
+                    tab.group_name,
                     now
                 ],
             )
@@ -705,7 +723,7 @@ pub fn load_workspace_session(db: &Database) -> Result<Vec<WorkspaceTabRecord>, 
     db.with_conn(|conn| {
         let mut stmt = conn
             .prepare(
-                "SELECT id, path, title, mode, sort_order, is_active, pinned
+                "SELECT id, path, title, mode, sort_order, is_active, pinned, group_name
                  FROM workspace_tabs
                  ORDER BY sort_order ASC",
             )
@@ -722,6 +740,7 @@ pub fn load_workspace_session(db: &Database) -> Result<Vec<WorkspaceTabRecord>, 
                     sort_order: row.get(4)?,
                     is_active: active != 0,
                     pinned: pinned != 0,
+                    group_name: row.get(7)?,
                 })
             })
             .map_err(map_query_err)?;
@@ -955,6 +974,25 @@ mod tests {
     }
 
     #[test]
+    fn flags_mixed_and_bare_carriage_return_line_endings() {
+        let dir = temp_workspace("mixed_line_endings");
+        let file = dir.join("mixed.md");
+        fs::write(&file, "one\r\ntwo\nthree\r\n").unwrap();
+        let opened = read_text_document(file.to_str().unwrap()).unwrap();
+        assert!(opened.mixed_line_endings);
+        assert_eq!(opened.content, "one\ntwo\nthree\n");
+
+        fs::write(&file, "one\rtwo\r").unwrap();
+        let opened = read_text_document(file.to_str().unwrap()).unwrap();
+        assert!(opened.mixed_line_endings);
+
+        fs::write(&file, "one\ntwo\n").unwrap();
+        let opened = read_text_document(file.to_str().unwrap()).unwrap();
+        assert!(!opened.mixed_line_endings);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn checked_save_does_not_recreate_a_deleted_file() {
         let dir = temp_workspace("deleted_before_save");
         let file = dir.join("note.md");
@@ -1022,12 +1060,14 @@ mod tests {
                 sort_order: 0,
                 is_active: true,
                 pinned: false,
+                group_name: Some("Research".to_string()),
             }],
         )
         .unwrap();
         let tabs = load_workspace_session(&db).unwrap();
         assert_eq!(tabs.len(), 1);
         assert_eq!(tabs[0].mode, "split");
+        assert_eq!(tabs[0].group_name.as_deref(), Some("Research"));
 
         save_recovery_draft(
             &db,

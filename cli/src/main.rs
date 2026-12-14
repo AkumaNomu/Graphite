@@ -21,14 +21,14 @@ const LAUNCH_POLL_INTERVAL: Duration = Duration::from_millis(120);
 #[command(
     name = "graphite-cli",
     version,
-    about = "Local CLI bridge for the Graphite desktop workspace"
+    about = "Local CLI bridge for the Graffiti desktop workspace"
 )]
 struct Cli {
     /// Output machine-readable JSON
     #[arg(long, global = true)]
     json: bool,
 
-    /// Do not auto-launch Graphite if it is not running
+    /// Do not auto-launch Graffiti if it is not running
     #[arg(long, global = true)]
     no_launch: bool,
 
@@ -38,12 +38,12 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum TopCommand {
-    /// Open a document in the main Graphite workspace
+    /// Open a document in the main Graffiti workspace
     Open {
         /// Path to the document
         path: PathBuf,
     },
-    /// Open a document in a standalone Graphite viewer window
+    /// Open a document in a standalone Graffiti viewer window
     View {
         /// Path to the document
         path: PathBuf,
@@ -78,15 +78,15 @@ enum TopCommand {
         /// Blueprint proposal JSON file
         plan: PathBuf,
     },
-    /// Check whether Graphite is running and reachable over local IPC
+    /// Check whether Graffiti is running and reachable over local IPC
     Status(StatusArgs),
-    /// Fetch runtime and persistence diagnostics from the running Graphite instance
+    /// Fetch runtime and persistence diagnostics from the running Graffiti instance
     Diagnostics,
 }
 
 #[derive(Debug, Args)]
 struct StatusArgs {
-    /// Launch Graphite if it is not currently running
+    /// Launch Graffiti if it is not currently running
     #[arg(long)]
     launch: bool,
 }
@@ -111,7 +111,7 @@ enum NoteAction {
 enum ProjectAction {
     /// List configured projects
     List,
-    /// Open a project inside the Graphite workspace
+    /// Open a project inside the Graffiti workspace
     Open {
         /// Project ID
         id: String,
@@ -264,9 +264,14 @@ fn find_desktop_executable() -> Option<PathBuf> {
         && let Some(dir) = current_exe.parent()
     {
         for name in if cfg!(windows) {
-            ["graphite.exe", "Graphite.exe"]
+            [
+                "Graffiti.exe",
+                "graffiti.exe",
+                "graphite.exe",
+                "Graphite.exe",
+            ]
         } else {
-            ["graphite", "Graphite"]
+            ["graffiti", "Graffiti", "graphite", "Graphite"]
         } {
             let sibling = dir.join(name);
             if sibling.is_file() {
@@ -305,6 +310,10 @@ fn find_desktop_executable() -> Option<PathBuf> {
             if let Ok(base) = env::var(env_key) {
                 let base_path = PathBuf::from(base);
                 for rel in [
+                    "Programs/Graffiti/Graffiti.exe",
+                    "Programs/Graffiti/graffiti.exe",
+                    "Graffiti/Graffiti.exe",
+                    "Graffiti/graffiti.exe",
                     "Programs/Graphite/Graphite.exe",
                     "Programs/Graphite/graphite.exe",
                     "Graphite/Graphite.exe",
@@ -324,7 +333,7 @@ fn find_desktop_executable() -> Option<PathBuf> {
 
 fn launch_desktop_app() -> Result<(), String> {
     let exe = find_desktop_executable().ok_or_else(|| {
-        "Could not locate Graphite (set GRAPHITE_EXE if installed elsewhere).".to_string()
+        "Could not locate Graffiti (set GRAPHITE_EXE if installed elsewhere).".to_string()
     })?;
     Command::new(&exe)
         .stdin(Stdio::null())
@@ -396,12 +405,12 @@ fn print_human_output(command: &TopCommand, data: &Value) {
                 .unwrap_or(false);
             if running {
                 let version = data.get("version").and_then(Value::as_str).unwrap_or("?");
-                println!("Graphite is running (v{version}).");
+                println!("Graffiti is running (v{version}).");
                 if let Some(inbox_dir) = data.get("inboxDir").and_then(Value::as_str) {
                     println!("Inbox: {inbox_dir}");
                 }
             } else {
-                println!("Graphite is not running.");
+                println!("Graffiti is not running.");
             }
             return;
         }

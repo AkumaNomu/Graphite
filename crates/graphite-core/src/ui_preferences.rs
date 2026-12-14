@@ -11,7 +11,7 @@ use crate::storage::settings::{SettingsLoadStatus, SettingsStatusReport};
 pub const CURRENT_UI_PREFERENCES_VERSION: u32 = 1;
 pub const SUPPORTED_UI_SCALES: [u32; 4] = [90, 100, 110, 120];
 pub const DEFAULT_UI_SCALE: u32 = 100;
-pub const DEFAULT_TYPESET_FONT_FAMILY: &str = "Cantarell";
+pub const DEFAULT_TYPESET_FONT_FAMILY: &str = "Source Serif 4";
 pub const DEFAULT_TYPESET_FONT_SIZE: f64 = 16.0;
 pub const MIN_TYPESET_FONT_SIZE: f64 = 12.0;
 pub const MAX_TYPESET_FONT_SIZE: f64 = 24.0;
@@ -269,9 +269,8 @@ fn apply_patch(
 }
 
 fn write_ui_preferences_atomic(path: &Path, prefs: &UiPreferences) -> Result<(), AppError> {
-    let json = serde_json::to_vec_pretty(prefs).map_err(|err| {
-        AppError::internal(format!("failed to serialize ui preferences: {err}"))
-    })?;
+    let json = serde_json::to_vec_pretty(prefs)
+        .map_err(|err| AppError::internal(format!("failed to serialize ui preferences: {err}")))?;
     atomic::write_atomic(path, &json)
 }
 
@@ -398,7 +397,10 @@ mod tests {
         assert!(!imported.import_available);
         assert_eq!(imported.preferences.ui_scale, 110);
         assert_eq!(imported.preferences.document_width, DocumentWidth::Wide);
-        assert_eq!(imported.preferences.typeset_typography.font_family, "Georgia");
+        assert_eq!(
+            imported.preferences.typeset_typography.font_family,
+            "Georgia"
+        );
 
         // Reloading sees existing file and disables import.
         let reloaded = UiPreferencesStore::load_or_initialize(path.clone()).unwrap();

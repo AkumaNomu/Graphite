@@ -24,13 +24,19 @@
           "id": "instance-admin-nav",
           "name": "Nav Bar",
           "props": {}
+        },
+        {
+          "id": "mod-action-control",
+          "name": "Moderation Action",
+          "type": "button"
         }
       ],
       "id": "admin",
       "kind": "page",
       "name": "Admin",
       "purpose": "Special moderation and administration dashboard.",
-      "route": "/admin"
+      "route": "/admin",
+      "states": ["default"]
     }
   ]
 }

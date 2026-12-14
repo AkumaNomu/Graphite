@@ -1,11 +1,25 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use crate::atlas::frames::{FrameSceneRect, compute_frame_rects};
-use crate::atlas::projection::{ProjectedCard, ProjectedGraph};
+use crate::atlas::projection::{ProjectedCard, ProjectedGraph, WireKind};
 use crate::atlas::viewport::{BoardRect, Viewport};
 use crate::atlas::wires::{
-    CubicWireGeometry, route_cubic_wire, route_cubic_wire_avoiding, route_hits_rect,
+    OrthogonalWireGeometry, route_hits_rect, route_orthogonal_wire, route_orthogonal_wire_avoiding,
 };
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+enum CardSide {
+    Left,
+    Right,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ScenePort {
+    pub card_identity: String,
+    pub wire_kind: WireKind,
+    pub x: f32,
+    pub y: f32,
+}
 
 #[derive(Debug, Clone)]
 pub struct SceneWire {
@@ -13,11 +27,12 @@ pub struct SceneWire {
     pub from_identity: String,
     pub to_identity: String,
     pub label: Option<String>,
+    pub wire_kind: WireKind,
     pub is_overlay: bool,
     pub is_conditional: bool,
     pub is_relationship: bool,
     pub is_dependency: bool,
-    pub geometry: CubicWireGeometry,
+    pub geometry: OrthogonalWireGeometry,
 }
 
 #[derive(Debug, Clone)]
@@ -25,6 +40,31 @@ pub struct BoardScene {
     pub cards: Vec<ProjectedCard>,
     pub frames: Vec<FrameSceneRect>,
     pub wires: Vec<SceneWire>,
+    pub ports: Vec<ScenePort>,
+}
+
+fn semantic_port_y(card: &ProjectedCard, kinds: &[WireKind], kind: WireKind) -> f32 {
+    let idx = kinds.iter().position(|&k| k == kind).unwrap_or(0);
+    let frac = match kinds.len() {
+        0 | 1 => 0.5,
+        2 => {
+            if idx == 0 {
+                0.35
+            } else {
+                0.65
+            }
+        }
+        _ => 0.25 + (idx as f32) * 0.25,
+    };
+    card.y + card.height * frac
+}
+
+fn corridor_offset_for(kind: WireKind) -> f32 {
+    match kind {
+        WireKind::Navigation => 0.0,
+        WireKind::Composition => 10.0,
+        WireKind::Data => -10.0,
+    }
 }
 
 impl BoardScene {
@@ -65,66 +105,98 @@ impl BoardScene {
             .map(|wire| (wire.id.as_str(), wire))
             .collect();
 
-        let mut wires = Vec::with_capacity(projected.wires.len());
-        let mut incoming: HashMap<&str, usize> = HashMap::new();
-        let mut outgoing: HashMap<&str, usize> = HashMap::new();
-        for wire in &projected.wires {
-            *incoming.entry(wire.to_identity.as_str()).or_default() += 1;
-            if wire.from_row.is_none() {
-                *outgoing.entry(wire.from_identity.as_str()).or_default() += 1;
-            }
-        }
-        let mut incoming_index: HashMap<&str, usize> = HashMap::new();
-        let mut outgoing_index: HashMap<&str, usize> = HashMap::new();
-        let mut row_anchor_counts: HashMap<(&str, i32), usize> = HashMap::new();
+        // Pass 1: Collect distinct semantic port kinds per (card, side), max 3 per side.
+        let mut side_kinds: BTreeMap<(&str, CardSide), BTreeSet<WireKind>> = BTreeMap::new();
         for w in &projected.wires {
             if let (Some(from_c), Some(to_c)) = (
                 card_map.get(w.from_identity.as_str()),
                 card_map.get(w.to_identity.as_str()),
             ) {
-                let start_x = from_c.x + from_c.width;
-                let from_index = outgoing_index.entry(w.from_identity.as_str()).or_default();
-                let fallback_y = 20.0
-                    + (from_c.height - 40.0).max(0.0) * (*from_index + 1) as f32
-                        / (outgoing.get(w.from_identity.as_str()).copied().unwrap_or(0) + 1) as f32;
-                if w.from_row.is_none() {
-                    *from_index += 1;
-                }
-                let row_slot = w.from_row.as_ref().and_then(|row_id| {
-                    from_c
-                        .page_flow
-                        .as_ref()?
-                        .rows
-                        .iter()
-                        .take(8)
-                        .position(|row| &row.row_id == row_id)
-                });
-                let base_start_y = from_c.y
-                    + row_slot
-                        .map(|index| 76.0 + index as f32 * 25.0)
-                        .unwrap_or(fallback_y);
-                let bucket_key = (
-                    w.from_identity.as_str(),
-                    (base_start_y / 12.0).round() as i32,
-                );
-                let slot_idx = row_anchor_counts.entry(bucket_key).or_insert(0usize);
-                let fan_offset = (*slot_idx as f32) * 12.0;
-                *slot_idx += 1;
-                let start_y = (base_start_y + fan_offset).min(from_c.y + from_c.height - 12.0);
-                let end_x = to_c.x;
-                let to_index = incoming_index.entry(w.to_identity.as_str()).or_default();
-                let to_count = incoming.get(w.to_identity.as_str()).copied().unwrap_or(0);
-                let usable_h = (to_c.height - 40.0).max(0.0);
-                let natural_step = usable_h / (to_count + 1) as f32;
-                let end_y = if natural_step >= 12.0 || to_count <= 1 {
-                    to_c.y + 20.0 + natural_step * (*to_index + 1) as f32
+                let target_is_left = to_c.x + to_c.width * 0.5 < from_c.x + from_c.width * 0.5;
+                let from_side = if target_is_left {
+                    CardSide::Left
                 } else {
-                    let span = (to_count.saturating_sub(1) as f32) * 12.0;
-                    let top = to_c.y + ((to_c.height - span) * 0.5).max(16.0);
-                    (top + (*to_index as f32) * 12.0).min(to_c.y + to_c.height - 12.0)
+                    CardSide::Right
                 };
-                *to_index += 1;
-                let direct = route_cubic_wire(start_x, start_y, end_x, end_y);
+                let to_side = if target_is_left {
+                    CardSide::Right
+                } else {
+                    CardSide::Left
+                };
+                side_kinds
+                    .entry((w.from_identity.as_str(), from_side))
+                    .or_default()
+                    .insert(w.wire_kind);
+                side_kinds
+                    .entry((w.to_identity.as_str(), to_side))
+                    .or_default()
+                    .insert(w.wire_kind);
+            }
+        }
+
+        let side_kind_lists: HashMap<(&str, CardSide), Vec<WireKind>> = side_kinds
+            .into_iter()
+            .map(|(k, set)| (k, set.into_iter().collect()))
+            .collect();
+
+        let mut ports = Vec::new();
+        for (&(card_id, side), kinds) in &side_kind_lists {
+            if let Some(card) = card_map.get(card_id) {
+                let x = match side {
+                    CardSide::Left => card.x,
+                    CardSide::Right => card.x + card.width,
+                };
+                for &kind in kinds {
+                    ports.push(ScenePort {
+                        card_identity: card_id.to_string(),
+                        wire_kind: kind,
+                        x,
+                        y: semantic_port_y(card, kinds, kind),
+                    });
+                }
+            }
+        }
+
+        // Pass 2: Route each wire between its consolidated semantic ports.
+        let mut wires = Vec::with_capacity(projected.wires.len());
+        for w in &projected.wires {
+            if let (Some(from_c), Some(to_c)) = (
+                card_map.get(w.from_identity.as_str()),
+                card_map.get(w.to_identity.as_str()),
+            ) {
+                let target_is_left = to_c.x + to_c.width * 0.5 < from_c.x + from_c.width * 0.5;
+                let (from_side, start_x, start_dir) = if target_is_left {
+                    (CardSide::Left, from_c.x, -1.0)
+                } else {
+                    (CardSide::Right, from_c.x + from_c.width, 1.0)
+                };
+                let (to_side, end_x, end_dir) = if target_is_left {
+                    (CardSide::Right, to_c.x + to_c.width, 1.0)
+                } else {
+                    (CardSide::Left, to_c.x, -1.0)
+                };
+
+                let from_kinds = side_kind_lists
+                    .get(&(w.from_identity.as_str(), from_side))
+                    .map(Vec::as_slice)
+                    .unwrap_or(&[]);
+                let to_kinds = side_kind_lists
+                    .get(&(w.to_identity.as_str(), to_side))
+                    .map(Vec::as_slice)
+                    .unwrap_or(&[]);
+                let start_y = semantic_port_y(from_c, from_kinds, w.wire_kind);
+                let end_y = semantic_port_y(to_c, to_kinds, w.wire_kind);
+                let corridor_offset = corridor_offset_for(w.wire_kind);
+
+                let direct = route_orthogonal_wire(
+                    start_x,
+                    start_y,
+                    start_dir,
+                    end_x,
+                    end_y,
+                    end_dir,
+                    corridor_offset,
+                );
                 if !drag_offsets.contains_key(&w.from_identity)
                     && !drag_offsets.contains_key(&w.to_identity)
                     && let Some(previous) = base_wires.get(w.id.as_str())
@@ -134,7 +206,7 @@ impl BoardScene {
                         .filter(|card| drag_offsets.contains_key(&card.identity))
                         .any(|card| {
                             route_hits_rect(
-                                direct,
+                                &direct,
                                 BoardRect {
                                     x: card.x,
                                     y: card.y,
@@ -164,11 +236,21 @@ impl BoardScene {
                     from_identity: w.from_identity.clone(),
                     to_identity: w.to_identity.clone(),
                     label: w.label.clone(),
+                    wire_kind: w.wire_kind,
                     is_overlay: w.is_overlay,
                     is_conditional: w.is_conditional,
                     is_relationship: w.is_relationship,
                     is_dependency: w.is_dependency,
-                    geometry: route_cubic_wire_avoiding(start_x, start_y, end_x, end_y, &obstacles),
+                    geometry: route_orthogonal_wire_avoiding(
+                        start_x,
+                        start_y,
+                        start_dir,
+                        end_x,
+                        end_y,
+                        end_dir,
+                        corridor_offset,
+                        &obstacles,
+                    ),
                 });
             }
         }
@@ -177,6 +259,7 @@ impl BoardScene {
             cards,
             frames,
             wires,
+            ports,
         }
     }
 
@@ -189,6 +272,19 @@ impl BoardScene {
                 height: c.height,
             }
             .contains_point(board_x, board_y)
+        })
+    }
+
+    pub fn hit_test_page(&self, board_x: f32, board_y: f32) -> Option<&ProjectedCard> {
+        self.cards.iter().rev().find(|c| {
+            c.kind == "page"
+                && BoardRect {
+                    x: c.x,
+                    y: c.y,
+                    width: c.width,
+                    height: c.height,
+                }
+                .contains_point(board_x, board_y)
         })
     }
 
@@ -244,5 +340,111 @@ impl BoardScene {
                 .intersects(&vis)
             })
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::atlas::projection::ProjectedWire;
+
+    fn card(identity: &str, x: f32) -> ProjectedCard {
+        ProjectedCard {
+            identity: identity.into(),
+            kind: "page".into(),
+            title: identity.into(),
+            subtitle: String::new(),
+            x,
+            y: 0.0,
+            width: 200.0,
+            height: 120.0,
+            stale: false,
+            read_only: false,
+            page_flow: None,
+            design_preview: None,
+            frame_id: None,
+            is_global: false,
+            global_badges: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn wires_use_facing_card_edges_in_both_directions() {
+        let graph = ProjectedGraph {
+            cards: vec![card("a", 0.0), card("b", 400.0)],
+            frames: vec![],
+            wires: [("a", "b"), ("b", "a")]
+                .into_iter()
+                .map(|(from, to)| ProjectedWire {
+                    id: format!("{from}-{to}"),
+                    from_identity: from.into(),
+                    from_row: None,
+                    to_identity: to.into(),
+                    label: None,
+                    wire_kind: WireKind::Navigation,
+                    is_overlay: false,
+                    is_conditional: false,
+                    is_relationship: false,
+                    is_dependency: false,
+                })
+                .collect(),
+        };
+        let scene = BoardScene::from_projection(&graph, &HashMap::new());
+        let forward = &scene.wires[0].geometry;
+        let backward = &scene.wires[1].geometry;
+        assert_eq!((forward.start().0, forward.end().0), (200.0, 400.0));
+        assert_eq!((backward.start().0, backward.end().0), (400.0, 200.0));
+        // Consolidated semantic ports: 1 Navigation port on A's right edge and 1 on B's left edge.
+        assert_eq!(scene.ports.len(), 2);
+    }
+
+    #[test]
+    fn semantic_ports_consolidate_many_edges_into_at_most_three_per_side() {
+        let mut cards = vec![card("page:hub", 0.0)];
+        let mut wires = Vec::new();
+        for i in 0..8 {
+            let target = format!("page:dest-{i}");
+            cards.push(card(&target, 420.0));
+            wires.push(ProjectedWire {
+                id: format!("nav-{i}"),
+                from_identity: "page:hub".into(),
+                from_row: None,
+                to_identity: target,
+                label: None,
+                wire_kind: WireKind::Navigation,
+                is_overlay: false,
+                is_conditional: false,
+                is_relationship: false,
+                is_dependency: false,
+            });
+        }
+        for i in 0..4 {
+            let target = format!("component:c-{i}");
+            cards.push(card(&target, 420.0));
+            wires.push(ProjectedWire {
+                id: format!("comp-{i}"),
+                from_identity: "page:hub".into(),
+                from_row: None,
+                to_identity: target,
+                label: None,
+                wire_kind: WireKind::Composition,
+                is_overlay: false,
+                is_conditional: false,
+                is_relationship: true,
+                is_dependency: true,
+            });
+        }
+        let graph = ProjectedGraph {
+            cards,
+            frames: vec![],
+            wires,
+        };
+        let scene = BoardScene::from_projection(&graph, &HashMap::new());
+        let hub_ports: Vec<_> = scene
+            .ports
+            .iter()
+            .filter(|p| p.card_identity == "page:hub")
+            .collect();
+        assert_eq!(hub_ports.len(), 2);
     }
 }

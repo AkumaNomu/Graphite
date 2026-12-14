@@ -5,7 +5,7 @@ use gpui::{
 };
 
 use crate::app::theme::{CHROME_HEIGHT_PX, GraphiteTheme, scale_px};
-use crate::ui::brand::render_graphite_icon;
+use crate::ui::brand::{render_graffiti_icon, render_ink_icon, render_trace_icon};
 use crate::ui::icons::{IconKind, render_icon};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -17,25 +17,24 @@ pub enum Workspace {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SaveIndicatorState {
-    Idle,
     Saving,
     Saved,
     Error,
+    Conflict,
 }
 
-pub struct ChromeProps<'a> {
+pub struct ChromeProps {
     pub active_workspace: Workspace,
     pub previous_workspace: Workspace,
     pub rail_open: Option<bool>,
     pub save_state: Option<SaveIndicatorState>,
-    pub save_error: Option<&'a str>,
     pub show_palette_button: bool,
     pub ui_scale: u32,
     pub top_bar_actions: Vec<AnyElement>,
 }
 
 pub fn render_window_chrome(
-    props: ChromeProps<'_>,
+    props: ChromeProps,
     window: &Window,
     theme: &GraphiteTheme,
     on_select_workspace: impl Fn(Workspace, &mut Window, &mut gpui::App) + 'static + Clone,
@@ -51,9 +50,14 @@ pub fn render_window_chrome(
         let active = props.active_workspace == target;
         let on_select = on_select_workspace.clone();
         let label = match target {
-            Workspace::Atlas => "Atlas",
-            Workspace::Typeset => "Typeset",
-            Workspace::Settings => "Graphite",
+            Workspace::Atlas => "Trace",
+            Workspace::Typeset => "Ink",
+            Workspace::Settings => "Graffiti",
+        };
+        let icon = match target {
+            Workspace::Atlas => Some(render_trace_icon(scale_px(14.0, props.ui_scale))),
+            Workspace::Typeset => Some(render_ink_icon(scale_px(14.0, props.ui_scale))),
+            Workspace::Settings => None,
         };
         div()
             .id(id)
@@ -62,6 +66,7 @@ pub fn render_window_chrome(
             .rounded(px(6.0))
             .flex()
             .items_center()
+            .gap(scale_px(5.0, props.ui_scale))
             .cursor_pointer()
             .when(active, |el| {
                 el.bg(theme.bg_subtle).text_color(theme.text_primary)
@@ -79,6 +84,7 @@ pub fn render_window_chrome(
             } else {
                 gpui::FontWeight::NORMAL
             })
+            .when_some(icon, |el, ic| el.child(ic))
             .child(label)
     };
 
@@ -121,7 +127,7 @@ pub fn render_window_chrome(
                     )),
             )
         })
-        .child(render_graphite_icon(scale_px(21.0, props.ui_scale)))
+        .child(render_graffiti_icon(scale_px(21.0, props.ui_scale)))
         .child(nav_btn("nav-atlas", Workspace::Atlas))
         .child(nav_btn("nav-typeset", Workspace::Typeset))
         .child(
@@ -167,20 +173,29 @@ pub fn render_window_chrome(
         .items_center()
         .gap(scale_px(4.0, props.ui_scale))
         .h_full()
-        .when_some(on_retry_save, |el, cb| {
-            let state = props.save_state.unwrap_or(SaveIndicatorState::Saved);
+        .when_some(props.save_state, |el, state| {
+            let retryable = on_retry_save.is_some();
             let (label, color, dot_color) = match state {
-                SaveIndicatorState::Error => {
-                    ("Save error · Retry", theme.status_error, theme.status_error)
-                }
+                SaveIndicatorState::Error => (
+                    if retryable {
+                        "Save error · Retry"
+                    } else {
+                        "Save error"
+                    },
+                    theme.status_error,
+                    theme.status_error,
+                ),
+                SaveIndicatorState::Conflict => (
+                    "Resolve save conflict",
+                    theme.status_error,
+                    theme.status_error,
+                ),
                 SaveIndicatorState::Saving => {
                     ("Saving", theme.text_secondary, theme.status_warning)
                 }
-                SaveIndicatorState::Saved | SaveIndicatorState::Idle => {
-                    ("Saved", theme.text_muted, theme.status_success)
-                }
+                SaveIndicatorState::Saved => ("Saved", theme.text_muted, theme.status_success),
             };
-            el.child(
+            el.child(if let Some(cb) = on_retry_save {
                 div()
                     .id("chrome-save-status")
                     .h(scale_px(24.0, props.ui_scale))
@@ -201,8 +216,27 @@ pub fn render_window_chrome(
                             .rounded(px(999.0))
                             .bg(dot_color),
                     )
-                    .child(label),
-            )
+                    .child(label)
+            } else {
+                div()
+                    .id("chrome-save-status")
+                    .h(scale_px(24.0, props.ui_scale))
+                    .px(scale_px(8.0, props.ui_scale))
+                    .rounded(px(4.0))
+                    .flex()
+                    .items_center()
+                    .gap(scale_px(5.0, props.ui_scale))
+                    .text_size(scale_px(11.5, props.ui_scale))
+                    .text_color(color)
+                    .child(
+                        div()
+                            .w(scale_px(6.0, props.ui_scale))
+                            .h(scale_px(6.0, props.ui_scale))
+                            .rounded(px(999.0))
+                            .bg(dot_color),
+                    )
+                    .child(label)
+            })
         })
         .when_some(
             if props.show_palette_button {

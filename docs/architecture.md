@@ -1,6 +1,6 @@
 # Architecture
 
-Graphite is a native Rust desktop app. GPUI is the only app host; the CLI and desktop app share `graphite-core`. The repository has no Svelte, JavaScript, Tauri, or WebView app layer.
+Graffiti (formerly Graphite) is a native Rust desktop app. GPUI is the only app host; the CLI and desktop app share `graphite-core`. The repository has no Svelte, JavaScript, Tauri, or WebView app layer.
 
 ## Dependency direction
 
@@ -19,13 +19,13 @@ UI code may depend on core domain operations. Core must not depend on GPUI, CLI,
 
 ## Main workflows
 
-### Atlas
+### Trace (formerly Atlas)
 
-Atlas opens a user-selected blueprint vault and projects its resources onto a canvas. Vault files are authoritative; `.graphite/` stores rebuildable layout and session state. The GPUI host caches the graph projection and base board scene, reuses them across viewport changes, and applies transient geometry during drags. Source edits flow through fingerprint-checked core operations that preserve unknown fields, reject stale writes, and support recovery/undo where implemented.
+Trace opens a user-selected blueprint vault and projects its resources onto a canvas. Vault files are authoritative; `.graphite/` stores rebuildable layout and session state. The GPUI host caches the graph projection and base board scene, reuses them across viewport changes, and applies transient geometry during drags. Source edits flow through fingerprint-checked core operations that preserve unknown fields, reject stale writes, and support recovery/undo where implemented.
 
-### Typeset
+### Ink (formerly Typeset)
 
-Typeset opens Markdown/MDX, text, and PDF documents independently of Atlas. Document acquisition, encoding preservation, safe parsing, fingerprints, writes, and conflict checks live in `graphite-core`; `src-gpui/src/typeset/` handles native rendering and interaction. Opening a document from the CLI or the OS routes through the GPUI host.
+Ink opens Markdown/MDX, text, and PDF documents independently of Trace. Document acquisition, encoding preservation, safe parsing, fingerprints, writes, and conflict checks live in `graphite-core`; `src-gpui/src/typeset/` handles native rendering and interaction. Opening a document from the CLI or the OS routes through the GPUI host.
 
 ### Agent and CLI integration
 

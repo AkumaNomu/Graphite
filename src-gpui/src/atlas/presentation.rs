@@ -103,7 +103,9 @@ pub fn semantic_zoom_tier(zoom: f32, card_width: f32) -> SemanticZoomTier {
 
 pub fn kind_matches_lens(kind: &str, lens: AtlasLens) -> bool {
     match lens {
-        AtlasLens::All | AtlasLens::Overview => true,
+        AtlasLens::All | AtlasLens::Overview => {
+            !matches!(kind, "token" | "tokenCollection" | "theme" | "tokens")
+        }
         AtlasLens::Pages | AtlasLens::Navigation => matches!(kind, "page" | "flow"),
         AtlasLens::Composition => matches!(
             kind,
@@ -111,7 +113,10 @@ pub fn kind_matches_lens(kind: &str, lens: AtlasLens) -> bool {
         ),
         AtlasLens::Behavior => matches!(kind, "page" | "flow" | "state" | "relationship"),
         AtlasLens::Components => matches!(kind, "component" | "instance"),
-        AtlasLens::Design | AtlasLens::Tokens => {
+        AtlasLens::Design => {
+            matches!(kind, "token" | "tokenCollection" | "theme" | "tokens")
+        }
+        AtlasLens::Tokens => {
             matches!(kind, "token" | "tokenCollection" | "theme" | "tokens")
         }
         AtlasLens::Architecture => {

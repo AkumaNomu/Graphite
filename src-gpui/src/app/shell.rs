@@ -5,8 +5,8 @@ use std::task::{Poll, Waker};
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    App, AppContext, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement,
-    KeyUpEvent, ParentElement, Render, Styled, Window, div,
+    AnyWindowHandle, App, AppContext, Context, Entity, FocusHandle, Focusable, InteractiveElement,
+    IntoElement, KeyUpEvent, ParentElement, Render, Styled, Window, div,
 };
 use graphite_core::documents::{
     StandaloneWindowRecord, read_text_document, upsert_standalone_window,
@@ -17,19 +17,19 @@ use graphite_core::storage::settings::SettingsPatch;
 use graphite_core::window::VIEWER_WINDOW_PREFIX;
 
 use crate::app::actions::{
-    AtlasAddNote, AtlasCenterEntry, AtlasCenterSelection, AtlasConnectTool, AtlasFitAll,
-    AtlasGroupSelection, AtlasInsertTool, AtlasPanDown, AtlasPanLeft, AtlasPanRight, AtlasPanTool,
-    AtlasPanUp, AtlasRedo, AtlasSelectTool, AtlasTemporaryPan, AtlasToggleMinimap, AtlasUndo,
-    AtlasZoomIn, AtlasZoomOut, AtlasZoomReset, CaptureFullPageScreenshot, CaptureVisibleScreenshot,
-    CloseActiveModal, FocusNext, FocusPrev, GlobalSearch, NewStickyNote, OpenActive,
-    OpenCommandPalette, OpenSettings, PaletteConfirm, PaletteNext, PalettePrevious,
-    QuitApplication, SaveActive, SwitchToAtlas, SwitchToTypeset, ToggleFocusMode, ToggleRail,
-    TypesetCloseTab, TypesetFileMenu, TypesetNextTab, TypesetPreviousTab, TypesetReopenTab,
-    TypesetToggleOutline,
+    AtlasAddNote, AtlasCenterEntry, AtlasCenterSelection, AtlasConnectTool, AtlasDeleteSelection,
+    AtlasFitAll, AtlasGroupSelection, AtlasInsertTool, AtlasPanDown, AtlasPanLeft, AtlasPanRight,
+    AtlasPanTool, AtlasPanUp, AtlasRedo, AtlasSelectTool, AtlasTemporaryPan, AtlasToggleMinimap,
+    AtlasUndo, AtlasZoomIn, AtlasZoomOut, AtlasZoomReset, CaptureFullPageScreenshot,
+    CaptureVisibleScreenshot, CloseActiveModal, FocusNext, FocusPrev, GlobalSearch, NewStickyNote,
+    OpenActive, OpenCommandPalette, OpenSettings, PaletteConfirm, PaletteNext, PalettePrevious,
+    QuitApplication, SaveActive, SaveActiveAs, SwitchToAtlas, SwitchToTypeset, ToggleFocusMode,
+    ToggleRail, TypesetCloseTab, TypesetFileMenu, TypesetNextTab, TypesetPreviousTab,
+    TypesetReopenTab, TypesetToggleEditing, TypesetToggleOutline,
 };
 use crate::app::aux_windows::{open_standalone_viewer_window, open_sticky_note_window};
 use crate::app::capture;
-use crate::app::chrome::{ChromeProps, Workspace, render_window_chrome};
+use crate::app::chrome::{ChromeProps, SaveIndicatorState, Workspace, render_window_chrome};
 use crate::app::theme::{CHROME_HEIGHT_PX, GlobalUiScale, GraphiteTheme, scale_px};
 use crate::atlas::AtlasWorkspace;
 use crate::platform::hotkey::{GlobalHotkeyController, start_global_hotkey};
@@ -90,9 +90,9 @@ pub struct ShellChannels {
 
 fn workspace_window_title(workspace: Workspace) -> &'static str {
     match workspace {
-        Workspace::Atlas => "Graphite — Atlas",
-        Workspace::Typeset => "Graphite — Typeset",
-        Workspace::Settings => "Graphite — Settings",
+        Workspace::Atlas => "Graffiti — Trace",
+        Workspace::Typeset => "Graffiti — Ink",
+        Workspace::Settings => "Graffiti — Settings",
     }
 }
 
@@ -118,12 +118,34 @@ pub struct GraphiteShell {
     pub typeset: Entity<TypesetWorkspace>,
     pub settings: Entity<SettingsWorkspace>,
     pub pending_open_paths: Vec<PathBuf>,
+    pub pending_open_markdown: Vec<(String, String)>,
     pub toast_message: Option<(String, ToastTone)>,
     toast_generation: u64,
     bounds_save_gen: u64,
+    lifecycle_generation: u64,
+    lifecycle_pending: bool,
     screenshot_busy: bool,
     main_hwnd: Option<isize>,
     pub channels: ShellChannels,
+}
+
+enum PendingLifecycle {
+    Navigate {
+        target: Workspace,
+        window: Option<AnyWindowHandle>,
+    },
+    CloseWindow {
+        window: AnyWindowHandle,
+        tray_active: bool,
+    },
+    Quit,
+}
+
+enum LifecycleFlush {
+    Waiting,
+    Ready,
+    Failed,
+    Cancelled,
 }
 
 impl GraphiteShell {
@@ -149,7 +171,7 @@ impl GraphiteShell {
 
         let atlas = cx.new(|cx| AtlasWorkspace::new(Arc::clone(&state), cx));
         let typeset = cx.new(|cx| TypesetWorkspace::new(Arc::clone(&state), cx));
-        let settings = cx.new(|cx| SettingsWorkspace::new(Arc::clone(&state), cx));
+        let settings = cx.new(|cx| SettingsWorkspace::new(Arc::clone(&state), atlas.clone(), cx));
 
         let active_workspace = if !initial_open_paths.is_empty() || saved_view == "documents" {
             Workspace::Typeset
@@ -177,16 +199,16 @@ impl GraphiteShell {
             });
             let mut allow_close = true;
             shell_close.update(cx, |shell, cx| {
-                if shell.atlas.read(cx).board_busy {
-                    shell.show_toast("Please wait for the board to finish saving", cx);
+                if !shell.flush_before_lifecycle(
+                    PendingLifecycle::CloseWindow {
+                        window: window.window_handle(),
+                        tray_active,
+                    },
+                    cx,
+                ) {
                     allow_close = false;
                     return;
                 }
-                if !shell.typeset.update(cx, |typeset, cx| typeset.save_prose(cx)) {
-                    allow_close = false;
-                    return;
-                }
-                shell.drain_pending_saves(cx);
                 if close_to_tray && tray_active {
                     let hwnd = shell.main_hwnd.or_else(active_window_raw_hwnd);
                     shell.main_hwnd = hwnd;
@@ -232,9 +254,12 @@ impl GraphiteShell {
             typeset,
             settings,
             pending_open_paths: initial_open_paths,
+            pending_open_markdown: Vec::new(),
             toast_message: None,
             toast_generation: 0,
             bounds_save_gen: 0,
+            lifecycle_generation: 0,
+            lifecycle_pending: false,
             screenshot_busy: false,
             main_hwnd,
             channels,
@@ -267,8 +292,9 @@ impl GraphiteShell {
         })
         .detach();
         cx.observe(&shell.atlas, |shell, atlas, cx| {
-            let message = atlas.update(cx, |atlas, _| {
-                atlas
+            let (message, open_req) = atlas.update(cx, |atlas, _| {
+                let open_req = atlas.pending_open_in_ink.take();
+                let message = atlas
                     .layer_error
                     .take()
                     .or_else(|| atlas.edit_error.take())
@@ -279,8 +305,20 @@ impl GraphiteShell {
                             None
                         }
                     })
-                    .or_else(|| atlas.status_notice.take())
+                    .or_else(|| atlas.status_notice.take());
+                (message, open_req)
             });
+            if let Some(req) = open_req {
+                match req {
+                    crate::atlas::workspace::PendingInkOpen::File(path) => {
+                        shell.pending_open_paths.push(path);
+                    }
+                    crate::atlas::workspace::PendingInkOpen::Markdown { title, content } => {
+                        shell.pending_open_markdown.push((title, content));
+                    }
+                }
+                cx.notify();
+            }
             if let Some(message) = message {
                 shell.show_toast(message, cx);
             }
@@ -324,19 +362,41 @@ impl GraphiteShell {
     }
 
     pub fn flush_pending_opens(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.pending_open_paths.is_empty() {
+        if self.pending_open_paths.is_empty() && self.pending_open_markdown.is_empty() {
             return;
         }
         let paths: Vec<PathBuf> = self.pending_open_paths.drain(..).collect();
+        let markdown_docs: Vec<(String, String)> = self.pending_open_markdown.drain(..).collect();
         self.typeset.update(cx, |ts, cx| {
             for path in paths {
                 ts.open_file_path(&path, cx);
+            }
+            for (title, content) in markdown_docs {
+                ts.open_markdown_content(title, content, cx);
             }
         });
         self.navigate_to(Workspace::Typeset, Some(window), cx);
     }
 
     pub fn navigate_to(
+        &mut self,
+        target: Workspace,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.active_workspace != target {
+            let pending = PendingLifecycle::Navigate {
+                target,
+                window: window.as_deref().map(Window::window_handle),
+            };
+            if !self.flush_before_lifecycle(pending, cx) {
+                return;
+            }
+        }
+        self.navigate_now(target, window, cx);
+    }
+
+    fn navigate_now(
         &mut self,
         target: Workspace,
         window: Option<&mut Window>,
@@ -379,20 +439,136 @@ impl GraphiteShell {
         self.navigate_to(target, window, cx);
     }
 
+    fn flush_before_lifecycle(&mut self, action: PendingLifecycle, cx: &mut Context<Self>) -> bool {
+        if self.lifecycle_pending {
+            return false;
+        }
+        if self.atlas.read(cx).board_busy || self.typeset.read(cx).has_pending_save_writes() {
+            self.show_toast("Finishing pending saves…", cx);
+            self.defer_lifecycle(action, cx);
+            return false;
+        }
+        if !self.drain_pending_saves(cx) {
+            if self.atlas.read(cx).board_busy || self.typeset.read(cx).has_pending_save_writes() {
+                self.show_toast("Finishing pending saves…", cx);
+                self.defer_lifecycle(action, cx);
+            } else {
+                self.show_toast("Save failed; pending action canceled.", cx);
+            }
+            return false;
+        }
+        true
+    }
+
+    fn defer_lifecycle(&mut self, action: PendingLifecycle, cx: &mut Context<Self>) {
+        if self.lifecycle_pending {
+            return;
+        }
+        self.lifecycle_pending = true;
+        self.lifecycle_generation = self.lifecycle_generation.wrapping_add(1);
+        let generation = self.lifecycle_generation;
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(80))
+                    .await;
+                let outcome = this.update(cx, |shell, cx| {
+                    if !shell.lifecycle_pending || shell.lifecycle_generation != generation {
+                        return LifecycleFlush::Cancelled;
+                    }
+                    if shell.atlas.read(cx).board_busy
+                        || shell.typeset.read(cx).has_pending_save_writes()
+                    {
+                        return LifecycleFlush::Waiting;
+                    }
+                    if !shell.drain_pending_saves(cx) {
+                        if shell.atlas.read(cx).board_busy
+                            || shell.typeset.read(cx).has_pending_save_writes()
+                        {
+                            return LifecycleFlush::Waiting;
+                        }
+                        shell.lifecycle_pending = false;
+                        return LifecycleFlush::Failed;
+                    }
+                    shell.lifecycle_pending = false;
+                    LifecycleFlush::Ready
+                });
+                let Ok(outcome) = outcome else {
+                    return;
+                };
+                match outcome {
+                    LifecycleFlush::Waiting => continue,
+                    LifecycleFlush::Cancelled => return,
+                    LifecycleFlush::Failed => {
+                        let _ = this.update(cx, |shell, cx| {
+                            shell.show_toast("Save failed; pending action canceled.", cx);
+                        });
+                        return;
+                    }
+                    LifecycleFlush::Ready => match action {
+                        PendingLifecycle::Navigate { target, window } => {
+                            let _ = this.update(cx, |shell, cx| {
+                                shell.navigate_now(target, None, cx);
+                            });
+                            if let Some(handle) = window {
+                                let _ = cx.update_window(handle, |_, window, _| {
+                                    window.set_window_title(workspace_window_title(target));
+                                });
+                            }
+                        }
+                        PendingLifecycle::Quit => {
+                            let _ = this.update(cx, |_, cx| cx.quit());
+                        }
+                        PendingLifecycle::CloseWindow {
+                            window,
+                            tray_active,
+                        } => {
+                            let hide_hwnd = this
+                                .update(cx, |shell, _| {
+                                    let close_to_tray = shell
+                                        .state
+                                        .storage
+                                        .settings
+                                        .get()
+                                        .map(|settings| settings.close_to_tray)
+                                        .unwrap_or(false);
+                                    (close_to_tray && tray_active)
+                                        .then(|| shell.main_hwnd.or_else(active_window_raw_hwnd))
+                                        .flatten()
+                                })
+                                .ok()
+                                .flatten();
+                            if let Some(hwnd) = hide_hwnd {
+                                hide_window_by_hwnd(hwnd);
+                            } else {
+                                let _ = cx.update_window(window, |_, window, _| {
+                                    window.remove_window();
+                                });
+                            }
+                        }
+                    },
+                }
+                return;
+            }
+        })
+        .detach();
+    }
+
     pub fn request_close_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.atlas.read(cx).board_busy {
-            self.show_toast("Please wait for the board to finish saving", cx);
-            return;
-        }
-        if !self.typeset.update(cx, |typeset, cx| typeset.save_prose(cx)) {
-            return;
-        }
         let geom = geometry_from_gpui_window(window);
         let _ = self.state.storage.settings.update(SettingsPatch {
             window: Some(geom),
             ..Default::default()
         });
-        self.drain_pending_saves(cx);
+        if !self.flush_before_lifecycle(
+            PendingLifecycle::CloseWindow {
+                window: window.window_handle(),
+                tray_active: self.channels.tray_active,
+            },
+            cx,
+        ) {
+            return;
+        }
         let close_to_tray = self
             .state
             .storage
@@ -444,6 +620,8 @@ impl GraphiteShell {
             });
             self.typeset.update(cx, |ts, cx| {
                 ts.outline.open = false;
+                ts.rail_open = false;
+                ts.rail_pinned = false;
                 cx.notify();
             });
         }
@@ -618,19 +796,14 @@ impl GraphiteShell {
                     }
                 }
                 TrayAction::ExitGraphite => {
-                    if self.atlas.read(cx).board_busy {
-                        self.show_toast("Please wait for the board to finish saving", cx);
-                        continue;
-                    }
-                    if !self.typeset.update(cx, |typeset, cx| typeset.save_prose(cx)) {
-                        continue;
-                    }
                     let geom = geometry_from_gpui_window(window);
                     let _ = self.state.storage.settings.update(SettingsPatch {
                         window: Some(geom),
                         ..Default::default()
                     });
-                    self.drain_pending_saves(cx);
+                    if !self.flush_before_lifecycle(PendingLifecycle::Quit, cx) {
+                        continue;
+                    }
                     cx.quit();
                 }
             }
@@ -717,9 +890,22 @@ impl GraphiteShell {
         }
     }
 
-    pub fn drain_pending_saves(&mut self, cx: &mut Context<Self>) {
-        self.typeset.update(cx, |ts, cx| ts.flush_pending_saves(cx));
-        self.atlas.update(cx, |at, _cx| at.flush_pending_saves());
+    pub fn drain_pending_saves(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.typeset.update(cx, |ts, cx| ts.flush_pending_saves(cx)) {
+            return false;
+        }
+        if let Err(error) = self
+            .atlas
+            .update(cx, |atlas, _| atlas.flush_pending_saves())
+        {
+            log::warn!("Could not save Trace session: {error}");
+            self.show_toast_with_tone(
+                format!("Could not save Trace session: {error}"),
+                ToastTone::Error,
+                cx,
+            );
+        }
+        true
     }
 
     fn show_toast(&mut self, msg: impl Into<String>, cx: &mut Context<Self>) {
@@ -763,6 +949,7 @@ impl Render for GraphiteShell {
             self.main_hwnd = active_window_raw_hwnd();
         }
         self.drain_background_events(window, cx);
+        self.flush_pending_opens(window, cx);
         if let Ok(prefs) = self.state.storage.ui_preferences.get()
             && self.ui_scale != prefs.ui_scale
         {
@@ -770,10 +957,10 @@ impl Render for GraphiteShell {
             cx.set_global(GlobalUiScale(self.ui_scale));
         }
 
-        let theme = GraphiteTheme::default();
+        let active_ws = self.active_workspace;
+        let theme = GraphiteTheme::for_workspace(active_ws);
         let shell_handle = cx.entity().clone();
         let shell_close_handle = cx.entity().clone();
-        let active_ws = self.active_workspace;
         window.set_window_title(workspace_window_title(active_ws));
         let prev_ws = self.previous_workspace;
 
@@ -810,27 +997,61 @@ impl Render for GraphiteShell {
                 });
             }));
 
+        let (save_state, retry_save) = if active_ws == Workspace::Typeset {
+            let workspace = self.typeset.read(cx);
+            if let Some(tab) = workspace.active_tab().filter(|tab| tab.is_markdown()) {
+                let save_error = workspace.error.as_deref().is_some_and(|error| {
+                    error.starts_with("Could not save")
+                        || error.starts_with("Could not autosave")
+                        || error.starts_with("Could not preserve recovery")
+                        || error.starts_with("Could not persist recovery")
+                        || error.starts_with("Could not clear saved recovery")
+                });
+                let state = if tab.external_conflict {
+                    SaveIndicatorState::Conflict
+                } else if save_error {
+                    SaveIndicatorState::Error
+                } else if tab.dirty || workspace.has_pending_save_writes() {
+                    SaveIndicatorState::Saving
+                } else {
+                    SaveIndicatorState::Saved
+                };
+                let retryable =
+                    state == SaveIndicatorState::Error && workspace.active_save_is_retryable();
+                (Some(state), retryable)
+            } else {
+                (None, false)
+            }
+        } else {
+            (None, false)
+        };
+        let on_retry_save: Option<Box<dyn Fn(&mut Window, &mut App)>> = if retry_save {
+            let handle = self.typeset.clone();
+            Some(Box::new(move |_, cx| {
+                handle.update(cx, |workspace, cx| {
+                    workspace.retry_active_save(cx);
+                });
+            }))
+        } else {
+            None
+        };
+
         let chrome = render_window_chrome(
             ChromeProps {
                 active_workspace: active_ws,
                 previous_workspace: prev_ws,
                 rail_open: None,
-                save_state: None,
-                save_error: None,
+                save_state,
                 show_palette_button: false,
                 ui_scale: self.ui_scale,
-                top_bar_actions: if active_ws == Workspace::Typeset {
-                    TypesetWorkspace::top_bar_actions(self.typeset.clone(), &theme, self.ui_scale)
-                } else {
-                    Vec::new()
-                },
+                top_bar_actions: Vec::new(),
             },
             window,
             &theme,
             move |target, window, cx| {
                 shell_handle.update(cx, |shell, cx| shell.navigate_to(target, Some(window), cx));
             },
-            None,
+            on_retry_save,
             on_open_palette,
             None,
             on_close_window,
@@ -868,11 +1089,17 @@ impl Render for GraphiteShell {
             .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
                 this.navigate_to(Workspace::Settings, Some(window), cx);
             }))
-            .on_action(cx.listener(|this, _: &ToggleRail, _, cx| {
-                if this.active_workspace == Workspace::Atlas {
-                    this.atlas.update(cx, |at, cx| at.toggle_rail(cx));
-                }
-            }))
+            .on_action(
+                cx.listener(|this, _: &ToggleRail, _, cx| match this.active_workspace {
+                    Workspace::Atlas => {
+                        this.atlas.update(cx, |at, cx| at.toggle_rail(cx));
+                    }
+                    Workspace::Typeset => {
+                        this.typeset.update(cx, |ts, cx| ts.toggle_rail(cx));
+                    }
+                    Workspace::Settings => {}
+                }),
+            )
             .on_action(cx.listener(|this, _: &OpenCommandPalette, window, cx| {
                 match this.active_workspace {
                     Workspace::Atlas => {
@@ -944,7 +1171,14 @@ impl Render for GraphiteShell {
                     this.atlas.update(cx, |at, cx| at.save_resource_edit(cx));
                     this.drain_pending_saves(cx);
                 } else if this.active_workspace == Workspace::Typeset {
-                    this.typeset.update(cx, |typeset, cx| typeset.save_prose(cx));
+                    this.typeset
+                        .update(cx, |typeset, cx| typeset.save_active(cx));
+                }
+            }))
+            .on_action(cx.listener(|this, _: &SaveActiveAs, _, cx| {
+                if this.active_workspace == Workspace::Typeset {
+                    this.typeset
+                        .update(cx, |typeset, cx| typeset.save_active_as(cx));
                 }
             }))
             .on_action(cx.listener(|this, _: &AtlasSelectTool, _, cx| {
@@ -1022,9 +1256,18 @@ impl Render for GraphiteShell {
             .on_action(cx.listener(|this, _: &AtlasRedo, _, cx| {
                 this.atlas.update(cx, |at, cx| at.redo_edit(cx));
             }))
+            .on_action(cx.listener(|this, _: &AtlasDeleteSelection, _, cx| {
+                this.atlas.update(cx, |at, cx| at.delete_selected(cx));
+            }))
             .on_action(cx.listener(|this, _: &TypesetToggleOutline, _, cx| {
                 if this.active_workspace == Workspace::Typeset {
                     this.typeset.update(cx, |ts, cx| ts.toggle_outline(cx));
+                }
+            }))
+            .on_action(cx.listener(|this, _: &TypesetToggleEditing, window, cx| {
+                if this.active_workspace == Workspace::Typeset {
+                    this.typeset
+                        .update(cx, |ts, cx| ts.toggle_editing(window, cx));
                 }
             }))
             .on_action(cx.listener(|this, _: &TypesetFileMenu, _, cx| {
@@ -1088,8 +1331,13 @@ impl Render for GraphiteShell {
                         this.atlas.update(cx, |at, cx| at.palette_confirm(cx));
                     }
                     Workspace::Typeset => {
-                        this.typeset
-                            .update(cx, |ts, cx| ts.palette_confirm(window, cx));
+                        this.typeset.update(cx, |ts, cx| {
+                            if ts.group_edit.is_some() && !ts.palette_open {
+                                ts.commit_group_edit(cx);
+                            } else {
+                                ts.palette_confirm(window, cx);
+                            }
+                        });
                     }
                     Workspace::Settings => {
                         this.settings.update(cx, |ws, cx| {
@@ -1123,17 +1371,14 @@ impl Render for GraphiteShell {
             .on_action(cx.listener(|_this, _: &FocusPrev, window, cx| {
                 window.focus_prev(cx);
             }))
-            .on_action(cx.listener(
-                |this, _: &CloseActiveModal, _, cx| match this.active_workspace {
+            .on_action(cx.listener(|this, _: &CloseActiveModal, window, cx| {
+                match this.active_workspace {
                     Workspace::Atlas => {
                         this.atlas.update(cx, |at, cx| at.dismiss_overlays(cx));
                     }
                     Workspace::Typeset => {
                         this.typeset.update(cx, |ts, cx| {
-                            ts.close_palette(cx);
-                            if ts.file_menu_open {
-                                ts.toggle_file_menu(cx);
-                            }
+                            ts.handle_escape(window, cx);
                         });
                     }
                     Workspace::Settings => {
@@ -1141,22 +1386,17 @@ impl Render for GraphiteShell {
                             ws.dismiss_overlays(cx);
                         });
                     }
-                },
-            ))
+                }
+            }))
             .on_action(cx.listener(|this, _: &QuitApplication, window, cx| {
-                if this.atlas.read(cx).board_busy {
-                    this.show_toast("Please wait for the board to finish saving", cx);
-                    return;
-                }
-                if !this.typeset.update(cx, |typeset, cx| typeset.save_prose(cx)) {
-                    return;
-                }
                 let geom = geometry_from_gpui_window(window);
                 let _ = this.state.storage.settings.update(SettingsPatch {
                     window: Some(geom),
                     ..Default::default()
                 });
-                this.drain_pending_saves(cx);
+                if !this.flush_before_lifecycle(PendingLifecycle::Quit, cx) {
+                    return;
+                }
                 cx.quit();
             }))
             .size_full()

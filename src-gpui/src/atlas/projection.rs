@@ -2,19 +2,31 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use graphite_core::vault::{
-    VaultBoard, VaultBoardFrame, VaultBoardPreferences, VaultResource, VaultSnapshot,
+    VaultBoard, VaultBoardFrame, VaultBoardPreferences, VaultPageMode, VaultResource, VaultSnapshot,
 };
 
+use crate::atlas::design::{
+    DesignCardPreview, collect_token_map, extract_design_card_preview, is_design_resource,
+};
 use crate::atlas::page_flow::{
     PageFlowNode, PageFlowWire, derive_page_flow_wires, extract_page_flow_node,
 };
 use crate::atlas::presentation::{AtlasLens, resource_matches_lens};
+use crate::atlas::session::TraceViewportMode;
+use crate::atlas::skills::is_skill_resource;
 
 pub const CARD_WIDTH_STANDARD: f32 = 240.0;
 pub const CARD_WIDTH_COMPONENT: f32 = 220.0;
 pub const CARD_WIDTH_WIDE: f32 = 240.0;
 pub const CARD_BASE_HEIGHT: f32 = 132.0;
 pub const CARD_ROW_HEIGHT: f32 = 26.0;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum WireKind {
+    Navigation,
+    Composition,
+    Data,
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ProjectedCard {
@@ -29,7 +41,10 @@ pub struct ProjectedCard {
     pub stale: bool,
     pub read_only: bool,
     pub page_flow: Option<Arc<PageFlowNode>>,
+    pub design_preview: Option<Arc<DesignCardPreview>>,
     pub frame_id: Option<String>,
+    pub is_global: bool,
+    pub global_badges: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -39,6 +54,7 @@ pub struct ProjectedWire {
     pub from_row: Option<String>,
     pub to_identity: String,
     pub label: Option<String>,
+    pub wire_kind: WireKind,
     pub is_overlay: bool,
     pub is_conditional: bool,
     pub is_relationship: bool,
@@ -58,7 +74,26 @@ pub fn project_graph(
     board: &VaultBoard,
     lens: AtlasLens,
     preferences: &VaultBoardPreferences,
+    selected: &HashSet<String>,
+) -> ProjectedGraph {
+    project_graph_with_viewport(
+        snapshot,
+        board,
+        lens,
+        preferences,
+        selected,
+        TraceViewportMode::Desktop,
+    )
+}
+
+/// Projects vault resources and board preferences using the active Desktop or Mobile page frame mode.
+pub fn project_graph_with_viewport(
+    snapshot: &VaultSnapshot,
+    board: &VaultBoard,
+    lens: AtlasLens,
+    preferences: &VaultBoardPreferences,
     _selected: &HashSet<String>,
+    viewport_mode: TraceViewportMode,
 ) -> ProjectedGraph {
     let entry_id = snapshot.entry.as_deref();
 
@@ -68,6 +103,7 @@ pub fn project_graph(
         .filter(|r| r.kind == "component")
         .map(|r| (r.identity.as_str(), r))
         .collect();
+    let token_map = collect_token_map(&snapshot.resources);
 
     let mut pos_map: HashMap<&str, (f32, f32)> = HashMap::new();
     let mut frame_member_map: HashMap<&str, String> = HashMap::new();
@@ -103,13 +139,111 @@ pub fn project_graph(
     }
     resources.sort_by(|a, b| rank(a, entry_id).cmp(&rank(b, entry_id)));
 
+    // Detect global layout components: components referenced by >= 60% of visible pages (at least 3).
+    let visible_pages: Vec<&VaultResource> = resources
+        .iter()
+        .copied()
+        .filter(|r| r.kind == "page")
+        .collect();
+    let visible_component_names: HashMap<&str, &str> = resources
+        .iter()
+        .filter(|r| r.kind == "component")
+        .map(|r| (r.identity.as_str(), r.name.as_str()))
+        .collect();
+    let mut component_page_counts: HashMap<&str, usize> = HashMap::new();
+    let mut page_component_refs: HashMap<&str, Vec<&str>> = HashMap::new();
+    for page in &visible_pages {
+        let mut seen = HashSet::new();
+        let reverse = snapshot
+            .reverse_references
+            .get(&page.identity)
+            .into_iter()
+            .flatten();
+        for target in page.references.iter().chain(reverse) {
+            if visible_component_names.contains_key(target.as_str()) && seen.insert(target.as_str())
+            {
+                *component_page_counts.entry(target.as_str()).or_default() += 1;
+                page_component_refs
+                    .entry(page.identity.as_str())
+                    .or_default()
+                    .push(target.as_str());
+            }
+        }
+    }
+    let page_count = visible_pages.len();
+    let global_component_ids: HashSet<&str> = component_page_counts
+        .into_iter()
+        .filter(|&(_, count)| page_count >= 3 && count >= 3 && count * 5 >= page_count * 3)
+        .map(|(id, _)| id)
+        .collect();
+
+    let compact = matches!(preferences.page_mode, VaultPageMode::Compact);
     let mut cards = Vec::with_capacity(resources.len());
-    let mut col_y: [f32; 3] = [72.0, 72.0, 72.0];
+    let base_y = if global_component_ids.is_empty() {
+        72.0
+    } else {
+        216.0
+    };
+    let mut col_y: [f32; 3] = [base_y, base_y, base_y];
+    let mut global_x = 72.0_f32;
+    let mut has_global_frame_members = false;
     let snap24 = |v: f32| (v / 24.0).round() * 24.0;
     for res in &resources {
-        let frame_id = frame_member_map.get(res.identity.as_str()).cloned();
+        let card_kind = if is_skill_resource(res) {
+            "skill".to_string()
+        } else {
+            res.kind.clone()
+        };
+        let is_global = global_component_ids.contains(res.identity.as_str());
+        let mut frame_id = frame_member_map.get(res.identity.as_str()).cloned();
+        if is_global && frame_id.is_none() {
+            frame_id = Some("__global-layout".to_string());
+            has_global_frame_members = true;
+        }
+        let mut global_badges: Vec<String> = if res.kind == "page" {
+            page_component_refs
+                .get(res.identity.as_str())
+                .into_iter()
+                .flatten()
+                .filter(|id| global_component_ids.contains(**id))
+                .filter_map(|id| {
+                    visible_component_names
+                        .get(*id)
+                        .map(|name| (*name).to_string())
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        global_badges.sort();
+        global_badges.dedup();
 
-        let width = if res.kind == "component" {
+        let design_preview = if is_design_resource(res) {
+            Some(Arc::new(extract_design_card_preview(res, &token_map)))
+        } else {
+            None
+        };
+        let is_color_token = design_preview.as_ref().is_some_and(|p| p.is_color_token);
+        let is_typography_token = design_preview
+            .as_ref()
+            .is_some_and(|p| p.is_typography_token);
+
+        let is_mobile = viewport_mode == TraceViewportMode::Mobile;
+        let width = if is_color_token {
+            if compact { 140.0 } else { 200.0 }
+        } else if is_typography_token {
+            if compact { 220.0 } else { 320.0 }
+        } else if res.kind == "page" {
+            if compact {
+                if is_mobile { 176.0 } else { 208.0 }
+            } else if is_mobile {
+                208.0
+            } else {
+                280.0
+            }
+        } else if compact {
+            200.0
+        } else if res.kind == "component" {
             CARD_WIDTH_COMPONENT
         } else if res.kind == "asset" || res.kind == "token" || res.kind == "theme" {
             CARD_WIDTH_WIDE
@@ -122,33 +256,85 @@ pub fn project_graph(
             None
         };
         let row_count = page_flow.as_ref().map(|p| p.rows.len().min(8)).unwrap_or(0);
-        let height = if res.kind == "page" {
-            78.0 + (row_count as f32) * 25.0
+        let height = if is_color_token {
+            if compact { 140.0 } else { 200.0 }
+        } else if is_typography_token {
+            if compact { 96.0 } else { 288.0 }
+        } else if compact {
+            if res.kind == "component" {
+                64.0
+            } else if res.kind == "page" && is_mobile {
+                92.0
+            } else if res.kind == "page" {
+                84.0
+            } else {
+                72.0
+            }
+        } else if res.kind == "page" {
+            if is_mobile {
+                (106.0 + (row_count as f32) * 25.0).max(248.0)
+            } else {
+                (94.0 + (row_count as f32) * 25.0).max(176.0)
+            }
         } else if res.kind == "component" {
             74.0
+        } else if let Some(preview) = &design_preview {
+            let has_meta = preview.font_family.is_some() || preview.corner_radius.is_some();
+            if has_meta { 174.0 } else { 142.0 }
+        } else if matches!(res.kind.as_str(), "token" | "theme") {
+            132.0
         } else {
             CARD_BASE_HEIGHT
         };
 
         let (x, y) = if let Some(&(bx, by)) = pos_map.get(res.identity.as_str()) {
             (snap24(bx), snap24(by))
+        } else if is_global {
+            let x = snap24(global_x);
+            global_x += width + 24.0;
+            (x, 72.0)
         } else {
             let lane = match res.kind.as_str() {
                 "page" => 0,
                 "endpoint" | "flow" | "relationship" => 1,
                 _ => 2,
             };
-            let x = 72.0 + (lane as f32) * 312.0;
+            let lane_step = if compact {
+                248.0
+            } else if is_mobile {
+                276.0
+            } else {
+                348.0
+            };
+            let x = 72.0 + (lane as f32) * lane_step;
             let y = snap24(col_y[lane]);
-            col_y[lane] = snap24(y + height + 24.0);
+            col_y[lane] = snap24(y + height + if compact { 16.0 } else { 24.0 });
             (x, y)
         };
 
         let subtitle = if res.kind == "page" {
-            page_flow
-                .as_ref()
-                .and_then(|p| p.route.clone())
-                .unwrap_or_else(|| "overlay".to_string())
+            if let Some(parent_id) = page_flow.as_ref().and_then(|p| p.state_of_page.as_deref()) {
+                let parent_name = snapshot
+                    .resources
+                    .iter()
+                    .find(|r| r.identity == parent_id)
+                    .map(|r| r.name.as_str())
+                    .unwrap_or(parent_id);
+                let trigger = page_flow
+                    .as_ref()
+                    .and_then(|p| p.state_trigger.as_deref())
+                    .unwrap_or("action");
+                let trig_tag = if trigger == "api" { "API" } else { "Click" };
+                match page_flow.as_ref().and_then(|p| p.state_label.as_deref()) {
+                    Some(lbl) => format!("State of {parent_name} · {trig_tag}: {lbl}"),
+                    None => format!("State of {parent_name} · {trig_tag}"),
+                }
+            } else {
+                page_flow
+                    .as_ref()
+                    .and_then(|p| p.route.clone())
+                    .unwrap_or_else(|| "overlay".to_string())
+            }
         } else if res.kind == "component" {
             let count = res
                 .value
@@ -199,6 +385,38 @@ pub fn project_graph(
                 .and_then(|v| v.as_object())
                 .map(|fields| format!("{} fields", fields.len()))
                 .unwrap_or_else(|| "Data resource".to_string())
+        } else if res.kind == "theme" {
+            let count = res
+                .value
+                .get("tokens")
+                .and_then(|v| v.as_object())
+                .map_or(0, |m| m.len());
+            if count > 0 {
+                format!("{count} {}", if count == 1 { "token" } else { "tokens" })
+            } else {
+                "Theme palette".to_string()
+            }
+        } else if res.kind == "token" {
+            let ty = res
+                .value
+                .get("type")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or("token");
+            let mut chars = ty.chars();
+            let category = match chars.next() {
+                Some(first) => format!("{}{}", first.to_uppercase(), chars.as_str()),
+                None => "Token".to_string(),
+            };
+            let val = res
+                .value
+                .get("value")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.trim().is_empty());
+            match val {
+                Some(v) => format!("{category} · {v}"),
+                None => category,
+            }
         } else {
             res.value
                 .get("description")
@@ -215,7 +433,7 @@ pub fn project_graph(
 
         cards.push(ProjectedCard {
             identity: res.identity.clone(),
-            kind: res.kind.clone(),
+            kind: card_kind,
             title: res.name.clone(),
             subtitle,
             x,
@@ -247,7 +465,10 @@ pub fn project_graph(
                     | "skill"
             ),
             page_flow,
+            design_preview,
             frame_id,
+            is_global,
+            global_badges,
         });
     }
 
@@ -279,6 +500,7 @@ pub fn project_graph(
             from_row: fw.from_row,
             to_identity: fw.to_page,
             label: fw.label,
+            wire_kind: WireKind::Navigation,
             is_overlay: fw.is_overlay,
             is_conditional: fw.is_conditional,
             is_relationship: false,
@@ -314,16 +536,24 @@ pub fn project_graph(
                 .into_iter()
                 .flatten();
             for target in page.references.iter().chain(reverse) {
-                if !targets.contains_key(target.as_str()) {
+                let Some(&target_kind) = targets.get(target.as_str()) else {
+                    continue;
+                };
+                if global_component_ids.contains(target.as_str()) {
                     continue;
                 }
                 if seen.insert(target) {
+                    let wire_kind = match target_kind {
+                        "data" | "model" | "endpoint" => WireKind::Data,
+                        _ => WireKind::Composition,
+                    };
                     wires.push(ProjectedWire {
                         id: format!("reference-{}->{target}", page.identity),
                         from_identity: page.identity.clone(),
                         from_row: None,
                         to_identity: target.clone(),
                         label: None,
+                        wire_kind,
                         is_overlay: false,
                         is_conditional: false,
                         is_relationship: true,
@@ -362,6 +592,7 @@ pub fn project_graph(
                 from_row: None,
                 to_identity: to.to_string(),
                 label,
+                wire_kind: WireKind::Navigation,
                 is_overlay: false,
                 is_conditional: false,
                 is_relationship: true,
@@ -370,9 +601,26 @@ pub fn project_graph(
         }
     }
 
+    let mut frames = board.frames.clone();
+    if has_global_frame_members && !frames.iter().any(|f| f.id == "__global-layout") {
+        frames.insert(
+            0,
+            VaultBoardFrame {
+                id: "__global-layout".into(),
+                name: "Global Layout".into(),
+                x: 48.0,
+                y: 24.0,
+                width: 480.0,
+                height: 120.0,
+                parent_frame_id: None,
+                extra: Default::default(),
+            },
+        );
+    }
+
     ProjectedGraph {
         cards,
         wires,
-        frames: board.frames.clone(),
+        frames,
     }
 }

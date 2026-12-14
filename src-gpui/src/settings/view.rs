@@ -21,6 +21,7 @@ use graphite_core::ui_preferences::{
 
 use crate::app::actions::{CUSTOMIZABLE_SHORTCUTS, normalize_shortcut_combo};
 use crate::app::theme::{GraphiteTheme, SETTINGS_RAIL_WIDTH_PX, scale_px};
+use crate::atlas::AtlasWorkspace;
 use crate::platform::clipboard;
 use crate::platform::dialogs::{DialogOutcome, FileFilterSpec, pick_open_file, pick_save_file};
 use crate::platform::open::open_directory;
@@ -38,14 +39,129 @@ use crate::ui::icons::{IconKind, render_icon};
 use crate::ui::overlays::modal_backdrop;
 use crate::ui::text_input::{TextInput, render_input_box};
 
+struct SettingsTooltip(String);
+
+impl Render for SettingsTooltip {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = GraphiteTheme::default();
+        div()
+            .px(px(8.0))
+            .py(px(5.0))
+            .rounded(px(4.0))
+            .border_1()
+            .border_color(theme.border_subtle)
+            .bg(theme.bg_surface)
+            .font_family(crate::app::theme::mono_font_family())
+            .text_size(px(11.0))
+            .text_color(theme.text_primary)
+            .child(self.0.clone())
+    }
+}
+
+fn clean_display_path(raw: &str) -> String {
+    if let Some(rest) = raw.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else if let Some(rest) = raw.strip_prefix(r"\\?\") {
+        rest.to_string()
+    } else {
+        raw.to_string()
+    }
+}
+
+fn split_path_display(full: &str, shared_base: &str) -> (String, String) {
+    let base_with_sep = if shared_base.ends_with(['\\', '/']) {
+        shared_base.to_string()
+    } else {
+        let sep = if full.contains('\\') { '\\' } else { '/' };
+        format!("{shared_base}{sep}")
+    };
+    if let Some(tail) = full.strip_prefix(&base_with_sep)
+        && !tail.is_empty()
+    {
+        return (base_with_sep, tail.to_string());
+    }
+    if let Some(idx) = full.rfind(['\\', '/'])
+        && idx + 1 < full.len()
+    {
+        return (full[..=idx].to_string(), full[idx + 1..].to_string());
+    }
+    (String::new(), full.to_string())
+}
+
+fn format_human_timestamp(iso: &str) -> String {
+    let trimmed = iso.trim();
+    let Some((date_part, time_part)) = trimmed.split_once('T') else {
+        return trimmed.to_string();
+    };
+    let mut date_it = date_part.split('-');
+    let (Some(y), Some(m), Some(d)) = (
+        date_it.next().and_then(|s| s.parse::<i64>().ok()),
+        date_it.next().and_then(|s| s.parse::<u32>().ok()),
+        date_it.next().and_then(|s| s.parse::<u32>().ok()),
+    ) else {
+        return trimmed.to_string();
+    };
+    let time_clean = time_part.trim_end_matches('Z');
+    let time_hms = time_clean.split('.').next().unwrap_or(time_clean);
+    let mut time_it = time_hms.split(':');
+    let (Some(hh), Some(mm), Some(ss)) = (
+        time_it.next().and_then(|s| s.parse::<i64>().ok()),
+        time_it.next().and_then(|s| s.parse::<i64>().ok()),
+        time_it.next().and_then(|s| s.parse::<i64>().ok()),
+    ) else {
+        return trimmed.to_string();
+    };
+    let y_adj = y - if m <= 2 { 1 } else { 0 };
+    let era = if y_adj >= 0 { y_adj } else { y_adj - 399 } / 400;
+    let yoe = y_adj - era * 400;
+    let mp = (m as i64) + if m > 2 { -3 } else { 9 };
+    let doy = (153 * mp + 2) / 5 + (d as i64) - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    let ts_secs = days * 86_400 + hh * 3_600 + mm * 60 + ss;
+    let now_secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(ts_secs);
+    let delta = now_secs - ts_secs;
+    if (0..60).contains(&delta) {
+        return "Just now".to_string();
+    }
+    if (60..3_600).contains(&delta) {
+        let mins = delta / 60;
+        return if mins == 1 {
+            "1 minute ago".to_string()
+        } else {
+            format!("{mins} minutes ago")
+        };
+    }
+    if (3_600..86_400).contains(&delta) {
+        let hrs = delta / 3_600;
+        return if hrs == 1 {
+            "1 hour ago".to_string()
+        } else {
+            format!("{hrs} hours ago")
+        };
+    }
+    if (86_400..172_800).contains(&delta) {
+        return "Yesterday".to_string();
+    }
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let month_name = MONTHS.get((m.saturating_sub(1)) as usize).unwrap_or(&"");
+    format!("{month_name} {d}, {y} · {hh:02}:{mm:02} UTC")
+}
+
 const TYPESET_PREVIEW_MD: &str = "\
 # A quieter workspace\n\n\
-The **Typeset reader** uses the same Markdown renderer here as it does for your documents. Adjust font, spacing, and reading width above to preview your changes.\n\n\
+The **Ink reader** uses the same Markdown renderer here as it does for your documents. Adjust font, spacing, and reading width above to preview your changes.\n\n\
 ## Clear hierarchy\n\n\
 Readable line lengths and consistent spacing make longer notes easier to follow.\n";
 
 pub struct SettingsWorkspace {
     pub state: Arc<AppState>,
+    pub atlas: Entity<AtlasWorkspace>,
     pub focus_handle: FocusHandle,
     pub prefs: SettingsPreferencesController,
     pub active_category: SettingsCategory,
@@ -73,11 +189,19 @@ pub struct SettingsWorkspace {
 }
 
 impl SettingsWorkspace {
-    pub fn new(state: Arc<AppState>, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        state: Arc<AppState>,
+        atlas: Entity<AtlasWorkspace>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let font_catalog =
             load_font_catalog(&state.storage.paths.data_dir).unwrap_or(FontCatalog {
                 installed: vec![
                     DEFAULT_TYPESET_FONT_FAMILY.to_string(),
+                    "Inter".to_string(),
+                    "Space Grotesk".to_string(),
+                    "IBM Plex Mono".to_string(),
+                    "Cantarell".to_string(),
                     "Host Grotesk".to_string(),
                     "Segoe UI".to_string(),
                     "Georgia".to_string(),
@@ -104,8 +228,11 @@ impl SettingsWorkspace {
         cx.observe(&shortcut_search, |_, _, cx| cx.notify())
             .detach();
 
+        cx.observe(&atlas, |_, _, cx| cx.notify()).detach();
+
         Self {
             state,
+            atlas,
             focus_handle: cx.focus_handle(),
             prefs,
             active_category: SettingsCategory::Appearance,
@@ -160,6 +287,18 @@ impl SettingsWorkspace {
 
     fn select_category(&mut self, cat: SettingsCategory, cx: &mut Context<Self>) {
         self.active_category = cat;
+        if cat == SettingsCategory::Project {
+            self.atlas.update(cx, |atlas, cx| {
+                let entry = atlas
+                    .snapshot
+                    .as_ref()
+                    .and_then(|snap| snap.entry.clone())
+                    .unwrap_or_default();
+                atlas
+                    .settings_manifest_entry
+                    .update(cx, |input, cx| input.set_text(entry, cx));
+            });
+        }
         self.recording_shortcut = None;
         self.scroll_handle.set_offset(point(px(0.0), px(0.0)));
         if cat == SettingsCategory::Storage {
@@ -617,6 +756,7 @@ impl Render for SettingsWorkspace {
                     .child(render_icon(
                         match cat {
                             SettingsCategory::Appearance => IconKind::Layers,
+                            SettingsCategory::Project => IconKind::Folder,
                             SettingsCategory::Typeset => IconKind::File,
                             SettingsCategory::Shortcuts => IconKind::Edit,
                             SettingsCategory::System => IconKind::Settings,
@@ -630,6 +770,31 @@ impl Render for SettingsWorkspace {
             }));
 
         let content: AnyElement = match active_cat {
+            SettingsCategory::Project => {
+                let project = self.atlas.update(cx, |atlas, cx| {
+                    if let Some(snap) = atlas.snapshot.clone() {
+                        atlas.render_settings_scope(&snap, ui_scale, &theme, cx)
+                    } else {
+                        div()
+                            .text_size(scale_px(12.0, ui_scale))
+                            .text_color(theme.text_secondary)
+                            .child("Open a Graphite project to manage its settings.")
+                            .into_any_element()
+                    }
+                });
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(scale_px(16.0, ui_scale))
+                    .child(section_title(
+                        active_cat.label(),
+                        active_cat.description(),
+                        &theme,
+                        ui_scale,
+                    ))
+                    .child(project)
+                    .into_any_element()
+            }
             SettingsCategory::Appearance => {
                 let h_scale = cx.entity().clone();
                 let h_density = cx.entity().clone();
@@ -647,7 +812,7 @@ impl Render for SettingsWorkspace {
                     ))
                     .child(setting_row(
                         "Interface density",
-                        "Choose the spacing used by Atlas controls.",
+                        "Choose the spacing used by Trace controls.",
                         div()
                             .flex()
                             .gap(scale_px(6.0, ui_scale))
@@ -726,8 +891,8 @@ impl Render for SettingsWorkspace {
                         ui_scale,
                     ))
                     .child(setting_row(
-                        "Atlas text size",
-                        "Set the default text size used in the Atlas inspector (12–22 px).",
+                        "Trace text size",
+                        "Set the default text size used in the Trace inspector (12–22 px).",
                         stepper_control(
                             "atlas-text-size",
                             format!("{editor_font_sz} px"),
@@ -738,18 +903,18 @@ impl Render for SettingsWorkspace {
                             cx.listener(move |this, _, _, cx| {
                                 let next = editor_font_sz.saturating_sub(1).max(12);
                                 let r = this.prefs.set_editor_font_size(next);
-                                this.apply_result(r, "Updated Atlas text size");
+                                this.apply_result(r, "Updated Trace text size");
                                 cx.notify();
                             }),
                             cx.listener(move |this, _, _, cx| {
                                 let next = (editor_font_sz + 1).min(22);
                                 let r = this.prefs.set_editor_font_size(next);
-                                this.apply_result(r, "Updated Atlas text size");
+                                this.apply_result(r, "Updated Trace text size");
                                 cx.notify();
                             }),
                             cx.listener(|this, _, _, cx| {
                                 let r = this.prefs.set_editor_font_size(14);
-                                this.apply_result(r, "Reset Atlas text size");
+                                this.apply_result(r, "Reset Trace text size");
                                 cx.notify();
                             }),
                         ),
@@ -758,7 +923,7 @@ impl Render for SettingsWorkspace {
                     ))
                     .child(setting_row(
                         "Inspector width",
-                        "Set the width of Atlas's resource inspector (170–360 px).",
+                        "Set the width of Trace's resource inspector (170–360 px).",
                         stepper_control(
                             "atlas-sidebar-width",
                             format!("{sidebar_w} px"),
@@ -797,15 +962,21 @@ impl Render for SettingsWorkspace {
                 let font_query = self.font_search.read(cx).text().to_ascii_lowercase();
                 let mut seen_fonts = BTreeSet::new();
                 let mut all_fonts = Vec::new();
-                for f in [DEFAULT_TYPESET_FONT_FAMILY, "Host Grotesk"]
-                    .into_iter()
-                    .map(str::to_owned)
-                    .chain(self.font_catalog.custom.iter().map(|c| c.family.clone()))
-                    .chain(self.font_catalog.installed.iter().cloned())
-                    .chain(std::iter::once(
-                        ui_prefs.typeset_typography.font_family.clone(),
-                    ))
-                {
+                for f in [
+                    DEFAULT_TYPESET_FONT_FAMILY,
+                    "Inter",
+                    "Space Grotesk",
+                    "IBM Plex Mono",
+                    "Cantarell",
+                    "Host Grotesk",
+                ]
+                .into_iter()
+                .map(str::to_owned)
+                .chain(self.font_catalog.custom.iter().map(|c| c.family.clone()))
+                .chain(self.font_catalog.installed.iter().cloned())
+                .chain(std::iter::once(
+                    ui_prefs.typeset_typography.font_family.clone(),
+                )) {
                     if seen_fonts.insert(f.to_ascii_lowercase()) {
                         all_fonts.push(f);
                     }
@@ -955,14 +1126,15 @@ impl Render for SettingsWorkspace {
                                                         let r = this.prefs.set_typography(
                                                             TypesetTypographyPatch {
                                                                 font_family: Some(
-                                                                    DEFAULT_TYPESET_FONT_FAMILY.to_string(),
+                                                                    DEFAULT_TYPESET_FONT_FAMILY
+                                                                        .to_string(),
                                                                 ),
                                                                 ..Default::default()
                                                             },
                                                         );
                                                         this.apply_result(
                                                             r,
-                                                            "Reset Typeset font family",
+                                                            "Reset Ink font family",
                                                         );
                                                         cx.notify();
                                                     }),
@@ -1137,7 +1309,7 @@ impl Render for SettingsWorkspace {
                     detect_shortcut_conflicts(&self.shortcut_drafts, &self.quick_capture_draft);
                 let mut any_group_matched = false;
 
-                let groups_ui: Vec<AnyElement> = ["General", "Atlas", "Typeset"]
+                let groups_ui: Vec<AnyElement> = ["General", "Trace", "Ink"]
                     .into_iter()
                     .filter_map(|group| {
                         let custom_matches: Vec<_> = CUSTOMIZABLE_SHORTCUTS
@@ -1784,30 +1956,163 @@ impl Render for SettingsWorkspace {
                 let paths = &self.state.storage.paths;
                 let data_dir = paths.data_dir.clone();
                 let config_dir = paths.config_dir.clone();
+                let clean_data_dir = clean_display_path(&paths.data_dir.display().to_string());
+                let clean_config_dir = clean_display_path(&paths.config_dir.display().to_string());
+                let shared_root = paths
+                    .data_dir
+                    .parent()
+                    .map(|p| clean_display_path(&p.display().to_string()))
+                    .unwrap_or_else(|| clean_data_dir.clone());
                 let primary_paths = [
-                    ("Data directory", paths.data_dir.display().to_string()),
-                    ("Settings file", paths.settings_path.display().to_string()),
-                    ("SQLite database", paths.database_path.display().to_string()),
-                    ("Templates", paths.templates_dir.display().to_string()),
+                    ("Data directory", clean_data_dir.clone()),
+                    (
+                        "Settings file",
+                        clean_display_path(&paths.settings_path.display().to_string()),
+                    ),
+                    (
+                        "SQLite database",
+                        clean_display_path(&paths.database_path.display().to_string()),
+                    ),
+                    (
+                        "Templates",
+                        clean_display_path(&paths.templates_dir.display().to_string()),
+                    ),
                 ];
                 let advanced_paths = [
-                    ("Config directory", paths.config_dir.display().to_string()),
-                    ("Documents", paths.documents_dir.display().to_string()),
-                    ("Diagrams", paths.diagrams_dir.display().to_string()),
-                    ("Inbox", paths.inbox_dir.display().to_string()),
-                    ("Backups", paths.backups_dir.display().to_string()),
-                    ("Cache", paths.cache_dir.display().to_string()),
-                    ("Logs", paths.logs_dir.display().to_string()),
-                    ("Temporary files", paths.temp_dir.display().to_string()),
+                    ("Config directory", clean_config_dir),
+                    (
+                        "Documents",
+                        clean_display_path(&paths.documents_dir.display().to_string()),
+                    ),
+                    (
+                        "Diagrams",
+                        clean_display_path(&paths.diagrams_dir.display().to_string()),
+                    ),
+                    (
+                        "Inbox",
+                        clean_display_path(&paths.inbox_dir.display().to_string()),
+                    ),
+                    (
+                        "Backups",
+                        clean_display_path(&paths.backups_dir.display().to_string()),
+                    ),
+                    (
+                        "Cache",
+                        clean_display_path(&paths.cache_dir.display().to_string()),
+                    ),
+                    (
+                        "Logs",
+                        clean_display_path(&paths.logs_dir.display().to_string()),
+                    ),
+                    (
+                        "Temporary files",
+                        clean_display_path(&paths.temp_dir.display().to_string()),
+                    ),
                 ];
-                let index_line = match &self.search_status {
+                let (index_line, index_iso_tooltip) = match &self.search_status {
                     Some(st) => match &st.last_rebuilt_at {
-                        Some(ts) => {
-                            format!("{} items indexed · Last rebuilt {}", st.total_items, ts)
-                        }
-                        None => format!("{} items indexed", st.total_items),
+                        Some(ts) => (
+                            format!(
+                                "{} items indexed · Last rebuilt {}",
+                                st.total_items,
+                                format_human_timestamp(ts)
+                            ),
+                            Some(ts.clone()),
+                        ),
+                        None => (format!("{} items indexed", st.total_items), None),
                     },
-                    None => "Search index status unavailable.".to_string(),
+                    None => ("Search index status unavailable.".to_string(), None),
+                };
+
+                let build_path_row = |id_prefix: &'static str,
+                                      label: &'static str,
+                                      val: String,
+                                      base: &str,
+                                      copied: bool,
+                                      cx: &mut Context<Self>| {
+                    let lbl = label;
+                    let v_click = val.clone();
+                    let (dim_prefix, highlight_tail) = split_path_display(&val, base);
+                    let group_name = SharedString::from(format!("grp-{id_prefix}-{label}"));
+                    div()
+                        .id(SharedString::from(format!("{id_prefix}-{label}")))
+                        .group(group_name.clone())
+                        .px(scale_px(8.0, ui_scale))
+                        .py(scale_px(5.0, ui_scale))
+                        .rounded(px(4.0))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(theme.bg_subtle))
+                        .flex()
+                        .items_center()
+                        .gap(scale_px(12.0, ui_scale))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, _, cx| {
+                                this.copy_storage_path(lbl, &v_click, cx);
+                            }),
+                        )
+                        .child(
+                            div()
+                                .w(scale_px(128.0, ui_scale))
+                                .flex_shrink_0()
+                                .text_size(scale_px(12.0, ui_scale))
+                                .text_color(theme.text_secondary)
+                                .child(label),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .flex()
+                                .items_center()
+                                .font_family(crate::app::theme::mono_font_family())
+                                .text_size(scale_px(11.5, ui_scale))
+                                .when(!dim_prefix.is_empty(), |row| {
+                                    row.child(div().text_color(theme.text_muted).child(dim_prefix))
+                                })
+                                .child(
+                                    div()
+                                        .text_color(theme.text_primary)
+                                        .font_weight(gpui::FontWeight::MEDIUM)
+                                        .child(highlight_tail),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .flex()
+                                .items_center()
+                                .gap(px(4.0))
+                                .when(copied, |el| {
+                                    el.child(
+                                        div()
+                                            .text_size(scale_px(11.0, ui_scale))
+                                            .text_color(theme.status_success)
+                                            .child("Copied"),
+                                    )
+                                })
+                                .child(
+                                    div()
+                                        .opacity(if copied { 1.0 } else { 0.0 })
+                                        .group_hover(group_name, |s| s.opacity(1.0))
+                                        .child(render_icon(
+                                            if copied {
+                                                IconKind::Check
+                                            } else {
+                                                IconKind::Copy
+                                            },
+                                            scale_px(12.0, ui_scale),
+                                            if copied {
+                                                theme.status_success
+                                            } else {
+                                                theme.text_muted
+                                            },
+                                        )),
+                                ),
+                        )
                 };
 
                 div()
@@ -1820,32 +2125,68 @@ impl Render for SettingsWorkspace {
                         &theme,
                         ui_scale,
                     ))
-                    .child(setting_row(
-                        "Workspace search index",
-                        index_line,
-                        action_button(
-                            "stor-rebuild-idx",
-                            if self.rebuilding_index {
-                                "Rebuilding…"
-                            } else {
-                                "Rebuild index"
-                            },
-                            ButtonVariant::Secondary,
-                            ButtonSize::Sm,
-                            self.rebuilding_index,
-                            &theme,
-                            ui_scale,
-                        )
-                        .when(!self.rebuilding_index, |el| {
-                            el.on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|this, _, _, cx| this.rebuild_index_async(cx)),
+                    .child(
+                        div()
+                            .id("stor-search-index-card")
+                            .p(scale_px(12.0, ui_scale))
+                            .rounded(px(6.0))
+                            .border_1()
+                            .border_color(theme.border_subtle)
+                            .bg(theme.bg_surface)
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(scale_px(12.0, ui_scale))
+                            .when_some(index_iso_tooltip, |el, iso| {
+                                el.tooltip(move |_, cx| {
+                                    cx.new(|_| SettingsTooltip(format!("Exact timestamp: {iso}")))
+                                        .into()
+                                })
+                                .tooltip_show_delay(std::time::Duration::ZERO)
+                            })
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(2.0))
+                                    .child(
+                                        div()
+                                            .text_size(scale_px(13.0, ui_scale))
+                                            .font_weight(gpui::FontWeight::MEDIUM)
+                                            .text_color(theme.text_primary)
+                                            .child("Workspace search index"),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(scale_px(11.5, ui_scale))
+                                            .text_color(theme.text_secondary)
+                                            .child(index_line),
+                                    ),
                             )
-                        })
-                        .into_any_element(),
-                        &theme,
-                        ui_scale,
-                    ))
+                            .child(
+                                action_button(
+                                    "stor-rebuild-idx",
+                                    if self.rebuilding_index {
+                                        "Rebuilding…"
+                                    } else {
+                                        "Rebuild index"
+                                    },
+                                    ButtonVariant::Secondary,
+                                    ButtonSize::Sm,
+                                    self.rebuilding_index,
+                                    &theme,
+                                    ui_scale,
+                                )
+                                .when(!self.rebuilding_index, |el| {
+                                    el.on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(|this, _, _, cx| this.rebuild_index_async(cx)),
+                                    )
+                                }),
+                            ),
+                    )
                     .child(
                         div()
                             .p(scale_px(12.0, ui_scale))
@@ -1858,69 +2199,139 @@ impl Render for SettingsWorkspace {
                             .gap(scale_px(10.0, ui_scale))
                             .child(
                                 div()
-                                    .text_size(scale_px(13.0, ui_scale))
-                                    .font_weight(gpui::FontWeight::MEDIUM)
-                                    .text_color(theme.text_primary)
-                                    .child("Backup & maintenance"),
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(2.0))
+                                    .child(
+                                        div()
+                                            .text_size(scale_px(13.0, ui_scale))
+                                            .font_weight(gpui::FontWeight::MEDIUM)
+                                            .text_color(theme.text_primary)
+                                            .child("Backup & maintenance"),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(scale_px(11.5, ui_scale))
+                                            .text_color(theme.text_secondary)
+                                            .child(
+                                                "Export or restore a full workspace snapshot, or clear temporary caches and old logs.",
+                                            ),
+                                    ),
                             )
                             .child(
                                 div()
                                     .flex()
+                                    .items_center()
+                                    .justify_between()
                                     .gap(scale_px(8.0, ui_scale))
                                     .child(
-                                        action_button(
-                                            "stor-export",
-                                            "Export backup…",
-                                            ButtonVariant::Secondary,
-                                            ButtonSize::Sm,
-                                            false,
-                                            &theme,
-                                            ui_scale,
-                                        )
-                                        .on_mouse_down(
-                                            MouseButton::Left,
-                                            cx.listener(|this, _, _, cx| this.export_backup(cx)),
-                                        ),
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap(scale_px(8.0, ui_scale))
+                                            .child(
+                                                div()
+                                                    .id("stor-export")
+                                                    .px(scale_px(10.0, ui_scale))
+                                                    .py(scale_px(5.0, ui_scale))
+                                                    .rounded(px(4.0))
+                                                    .bg(theme.bg_elevated)
+                                                    .border_1()
+                                                    .border_color(theme.border_subtle)
+                                                    .cursor_pointer()
+                                                    .hover(|s| {
+                                                        s.bg(theme.bg_subtle)
+                                                            .border_color(theme.border_strong)
+                                                    })
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap(px(6.0))
+                                                    .text_size(scale_px(11.5, ui_scale))
+                                                    .text_color(theme.text_primary)
+                                                    .child(
+                                                        div()
+                                                            .text_color(theme.text_muted)
+                                                            .child("↓"),
+                                                    )
+                                                    .child("Export backup…")
+                                                    .on_mouse_down(
+                                                        MouseButton::Left,
+                                                        cx.listener(|this, _, _, cx| {
+                                                            this.export_backup(cx)
+                                                        }),
+                                                    ),
+                                            )
+                                            .child(
+                                                div()
+                                                    .id("stor-restore")
+                                                    .px(scale_px(10.0, ui_scale))
+                                                    .py(scale_px(5.0, ui_scale))
+                                                    .rounded(px(4.0))
+                                                    .bg(theme.bg_elevated)
+                                                    .border_1()
+                                                    .border_color(theme.border_subtle)
+                                                    .cursor_pointer()
+                                                    .hover(|s| {
+                                                        s.bg(theme.bg_subtle)
+                                                            .border_color(theme.border_strong)
+                                                    })
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap(px(6.0))
+                                                    .text_size(scale_px(11.5, ui_scale))
+                                                    .text_color(theme.text_primary)
+                                                    .child(
+                                                        div()
+                                                            .text_color(theme.text_muted)
+                                                            .child("↑"),
+                                                    )
+                                                    .child("Restore backup…")
+                                                    .on_mouse_down(
+                                                        MouseButton::Left,
+                                                        cx.listener(|this, _, _, cx| {
+                                                            this.begin_restore_backup(cx)
+                                                        }),
+                                                    ),
+                                            ),
                                     )
                                     .child(
-                                        action_button(
-                                            "stor-restore",
-                                            "Restore backup…",
-                                            ButtonVariant::Secondary,
-                                            ButtonSize::Sm,
-                                            false,
-                                            &theme,
-                                            ui_scale,
-                                        )
-                                        .on_mouse_down(
-                                            MouseButton::Left,
-                                            cx.listener(|this, _, _, cx| {
-                                                this.begin_restore_backup(cx)
-                                            }),
-                                        ),
-                                    )
-                                    .child(
-                                        action_button(
-                                            "stor-maint",
-                                            if self.running_maintenance {
+                                        div()
+                                            .id("stor-maint")
+                                            .px(scale_px(10.0, ui_scale))
+                                            .py(scale_px(5.0, ui_scale))
+                                            .rounded(px(4.0))
+                                            .border_1()
+                                            .border_color(theme.border_subtle)
+                                            .when(!self.running_maintenance, |el| {
+                                                el.cursor_pointer().hover(|s| {
+                                                    s.bg(theme.bg_subtle)
+                                                        .border_color(theme.border_strong)
+                                                        .text_color(theme.text_primary)
+                                                })
+                                            })
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(6.0))
+                                            .text_size(scale_px(11.5, ui_scale))
+                                            .text_color(theme.text_secondary)
+                                            .child(render_icon(
+                                                IconKind::Trash,
+                                                scale_px(11.5, ui_scale),
+                                                theme.text_muted,
+                                            ))
+                                            .child(if self.running_maintenance {
                                                 "Cleaning…"
                                             } else {
                                                 "Clear cache & prune logs"
-                                            },
-                                            ButtonVariant::Ghost,
-                                            ButtonSize::Sm,
-                                            self.running_maintenance,
-                                            &theme,
-                                            ui_scale,
-                                        )
-                                        .when(!self.running_maintenance, |el| {
-                                            el.on_mouse_down(
-                                                MouseButton::Left,
-                                                cx.listener(|this, _, _, cx| {
-                                                    this.run_maintenance_async(cx)
-                                                }),
-                                            )
-                                        }),
+                                            })
+                                            .when(!self.running_maintenance, |el| {
+                                                el.on_mouse_down(
+                                                    MouseButton::Left,
+                                                    cx.listener(|this, _, _, cx| {
+                                                        this.run_maintenance_async(cx)
+                                                    }),
+                                                )
+                                            }),
                                     ),
                             ),
                     )
@@ -1933,12 +2344,13 @@ impl Render for SettingsWorkspace {
                             .bg(theme.bg_surface)
                             .flex()
                             .flex_col()
-                            .gap(scale_px(8.0, ui_scale))
+                            .gap(scale_px(6.0, ui_scale))
                             .child(
                                 div()
                                     .flex()
                                     .items_center()
                                     .justify_between()
+                                    .mb(px(2.0))
                                     .child(
                                         div()
                                             .flex()
@@ -1956,7 +2368,7 @@ impl Render for SettingsWorkspace {
                                                     .text_size(scale_px(11.5, ui_scale))
                                                     .text_color(theme.text_secondary)
                                                     .child(
-                                                        "Click any path to copy it to the clipboard.",
+                                                        "Hover or click any path to copy it to the clipboard.",
                                                     ),
                                             ),
                                     )
@@ -1996,51 +2408,7 @@ impl Render for SettingsWorkspace {
                             )
                             .children(primary_paths.into_iter().map(|(label, val)| {
                                 let copied = self.copied_path_label.as_deref() == Some(label);
-                                let lbl = label;
-                                let v_click = val.clone();
-                                div()
-                                    .id(SharedString::from(format!("path-copy-{label}")))
-                                    .px(scale_px(8.0, ui_scale))
-                                    .py(scale_px(5.0, ui_scale))
-                                    .rounded(px(4.0))
-                                    .cursor_pointer()
-                                    .hover(|s| s.bg(theme.bg_subtle))
-                                    .flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .gap(scale_px(8.0, ui_scale))
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(move |this, _, _, cx| {
-                                            this.copy_storage_path(lbl, &v_click, cx);
-                                        }),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(scale_px(12.0, ui_scale))
-                                            .text_color(theme.text_secondary)
-                                            .child(label),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .gap(scale_px(6.0, ui_scale))
-                                            .child(
-                                                div()
-                                                    .text_size(scale_px(11.5, ui_scale))
-                                                    .text_color(theme.text_primary)
-                                                    .child(val),
-                                            )
-                                            .when(copied, |el| {
-                                                el.child(
-                                                    div()
-                                                        .text_size(scale_px(11.0, ui_scale))
-                                                        .text_color(theme.status_success)
-                                                        .child("Copied"),
-                                                )
-                                            }),
-                                    )
+                                build_path_row("path-copy", label, val, &shared_root, copied, cx)
                             }))
                             .child(
                                 div()
@@ -2079,51 +2447,7 @@ impl Render for SettingsWorkspace {
                             .when(self.advanced_paths_open, |el| {
                                 el.children(advanced_paths.into_iter().map(|(label, val)| {
                                     let copied = self.copied_path_label.as_deref() == Some(label);
-                                    let lbl = label;
-                                    let v_click = val.clone();
-                                    div()
-                                        .id(SharedString::from(format!("adv-path-{label}")))
-                                        .px(scale_px(8.0, ui_scale))
-                                        .py(scale_px(4.0, ui_scale))
-                                        .rounded(px(4.0))
-                                        .cursor_pointer()
-                                        .hover(|s| s.bg(theme.bg_subtle))
-                                        .flex()
-                                        .items_center()
-                                        .justify_between()
-                                        .gap(scale_px(8.0, ui_scale))
-                                        .on_mouse_down(
-                                            MouseButton::Left,
-                                            cx.listener(move |this, _, _, cx| {
-                                                this.copy_storage_path(lbl, &v_click, cx);
-                                            }),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_size(scale_px(11.5, ui_scale))
-                                                .text_color(theme.text_muted)
-                                                .child(label),
-                                        )
-                                        .child(
-                                            div()
-                                                .flex()
-                                                .items_center()
-                                                .gap(scale_px(6.0, ui_scale))
-                                                .child(
-                                                    div()
-                                                        .text_size(scale_px(11.0, ui_scale))
-                                                        .text_color(theme.text_secondary)
-                                                        .child(val),
-                                                )
-                                                .when(copied, |e| {
-                                                    e.child(
-                                                        div()
-                                                            .text_size(scale_px(11.0, ui_scale))
-                                                            .text_color(theme.status_success)
-                                                            .child("Copied"),
-                                                    )
-                                                }),
-                                        )
+                                    build_path_row("adv-path", label, val, &shared_root, copied, cx)
                                 }))
                             }),
                     )
@@ -2212,7 +2536,6 @@ impl Render for SettingsWorkspace {
             .relative()
             .flex()
             .bg(theme.bg_canvas)
-            .child(crate::ui::background::dotted_background(theme.bg_canvas))
             .capture_key_down(cx.listener(Self::handle_shortcut_key_down))
             .child(sidebar)
             .child(
@@ -2290,6 +2613,7 @@ fn section_title(
         .gap(px(2.0))
         .child(
             div()
+                .font_family(crate::app::theme::display_font_family())
                 .text_size(scale_px(16.0, ui_scale))
                 .font_weight(gpui::FontWeight::SEMIBOLD)
                 .text_color(theme.text_primary)

@@ -9,6 +9,7 @@ pub mod design;
 pub mod diagnostics;
 pub mod frames;
 pub mod gestures;
+mod inline;
 pub mod inspector;
 pub mod launch;
 pub mod mutations;

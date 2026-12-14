@@ -35,6 +35,10 @@ pub enum IconKind {
     ZoomOut,
     Entry,
     Plus,
+    Play,
+    Pause,
+    SkipBack,
+    SkipForward,
 }
 
 pub(crate) fn lucide_svg(kind: IconKind) -> &'static str {
@@ -72,6 +76,10 @@ pub(crate) fn lucide_svg(kind: IconKind) -> &'static str {
         IconKind::ZoomOut => include_str!("../../assets/lucide/zoom-out.svg"),
         IconKind::Entry => include_str!("../../assets/lucide/house.svg"),
         IconKind::Plus => include_str!("../../assets/lucide/plus.svg"),
+        IconKind::Play => include_str!("../../assets/lucide/play.svg"),
+        IconKind::Pause => include_str!("../../assets/lucide/pause.svg"),
+        IconKind::SkipBack => include_str!("../../assets/lucide/skip-back.svg"),
+        IconKind::SkipForward => include_str!("../../assets/lucide/skip-forward.svg"),
     }
 }
 

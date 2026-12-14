@@ -1,21 +1,151 @@
-use std::collections::HashSet;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex};
+
+#[derive(Debug, Clone)]
+pub struct OffscreenEdgeChip {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    pub target_identity: String,
+}
 
 use gpui::{
     AnyElement, App, BorderStyle, Bounds, Corners, Edges, Font, FontWeight, Hsla, IntoElement,
-    PathBuilder, Pixels, Point, RenderImage, SharedString, Styled, TextAlign, TextRun, Window,
-    canvas, hsla, px, quad, size,
+    PathBuilder, Pixels, Point, SharedString, Styled, TextAlign, TextRun, Window, canvas, hsla, px,
+    quad, size,
 };
 
-use crate::app::theme::GraphiteTheme;
-use crate::atlas::board::BoardScene;
+use crate::app::theme::{GraphiteTheme, display_font_family, mono_font_family};
+use crate::atlas::board::{BoardScene, SceneWire};
 use crate::atlas::frames::FRAME_HEADER_HEIGHT;
 use crate::atlas::gestures::ActiveGesture;
 use crate::atlas::presentation::{SemanticZoomTier, semantic_zoom_tier};
-use crate::atlas::projection::CARD_WIDTH_STANDARD;
-use crate::atlas::session::PageDisplayMode;
+use crate::atlas::projection::{CARD_WIDTH_STANDARD, WireKind};
+use crate::atlas::session::{PageDisplayMode, TraceViewportMode};
 use crate::atlas::viewport::{BoardRect, Viewport};
+use crate::atlas::wires::sample_rounded_polyline;
 use crate::ui::icons::{IconKind, lucide_svg};
+
+#[derive(Clone, Copy)]
+enum WirePattern {
+    Solid,
+    Dashed,
+    Dotted,
+}
+
+fn wire_base_color(kind: WireKind, theme: &GraphiteTheme) -> Hsla {
+    match kind {
+        WireKind::Navigation => theme.resource_color("page"),
+        WireKind::Composition => theme.resource_color("component"),
+        WireKind::Data => theme.resource_color("data"),
+    }
+}
+
+fn wire_pattern(wire: &SceneWire) -> WirePattern {
+    match wire.wire_kind {
+        WireKind::Navigation if wire.is_overlay || wire.is_conditional => WirePattern::Dashed,
+        WireKind::Navigation => WirePattern::Solid,
+        WireKind::Composition => WirePattern::Dashed,
+        WireKind::Data => WirePattern::Dotted,
+    }
+}
+
+fn wire_style(
+    wire: &SceneWire,
+    selected: &HashSet<String>,
+    hovered: Option<&str>,
+    focus_subgraph: bool,
+    theme: &GraphiteTheme,
+) -> Option<(Hsla, bool)> {
+    let selected_edge =
+        selected.contains(&wire.from_identity) || selected.contains(&wire.to_identity);
+    if focus_subgraph && !selected.is_empty() && !selected_edge {
+        return None;
+    }
+    let hovered_edge = hovered.is_some_and(|id| wire.from_identity == id || wire.to_identity == id);
+    let spotlighted = if hovered.is_some() {
+        hovered_edge
+    } else {
+        selected_edge
+    };
+    let base = wire_base_color(wire.wire_kind, theme);
+    let alpha = if spotlighted {
+        0.95
+    } else if hovered.is_some() || !selected.is_empty() {
+        0.12
+    } else {
+        0.15
+    };
+    Some((base.opacity(alpha), spotlighted))
+}
+
+fn paint_polyline_stroke(
+    points: &[(f32, f32)],
+    stroke_w: f32,
+    pattern: WirePattern,
+    zoom: f32,
+    color: Hsla,
+    window: &mut Window,
+) {
+    if points.len() < 2 {
+        return;
+    }
+    match pattern {
+        WirePattern::Solid => {
+            let mut pb = PathBuilder::stroke(px(stroke_w));
+            pb.move_to(gpui::point(px(points[0].0), px(points[0].1)));
+            for &(x, y) in &points[1..] {
+                pb.line_to(gpui::point(px(x), px(y)));
+            }
+            if let Ok(path) = pb.build() {
+                window.paint_path(path, color);
+            }
+        }
+        WirePattern::Dashed | WirePattern::Dotted => {
+            let (dash_len, gap_len) = match pattern {
+                WirePattern::Dashed => ((8.0 * zoom).max(4.0), (5.0 * zoom).max(3.0)),
+                WirePattern::Dotted => ((2.4 * zoom).max(1.5), (4.5 * zoom).max(2.5)),
+                WirePattern::Solid => unreachable!(),
+            };
+            let mut pb = PathBuilder::stroke(px(stroke_w));
+            let mut drawing = true;
+            let mut remaining = dash_len;
+            let mut has_segments = false;
+            for pair in points.windows(2) {
+                let (mut x0, mut y0) = pair[0];
+                let (x1, y1) = pair[1];
+                let mut seg_len = (x1 - x0).hypot(y1 - y0);
+                if seg_len < 0.001 {
+                    continue;
+                }
+                let ux = (x1 - x0) / seg_len;
+                let uy = (y1 - y0) / seg_len;
+                while seg_len > 0.001 {
+                    let step = seg_len.min(remaining);
+                    let nx = x0 + ux * step;
+                    let ny = y0 + uy * step;
+                    if drawing {
+                        pb.move_to(gpui::point(px(x0), px(y0)));
+                        pb.line_to(gpui::point(px(nx), px(ny)));
+                        has_segments = true;
+                    }
+                    x0 = nx;
+                    y0 = ny;
+                    seg_len -= step;
+                    remaining -= step;
+                    if remaining <= 0.001 {
+                        drawing = !drawing;
+                        remaining = if drawing { dash_len } else { gap_len };
+                    }
+                }
+            }
+            if has_segments && let Ok(path) = pb.build() {
+                window.paint_path(path, color);
+            }
+        }
+    }
+}
 
 #[derive(Clone, Copy)]
 pub struct MinimapLayout {
@@ -79,8 +209,8 @@ fn paint_canvas_text(
     let _ = shaped.paint(origin, line_height, TextAlign::Left, None, window, cx);
 }
 
-fn kind_accent_color(_kind: &str, theme: &GraphiteTheme) -> Hsla {
-    theme.text_muted
+fn kind_accent_color(kind: &str, theme: &GraphiteTheme) -> Hsla {
+    theme.resource_color(kind)
 }
 
 fn paint_node_icon(
@@ -159,6 +289,20 @@ fn paint_node_icon(
             p.line_to(pt(0.68, 0.50));
             p.line_to(pt(0.76, 0.70));
         }
+        "skill" | "documentation" => {
+            p.move_to(pt(0.26, 0.20));
+            p.line_to(pt(0.60, 0.20));
+            p.line_to(pt(0.74, 0.34));
+            p.line_to(pt(0.74, 0.80));
+            p.line_to(pt(0.26, 0.80));
+            p.close();
+            p.move_to(pt(0.36, 0.46));
+            p.line_to(pt(0.64, 0.46));
+            p.move_to(pt(0.36, 0.58));
+            p.line_to(pt(0.64, 0.58));
+            p.move_to(pt(0.36, 0.70));
+            p.line_to(pt(0.54, 0.70));
+        }
         "endpoint" => {
             p.move_to(pt(0.22, 0.50));
             p.line_to(pt(0.44, 0.50));
@@ -215,6 +359,7 @@ fn kind_badge_label(kind: &str, is_entry: bool, is_overlay: bool) -> &'static st
             "requirement" => "REQ",
             "state" => "STATE",
             "skill" => "SKILL",
+            "documentation" => "DOC",
             _ => "RESOURCE",
         }
     }
@@ -233,11 +378,14 @@ pub fn render_board_canvas(
     viewport: Viewport,
     selected: Arc<HashSet<String>>,
     hovered_identity: Option<String>,
+    drop_target_identity: Option<String>,
     gesture: ActiveGesture,
     show_minimap: bool,
     page_display_mode: PageDisplayMode,
+    viewport_mode: TraceViewportMode,
     focus_subgraph: bool,
     minimap_layout: Arc<Mutex<Option<MinimapLayout>>>,
+    offscreen_chips: Arc<Mutex<Vec<OffscreenEdgeChip>>>,
     canvas_origin: Arc<Mutex<(f32, f32)>>,
     theme: GraphiteTheme,
 ) -> AnyElement {
@@ -253,6 +401,10 @@ pub fn render_board_canvas(
             let vh = f32::from(bounds.size.height);
             let z = viewport.zoom;
             let base_font = window.text_style().font();
+            let mut display_font = base_font.clone();
+            display_font.family = display_font_family();
+            let mut mono_font = base_font.clone();
+            mono_font.family = mono_font_family();
 
             let to_win = |bx: f32, by: f32| {
                 let (sx, sy) = viewport.board_to_screen(bx, by);
@@ -334,117 +486,132 @@ pub fn render_board_canvas(
                 );
             }
 
-            let mut hover_neighbors = HashSet::new();
+            let marquee_candidates: HashSet<String> = gesture
+                .marquee_rect()
+                .map(|rect| scene.cards_in_marquee(rect))
+                .unwrap_or_default();
+            let effective_selected: HashSet<String> = if marquee_candidates.is_empty() {
+                (*selected).clone()
+            } else {
+                let mut merged = (*selected).clone();
+                merged.extend(marquee_candidates.iter().cloned());
+                merged
+            };
+
+            let spotlight_active = hovered_identity.is_some() || !effective_selected.is_empty();
+            let mut spotlight_neighbors = HashSet::new();
             if let Some(hovered) = hovered_identity.as_deref() {
                 for wire in &scene.wires {
                     if wire.from_identity == hovered {
-                        hover_neighbors.insert(wire.to_identity.as_str());
+                        spotlight_neighbors.insert(wire.to_identity.as_str());
                     } else if wire.to_identity == hovered {
-                        hover_neighbors.insert(wire.from_identity.as_str());
+                        spotlight_neighbors.insert(wire.from_identity.as_str());
+                    }
+                }
+            } else if !effective_selected.is_empty() {
+                for wire in &scene.wires {
+                    if effective_selected.contains(&wire.from_identity) {
+                        spotlight_neighbors.insert(wire.to_identity.as_str());
+                    }
+                    if effective_selected.contains(&wire.to_identity) {
+                        spotlight_neighbors.insert(wire.from_identity.as_str());
                     }
                 }
             }
             let mut focus_neighbors = HashSet::new();
-            if focus_subgraph && !selected.is_empty() {
+            if focus_subgraph && !effective_selected.is_empty() {
                 for wire in &scene.wires {
-                    if selected.contains(&wire.from_identity) {
+                    if effective_selected.contains(&wire.from_identity) {
                         focus_neighbors.insert(wire.to_identity.as_str());
                     }
-                    if selected.contains(&wire.to_identity) {
+                    if effective_selected.contains(&wire.to_identity) {
                         focus_neighbors.insert(wire.from_identity.as_str());
                     }
                 }
             }
 
-            // 3. Wires
-            for wire in &scene.wires {
-                let g = wire.geometry;
-                let wrect = BoardRect {
-                    x: g.start_x.min(g.end_x).min(g.ctrl1_x).min(g.ctrl2_x) - 24.0,
-                    y: g.start_y.min(g.end_y).min(g.ctrl1_y).min(g.ctrl2_y) - 24.0,
-                    width: g.start_x.max(g.end_x).max(g.ctrl1_x).max(g.ctrl2_x)
-                        - g.start_x.min(g.end_x).min(g.ctrl1_x).min(g.ctrl2_x)
-                        + 48.0,
-                    height: g.start_y.max(g.end_y).max(g.ctrl1_y).max(g.ctrl2_y)
-                        - g.start_y.min(g.end_y).min(g.ctrl1_y).min(g.ctrl2_y)
-                        + 48.0,
-                };
-                if !wrect.intersects(&vis) {
-                    continue;
-                }
-                let connected_to_hover = hovered_identity.as_deref().is_some_and(|hovered| {
-                    wire.from_identity == hovered || wire.to_identity == hovered
-                });
-                let connected_to_focus = !focus_subgraph
-                    || selected.is_empty()
-                    || selected.contains(&wire.from_identity)
-                    || selected.contains(&wire.to_identity);
-                if focus_subgraph && !selected.is_empty() && !connected_to_focus {
-                    continue;
-                }
-                let selected_edge =
-                    selected.contains(&wire.from_identity) || selected.contains(&wire.to_identity);
-                let wire_color = if (hovered_identity.is_some() || !selected.is_empty())
-                    && !connected_to_hover
-                    && !selected_edge
-                {
-                    hsla(0.0, 0.0, 0.62, 0.10)
-                } else if connected_to_hover || selected_edge {
-                    theme.accent
-                } else {
-                    hsla(0.0, 0.0, 0.62, 0.24)
-                };
-                {
-                    let mut pb = PathBuilder::stroke(px(1.5));
-                    pb.move_to(to_win(g.start_x, g.start_y));
-                    pb.cubic_bezier_to(
-                        to_win(g.end_x, g.end_y),
-                        to_win(g.ctrl1_x, g.ctrl1_y),
-                        to_win(g.ctrl2_x, g.ctrl2_y),
-                    );
-                    if let Ok(path) = pb.build() {
-                        window.paint_path(path, wire_color);
+            // 3. Wires (paint dimmed background wires first, then spotlighted wires on top)
+            let mut spotlighted_ports: HashSet<(&str, WireKind)> = HashSet::new();
+            for pass_spotlight in [false, true] {
+                for wire in &scene.wires {
+                    let wrect = wire.geometry.bounding_rect(24.0);
+                    if !wrect.intersects(&vis) {
+                        continue;
                     }
-                }
-
-                if z >= 0.55
-                    && connected_to_hover
-                    && let Some(label) = &wire.label
-                {
-                    let mid_x = (g.start_x + g.ctrl1_x + g.ctrl2_x + g.end_x) * 0.25;
-                    let mid_y = (g.start_y + g.ctrl1_y + g.ctrl2_y + g.end_y) * 0.25;
-                    let mid = to_win(mid_x, mid_y);
-                    let pill_w = ((label.chars().count().min(20) as f32) * 6.5 + 14.0) * z;
-                    let pill_h = 18.0 * z;
-                    let pill_origin = gpui::point(
-                        px(f32::from(mid.x) - pill_w * 0.5),
-                        px(f32::from(mid.y) - pill_h * 0.5),
-                    );
-                    window.paint_quad(quad(
-                        Bounds {
-                            origin: pill_origin,
-                            size: size(px(pill_w), px(pill_h)),
-                        },
-                        Corners::all(px(4.0 * z)),
-                        theme.bg_elevated,
-                        Edges::all(px(1.0)),
+                    let Some((wire_color, is_spotlight)) = wire_style(
+                        wire,
+                        &effective_selected,
+                        hovered_identity.as_deref(),
+                        focus_subgraph,
+                        &theme,
+                    ) else {
+                        continue;
+                    };
+                    if is_spotlight != pass_spotlight {
+                        continue;
+                    }
+                    if is_spotlight {
+                        spotlighted_ports.insert((wire.from_identity.as_str(), wire.wire_kind));
+                        spotlighted_ports.insert((wire.to_identity.as_str(), wire.wire_kind));
+                    }
+                    let screen_pts: Vec<(f32, f32)> = wire
+                        .geometry
+                        .waypoints
+                        .iter()
+                        .map(|&(x, y)| {
+                            let pt = to_win(x, y);
+                            (f32::from(pt.x), f32::from(pt.y))
+                        })
+                        .collect();
+                    let rounded = sample_rounded_polyline(&screen_pts, (10.0 * z).max(3.0));
+                    let stroke_w = if is_spotlight { 2.2 } else { 1.4 };
+                    paint_polyline_stroke(
+                        &rounded,
+                        stroke_w,
+                        wire_pattern(wire),
+                        z,
                         wire_color,
-                        BorderStyle::Solid,
-                    ));
-                    paint_canvas_text(
-                        label,
-                        gpui::point(
-                            px(f32::from(pill_origin.x) + 7.0 * z),
-                            px(f32::from(pill_origin.y) + 3.0 * z),
-                        ),
-                        10.0 * z,
-                        theme.text_secondary,
-                        FontWeight::MEDIUM,
-                        &base_font,
-                        20,
                         window,
-                        cx,
                     );
+
+                    if z >= 0.55
+                        && is_spotlight
+                        && let Some(label) = &wire.label
+                    {
+                        let (mid_x, mid_y) = wire.geometry.midpoint();
+                        let mid = to_win(mid_x, mid_y);
+                        let pill_w = ((label.chars().count().min(20) as f32) * 6.5 + 14.0) * z;
+                        let pill_h = 18.0 * z;
+                        let pill_origin = gpui::point(
+                            px(f32::from(mid.x) - pill_w * 0.5),
+                            px(f32::from(mid.y) - pill_h * 0.5),
+                        );
+                        window.paint_quad(quad(
+                            Bounds {
+                                origin: pill_origin,
+                                size: size(px(pill_w), px(pill_h)),
+                            },
+                            Corners::all(px(4.0 * z)),
+                            theme.bg_elevated,
+                            Edges::all(px(1.0)),
+                            wire_color,
+                            BorderStyle::Solid,
+                        ));
+                        paint_canvas_text(
+                            label,
+                            gpui::point(
+                                px(f32::from(pill_origin.x) + 7.0 * z),
+                                px(f32::from(pill_origin.y) + 3.0 * z),
+                            ),
+                            10.0 * z,
+                            theme.text_secondary,
+                            FontWeight::MEDIUM,
+                            &base_font,
+                            20,
+                            window,
+                            cx,
+                        );
+                    }
                 }
             }
 
@@ -460,11 +627,18 @@ pub fn render_board_canvas(
                     origin,
                     size: size(px(cw), px(ch)),
                 };
-                let is_sel = selected.contains(&card.identity);
+                let is_marquee_hit = marquee_candidates.contains(&card.identity);
+                let is_sel = effective_selected.contains(&card.identity);
                 let is_hovered = hovered_identity.as_deref() == Some(card.identity.as_str());
-                let is_hover_neighbor = hover_neighbors.contains(card.identity.as_str());
+                let is_drop_target =
+                    drop_target_identity.as_deref() == Some(card.identity.as_str());
+                let is_spotlight_member = if hovered_identity.is_some() {
+                    is_hovered || spotlight_neighbors.contains(card.identity.as_str())
+                } else {
+                    is_sel || spotlight_neighbors.contains(card.identity.as_str())
+                };
                 let in_focus = !focus_subgraph
-                    || selected.is_empty()
+                    || effective_selected.is_empty()
                     || is_sel
                     || focus_neighbors.contains(card.identity.as_str());
                 let is_entry = card.page_flow.as_ref().is_some_and(|p| p.is_entry);
@@ -474,14 +648,14 @@ pub fn render_board_canvas(
 
                 let bg = if !in_focus {
                     hsla(0.0, 0.0, 0.05, 0.45)
-                } else if is_sel {
+                } else if is_sel || is_drop_target {
                     theme.bg_elevated
                 } else {
                     theme.bg_surface
                 };
                 let border = if !in_focus {
                     hsla(0.0, 0.0, 0.2, 0.35)
-                } else if is_sel {
+                } else if is_drop_target || is_sel {
                     theme.accent
                 } else if is_hovered {
                     theme.border_strong
@@ -492,8 +666,22 @@ pub fn render_board_canvas(
                 } else {
                     theme.border_subtle
                 };
-                let border_w = if is_sel || is_hovered { 2.0 } else { 1.0 };
-                let radius = (6.0 * z).max(3.0);
+                let is_mobile_page =
+                    card.kind == "page" && viewport_mode == TraceViewportMode::Mobile;
+                let border_w = if is_drop_target {
+                    2.5
+                } else if is_sel || is_hovered {
+                    2.0
+                } else if is_mobile_page {
+                    1.5
+                } else {
+                    1.0
+                };
+                let radius = if is_mobile_page {
+                    (16.0 * z).max(4.0)
+                } else {
+                    (6.0 * z).max(3.0)
+                };
 
                 window.paint_quad(quad(
                     cbounds,
@@ -503,17 +691,116 @@ pub fn render_board_canvas(
                     border,
                     BorderStyle::Solid,
                 ));
+                if is_marquee_hit {
+                    window.paint_quad(quad(
+                        cbounds,
+                        Corners::all(px(radius)),
+                        theme.accent.opacity(0.10),
+                        Edges::all(px(0.0)),
+                        gpui::transparent_black(),
+                        BorderStyle::Solid,
+                    ));
+                }
 
                 if card.kind == "page" {
-                    if is_entry || is_overlay {
-                        let badge_label = kind_badge_label(&card.kind, is_entry, is_overlay);
+                    let chrome_offset = if is_mobile_page { 14.0 } else { 14.0 };
+                    if is_mobile_page {
+                        // Subtle top speaker/notch pill
+                        let notch_w = 42.0 * z;
+                        let notch_h = (4.0 * z).max(2.0);
+                        window.paint_quad(quad(
+                            Bounds {
+                                origin: gpui::point(
+                                    px(cx0 + (cw - notch_w) * 0.5),
+                                    px(cy0 + 6.0 * z),
+                                ),
+                                size: size(px(notch_w), px(notch_h)),
+                            },
+                            Corners::all(px(notch_h * 0.5)),
+                            theme.border_strong.opacity(0.65),
+                            Edges::all(px(0.0)),
+                            gpui::transparent_black(),
+                            BorderStyle::Solid,
+                        ));
+                        // Subtle bottom home-indicator pill
+                        let home_w = 48.0 * z;
+                        let home_h = (3.0 * z).max(1.5);
+                        window.paint_quad(quad(
+                            Bounds {
+                                origin: gpui::point(
+                                    px(cx0 + (cw - home_w) * 0.5),
+                                    px(cy0 + ch - 7.0 * z),
+                                ),
+                                size: size(px(home_w), px(home_h)),
+                            },
+                            Corners::all(px(home_h * 0.5)),
+                            theme.border_strong.opacity(0.55),
+                            Edges::all(px(0.0)),
+                            gpui::transparent_black(),
+                            BorderStyle::Solid,
+                        ));
+                    } else {
+                        // Subtle desktop browser top strip with window dots
+                        let bar_h = 16.0 * z;
+                        window.paint_quad(quad(
+                            Bounds {
+                                origin,
+                                size: size(px(cw), px(bar_h)),
+                            },
+                            Corners {
+                                top_left: px(radius),
+                                top_right: px(radius),
+                                bottom_left: px(0.0),
+                                bottom_right: px(0.0),
+                            },
+                            theme.bg_subtle.opacity(0.75),
+                            Edges::all(px(0.0)),
+                            gpui::transparent_black(),
+                            BorderStyle::Solid,
+                        ));
+                        let dot_r = (2.4 * z).max(1.2);
+                        for idx in 0..3 {
+                            let dx = cx0 + (10.0 + (idx as f32) * 8.0) * z;
+                            let dy = cy0 + bar_h * 0.5 - dot_r;
+                            window.paint_quad(quad(
+                                Bounds {
+                                    origin: gpui::point(px(dx), px(dy)),
+                                    size: size(px(dot_r * 2.0), px(dot_r * 2.0)),
+                                },
+                                Corners::all(px(dot_r)),
+                                theme.border_strong.opacity(0.65),
+                                Edges::all(px(0.0)),
+                                gpui::transparent_black(),
+                                BorderStyle::Solid,
+                            ));
+                        }
+                    }
+
+                    let is_state_page = card
+                        .page_flow
+                        .as_ref()
+                        .is_some_and(|p| p.state_of_page.is_some());
+                    let special_badge = card.page_flow.as_ref().and_then(|p| {
+                        crate::atlas::page_editor::page_presentation_badge(&p.presentation)
+                    });
+                    if is_entry || is_overlay || is_state_page || special_badge.is_some() {
+                        let badge_label = if is_state_page {
+                            "STATE"
+                        } else if let Some(badge) = special_badge {
+                            badge
+                        } else {
+                            kind_badge_label(&card.kind, is_entry, is_overlay)
+                        };
                         paint_canvas_text(
                             badge_label,
-                            gpui::point(px(cx0 + cw - 58.0 * z), px(cy0 + 12.0 * z)),
+                            gpui::point(
+                                px(cx0 + cw - 58.0 * z),
+                                px(cy0 + (if is_mobile_page { 14.0 } else { 3.0 }) * z),
+                            ),
                             9.0 * z,
                             theme.accent_hover,
                             FontWeight::SEMIBOLD,
-                            &base_font,
+                            &mono_font,
                             10,
                             window,
                             cx,
@@ -522,7 +809,8 @@ pub fn render_board_canvas(
 
                     // Icon tile
                     let tile_size = 28.0 * z;
-                    let tile_origin = gpui::point(px(cx0 + 14.0 * z), px(cy0 + 22.0 * z));
+                    let tile_origin =
+                        gpui::point(px(cx0 + 14.0 * z), px(cy0 + (22.0 + chrome_offset) * z));
                     window.paint_quad(quad(
                         Bounds {
                             origin: tile_origin,
@@ -539,35 +827,40 @@ pub fn render_board_canvas(
                     // Title & route
                     paint_canvas_text(
                         &card.title,
-                        gpui::point(px(cx0 + 50.0 * z), px(cy0 + 21.0 * z)),
+                        gpui::point(px(cx0 + 50.0 * z), px(cy0 + (21.0 + chrome_offset) * z)),
                         13.0 * z,
                         theme.text_primary,
                         FontWeight::SEMIBOLD,
-                        &base_font,
-                        24,
+                        &display_font,
+                        if is_mobile_page { 16 } else { 24 },
                         window,
                         cx,
                     );
                     paint_canvas_text(
                         &card.subtitle,
-                        gpui::point(px(cx0 + 50.0 * z), px(cy0 + 38.0 * z)),
+                        gpui::point(px(cx0 + 50.0 * z), px(cy0 + (38.0 + chrome_offset) * z)),
                         11.0 * z,
                         theme.text_muted,
                         FontWeight::NORMAL,
-                        &base_font,
-                        28,
+                        &mono_font,
+                        if is_mobile_page { 18 } else { 28 },
                         window,
                         cx,
                     );
 
-                    // Divider
-                    window.paint_quad(gpui::fill(
-                        Bounds {
-                            origin: gpui::point(px(cx0 + 14.0 * z), px(cy0 + 58.0 * z)),
-                            size: size(px((cw - 28.0 * z).max(0.0)), px(1.0)),
-                        },
-                        theme.border_subtle,
-                    ));
+                    // Divider + Body rows (hidden in Compact mode)
+                    if page_display_mode != PageDisplayMode::Compact {
+                        window.paint_quad(gpui::fill(
+                            Bounds {
+                                origin: gpui::point(
+                                    px(cx0 + 14.0 * z),
+                                    px(cy0 + (58.0 + chrome_offset) * z),
+                                ),
+                                size: size(px((cw - 28.0 * z).max(0.0)), px(1.0)),
+                            },
+                            theme.border_subtle,
+                        ));
+                    }
 
                     // Body rows
                     if page_display_mode != PageDisplayMode::Compact
@@ -576,7 +869,10 @@ pub fn render_board_canvas(
                         if tier == SemanticZoomTier::Overview {
                             paint_canvas_text(
                                 &format!("{} elements", pf.rows.len()),
-                                gpui::point(px(cx0 + 14.0 * z), px(cy0 + 68.0 * z)),
+                                gpui::point(
+                                    px(cx0 + 14.0 * z),
+                                    px(cy0 + (68.0 + chrome_offset) * z),
+                                ),
                                 11.0 * z,
                                 theme.text_muted,
                                 FontWeight::NORMAL,
@@ -586,7 +882,7 @@ pub fn render_board_canvas(
                                 cx,
                             );
                         } else {
-                            let mut ry = card.y + 66.0;
+                            let mut ry = card.y + 66.0 + chrome_offset;
                             for row in pf.rows.iter().take(8) {
                                 let indent = (row.depth.min(4) as f32) * 10.0;
                                 let row_origin = to_win(card.x + 12.0 + indent, ry);
@@ -609,26 +905,11 @@ pub fn render_board_canvas(
                                     theme.text_secondary,
                                     FontWeight::NORMAL,
                                     &base_font,
-                                    26,
+                                    if is_mobile_page { 20 } else { 28 },
                                     window,
                                     cx,
                                 );
                                 ry += 25.0;
-                            }
-                            if page_display_mode == PageDisplayMode::Schematic {
-                                let port_count =
-                                    pf.rows.iter().filter(|r| r.nav_target.is_some()).count();
-                                paint_canvas_text(
-                                    &format!("Schematic: {port_count} ports"),
-                                    gpui::point(px(cx0 + 14.0 * z), px(cy0 + ch - 18.0 * z)),
-                                    9.5 * z,
-                                    theme.text_muted,
-                                    FontWeight::MEDIUM,
-                                    &base_font,
-                                    24,
-                                    window,
-                                    cx,
-                                );
                             }
                         }
                     }
@@ -673,7 +954,7 @@ pub fn render_board_canvas(
                         8.5 * z,
                         kind_accent,
                         FontWeight::SEMIBOLD,
-                        &base_font,
+                        &mono_font,
                         12,
                         window,
                         cx,
@@ -685,7 +966,7 @@ pub fn render_board_canvas(
                         13.0 * z,
                         theme.text_primary,
                         FontWeight::SEMIBOLD,
-                        &base_font,
+                        &display_font,
                         22,
                         window,
                         cx,
@@ -701,6 +982,204 @@ pub fn render_board_canvas(
                         window,
                         cx,
                     );
+                } else if let Some(preview) =
+                    card.design_preview.as_deref().filter(|p| p.is_color_token)
+                {
+                    // Full-size square color token swatch with a dark gap inside the selection ring
+                    let swatch_color: Hsla = preview
+                        .colors
+                        .first()
+                        .map(|(_, rgb)| gpui::rgb(*rgb).into())
+                        .unwrap_or(theme.accent);
+                    let inset = if is_sel { (5.0 * z).max(3.0) } else { 0.0 };
+                    let inner_bounds = Bounds {
+                        origin: gpui::point(px(cx0 + inset), px(cy0 + inset)),
+                        size: size(
+                            px((cw - inset * 2.0).max(8.0)),
+                            px((ch - inset * 2.0).max(8.0)),
+                        ),
+                    };
+                    let inner_radius = (radius - inset * 0.4).max(2.0);
+                    if is_sel {
+                        window.paint_quad(quad(
+                            cbounds,
+                            Corners::all(px(radius)),
+                            theme.bg_canvas,
+                            Edges::all(px(border_w)),
+                            border,
+                            BorderStyle::Solid,
+                        ));
+                    }
+                    window.paint_quad(quad(
+                        inner_bounds,
+                        Corners::all(px(inner_radius)),
+                        swatch_color,
+                        Edges::all(px(if is_sel { 1.0 } else { border_w })),
+                        if is_sel { theme.border_subtle } else { border },
+                        BorderStyle::Solid,
+                    ));
+                    let inner_x = cx0 + inset;
+                    let inner_y = cy0 + inset;
+                    let inner_w = (cw - inset * 2.0).max(8.0);
+                    let inner_h = (ch - inset * 2.0).max(8.0);
+                    let footer_h = (44.0 * z).min(inner_h * 0.45);
+                    window.paint_quad(quad(
+                        Bounds {
+                            origin: gpui::point(px(inner_x), px(inner_y + inner_h - footer_h)),
+                            size: size(px(inner_w), px(footer_h)),
+                        },
+                        Corners {
+                            top_left: px(0.0),
+                            top_right: px(0.0),
+                            bottom_left: px(inner_radius),
+                            bottom_right: px(inner_radius),
+                        },
+                        hsla(0.0, 0.0, 0.04, 0.62),
+                        Edges::all(px(0.0)),
+                        gpui::transparent_black(),
+                        BorderStyle::Solid,
+                    ));
+                    paint_canvas_text(
+                        &card.title,
+                        gpui::point(
+                            px(inner_x + 12.0 * z),
+                            px(inner_y + inner_h - footer_h + 7.0 * z),
+                        ),
+                        12.0 * z,
+                        hsla(0.0, 0.0, 0.98, 1.0),
+                        FontWeight::SEMIBOLD,
+                        &display_font,
+                        20,
+                        window,
+                        cx,
+                    );
+                    if let Some(hex) = &preview.color_hex {
+                        paint_canvas_text(
+                            hex,
+                            gpui::point(
+                                px(inner_x + 12.0 * z),
+                                px(inner_y + inner_h - footer_h + 23.0 * z),
+                            ),
+                            10.0 * z,
+                            hsla(0.0, 0.0, 0.85, 0.9),
+                            FontWeight::NORMAL,
+                            &mono_font,
+                            16,
+                            window,
+                            cx,
+                        );
+                    }
+                } else if let Some(preview) = card
+                    .design_preview
+                    .as_deref()
+                    .filter(|p| p.is_typography_token)
+                {
+                    // Live typography specimen card rendered in all weights & styles
+                    let family_name = preview.font_family.as_deref().unwrap_or("Inter");
+                    let mut specimen_font = base_font.clone();
+                    specimen_font.family = SharedString::from(family_name.to_string());
+                    let mut italic_font = specimen_font.clone();
+                    italic_font.style = gpui::FontStyle::Italic;
+
+                    paint_canvas_text(
+                        &card.title,
+                        gpui::point(px(cx0 + 14.0 * z), px(cy0 + 12.0 * z)),
+                        11.0 * z,
+                        theme.text_muted,
+                        FontWeight::MEDIUM,
+                        &base_font,
+                        28,
+                        window,
+                        cx,
+                    );
+                    paint_canvas_text(
+                        family_name,
+                        gpui::point(px(cx0 + 14.0 * z), px(cy0 + 28.0 * z)),
+                        15.0 * z,
+                        theme.text_primary,
+                        FontWeight::SEMIBOLD,
+                        &specimen_font,
+                        28,
+                        window,
+                        cx,
+                    );
+                    paint_canvas_text(
+                        "Aa Bb Cc 123",
+                        gpui::point(px(cx0 + 14.0 * z), px(cy0 + 50.0 * z)),
+                        26.0 * z,
+                        theme.text_primary,
+                        FontWeight::BOLD,
+                        &specimen_font,
+                        18,
+                        window,
+                        cx,
+                    );
+                    if page_display_mode != PageDisplayMode::Compact {
+                        window.paint_quad(gpui::fill(
+                            Bounds {
+                                origin: gpui::point(px(cx0 + 14.0 * z), px(cy0 + 86.0 * z)),
+                                size: size(px((cw - 28.0 * z).max(0.0)), px(1.0)),
+                            },
+                            theme.border_subtle,
+                        ));
+                        let weights: [(&str, FontWeight); 7] = [
+                            ("100 Thin", FontWeight::THIN),
+                            ("300 Light", FontWeight::LIGHT),
+                            ("400 Regular", FontWeight::NORMAL),
+                            ("500 Medium", FontWeight::MEDIUM),
+                            ("600 SemiBold", FontWeight::SEMIBOLD),
+                            ("700 Bold", FontWeight::BOLD),
+                            ("800 ExtraBold", FontWeight::EXTRA_BOLD),
+                        ];
+                        for (idx, (wlabel, weight)) in weights.iter().enumerate() {
+                            let y = cy0 + (96.0 + (idx as f32) * 23.0) * z;
+                            paint_canvas_text(
+                                wlabel,
+                                gpui::point(px(cx0 + 14.0 * z), px(y + 1.0 * z)),
+                                9.0 * z,
+                                theme.text_muted,
+                                FontWeight::NORMAL,
+                                &mono_font,
+                                14,
+                                window,
+                                cx,
+                            );
+                            paint_canvas_text(
+                                "The quick brown fox jumps",
+                                gpui::point(px(cx0 + 104.0 * z), px(y)),
+                                11.5 * z,
+                                theme.text_primary,
+                                *weight,
+                                &specimen_font,
+                                28,
+                                window,
+                                cx,
+                            );
+                        }
+                        let italic_y = cy0 + (96.0 + 7.0 * 23.0) * z;
+                        paint_canvas_text(
+                            "Italic",
+                            gpui::point(px(cx0 + 14.0 * z), px(italic_y + 1.0 * z)),
+                            9.0 * z,
+                            theme.text_muted,
+                            FontWeight::NORMAL,
+                            &mono_font,
+                            14,
+                            window,
+                            cx,
+                        );
+                        paint_canvas_text(
+                            "The quick brown fox jumps",
+                            gpui::point(px(cx0 + 104.0 * z), px(italic_y)),
+                            11.5 * z,
+                            theme.text_secondary,
+                            FontWeight::NORMAL,
+                            &italic_font,
+                            28,
+                            window,
+                            cx,
+                        );
+                    }
                 } else {
                     // Other resource families.
                     let header_h = (32.0 * z).max(8.0);
@@ -753,9 +1232,9 @@ pub fn render_board_canvas(
                         badge,
                         gpui::point(px(cx0 + 32.0 * z), px(cy0 + 9.0 * z)),
                         9.5 * z,
-                        theme.text_secondary,
+                        kind_accent,
                         FontWeight::SEMIBOLD,
-                        &base_font,
+                        &mono_font,
                         14,
                         window,
                         cx,
@@ -797,29 +1276,119 @@ pub fn render_board_canvas(
                         cx,
                     );
 
-                    // Kind-specific preview strip
-                    if matches!(card.kind.as_str(), "token" | "theme" | "tokens") {
-                        let swatches = [
-                            theme.accent,
-                            theme.text_secondary,
-                            theme.text_muted,
-                            theme.border_strong,
-                            theme.bg_elevated,
-                        ];
+                    // Kind-specific preview strip (hidden in Compact mode)
+                    if page_display_mode == PageDisplayMode::Compact {
+                        // Compact cards show only header + title + subtitle
+                    } else if matches!(
+                        card.kind.as_str(),
+                        "token" | "tokenCollection" | "theme" | "tokens"
+                    ) {
+                        let preview = card.design_preview.as_deref();
+                        let swatch_radius = preview
+                            .and_then(|p| p.corner_radius)
+                            .map(|r| (r.min(10.0) * z).max(2.0))
+                            .unwrap_or_else(|| (4.0 * z).max(2.0));
+                        let swatches: Vec<Hsla> = preview
+                            .filter(|p| !p.colors.is_empty())
+                            .map(|p| {
+                                p.colors
+                                    .iter()
+                                    .take(6)
+                                    .map(|(_, rgb)| gpui::rgb(*rgb).into())
+                                    .collect()
+                            })
+                            .unwrap_or_else(|| {
+                                vec![
+                                    theme.accent,
+                                    theme.text_secondary,
+                                    theme.text_muted,
+                                    theme.border_strong,
+                                    theme.bg_elevated,
+                                ]
+                            });
                         for (i, swatch) in swatches.iter().enumerate() {
                             let sx = cx0 + (14.0 + (i as f32) * 26.0) * z;
-                            let sy = cy0 + 90.0 * z;
+                            let sy = cy0 + 88.0 * z;
                             window.paint_quad(quad(
                                 Bounds {
                                     origin: gpui::point(px(sx), px(sy)),
                                     size: size(px(20.0 * z), px(20.0 * z)),
                                 },
-                                Corners::all(px((4.0 * z).max(2.0))),
+                                Corners::all(px(swatch_radius)),
                                 *swatch,
                                 Edges::all(px(1.0)),
                                 theme.border_subtle,
                                 BorderStyle::Solid,
                             ));
+                        }
+                        if let Some(preview) = preview {
+                            let mut meta_x = cx0 + 14.0 * z;
+                            let meta_y = cy0 + 118.0 * z;
+                            if let Some(font) = &preview.font_family {
+                                let label = format!("Aa · {font}");
+                                window.paint_quad(quad(
+                                    Bounds {
+                                        origin: gpui::point(px(meta_x), px(meta_y)),
+                                        size: size(px(116.0 * z), px(24.0 * z)),
+                                    },
+                                    Corners::all(px((4.0 * z).max(2.0))),
+                                    theme.bg_subtle,
+                                    Edges::all(px(1.0)),
+                                    theme.border_subtle,
+                                    BorderStyle::Solid,
+                                ));
+                                paint_canvas_text(
+                                    &label,
+                                    gpui::point(px(meta_x + 7.0 * z), px(meta_y + 5.0 * z)),
+                                    9.5 * z,
+                                    theme.text_primary,
+                                    FontWeight::MEDIUM,
+                                    &base_font,
+                                    16,
+                                    window,
+                                    cx,
+                                );
+                                meta_x += 122.0 * z;
+                            }
+                            if let Some(radius) = preview.corner_radius {
+                                let r_preview = (radius.min(8.0) * z).max(1.5);
+                                window.paint_quad(quad(
+                                    Bounds {
+                                        origin: gpui::point(px(meta_x), px(meta_y)),
+                                        size: size(px(62.0 * z), px(24.0 * z)),
+                                    },
+                                    Corners::all(px((4.0 * z).max(2.0))),
+                                    theme.bg_subtle,
+                                    Edges::all(px(1.0)),
+                                    theme.border_subtle,
+                                    BorderStyle::Solid,
+                                ));
+                                window.paint_quad(quad(
+                                    Bounds {
+                                        origin: gpui::point(
+                                            px(meta_x + 6.0 * z),
+                                            px(meta_y + 5.0 * z),
+                                        ),
+                                        size: size(px(12.0 * z), px(12.0 * z)),
+                                    },
+                                    Corners::all(px(r_preview)),
+                                    theme.bg_elevated,
+                                    Edges::all(px(1.0)),
+                                    kind_accent,
+                                    BorderStyle::Solid,
+                                ));
+                                paint_canvas_text(
+                                    &format!("{radius:.0}px"),
+                                    gpui::point(px(meta_x + 22.0 * z), px(meta_y + 5.0 * z)),
+                                    9.5 * z,
+                                    theme.text_secondary,
+                                    FontWeight::NORMAL,
+                                    &mono_font,
+                                    8,
+                                    window,
+                                    cx,
+                                );
+                            }
                         }
                     } else if card.kind == "asset" {
                         window.paint_quad(quad(
@@ -835,6 +1404,29 @@ pub fn render_board_canvas(
                         ));
                         paint_canvas_text(
                             &format!("Asset · {}", card.identity),
+                            gpui::point(px(cx0 + 22.0 * z), px(cy0 + 93.0 * z)),
+                            10.0 * z,
+                            theme.text_secondary,
+                            FontWeight::NORMAL,
+                            &base_font,
+                            30,
+                            window,
+                            cx,
+                        );
+                    } else if card.kind == "skill" {
+                        window.paint_quad(quad(
+                            Bounds {
+                                origin: gpui::point(px(cx0 + 14.0 * z), px(cy0 + 86.0 * z)),
+                                size: size(px((cw - 28.0 * z).max(20.0)), px(28.0 * z)),
+                            },
+                            Corners::all(px((6.0 * z).max(2.0))),
+                            theme.bg_subtle,
+                            Edges::all(px(1.0)),
+                            theme.border_subtle,
+                            BorderStyle::Solid,
+                        ));
+                        paint_canvas_text(
+                            "Double-click to open in Ink",
                             gpui::point(px(cx0 + 22.0 * z), px(cy0 + 93.0 * z)),
                             10.0 * z,
                             theme.text_secondary,
@@ -865,11 +1457,15 @@ pub fn render_board_canvas(
                         BorderStyle::Solid,
                     ));
                 }
-                if hovered_identity.is_some() && !is_hovered && !is_hover_neighbor {
+                let is_design_card = matches!(
+                    card.kind.as_str(),
+                    "token" | "theme" | "tokens" | "tokenCollection"
+                );
+                if spotlight_active && !is_spotlight_member && !is_drop_target && !is_design_card {
                     window.paint_quad(quad(
                         cbounds,
                         Corners::all(px(radius)),
-                        hsla(0.0, 0.0, 0.0, 0.58),
+                        hsla(0.0, 0.0, 0.0, 0.52),
                         Edges::all(px(0.0)),
                         hsla(0.0, 0.0, 0.0, 0.0),
                         BorderStyle::Solid,
@@ -877,61 +1473,152 @@ pub fn render_board_canvas(
                 }
             }
 
-            // 5. Direction arrows and source/target ports sit above opaque cards.
-            for wire in &scene.wires {
-                let g = wire.geometry;
-                let wire_color = if wire.is_dependency {
-                    theme.border_strong
-                } else if wire.is_relationship {
-                    theme.border_strong
-                } else if wire.is_conditional {
-                    theme.status_warning
-                } else if wire.is_overlay {
-                    theme.accent_hover
-                } else {
-                    theme.border_strong
-                };
-                let target_x = g.end_x;
-                let mut draw_port = |x: f32, y: f32| {
-                    let center = to_win(x, y);
-                    let radius = (4.0 * z).max(2.2);
+            // 5. Consolidated semantic ports sit above opaque cards.
+            for port in &scene.ports {
+                let port_spotlighted =
+                    spotlighted_ports.contains(&(port.card_identity.as_str(), port.wire_kind));
+                let port_color =
+                    wire_base_color(port.wire_kind, &theme).opacity(if port_spotlighted {
+                        0.95
+                    } else if spotlight_active {
+                        0.18
+                    } else {
+                        0.32
+                    });
+                let center = to_win(port.x, port.y);
+                let radius = (4.2 * z).max(2.4);
+                window.paint_quad(quad(
+                    Bounds {
+                        origin: gpui::point(
+                            px(f32::from(center.x) - radius),
+                            px(f32::from(center.y) - radius),
+                        ),
+                        size: size(px(radius * 2.0), px(radius * 2.0)),
+                    },
+                    Corners::all(px(radius)),
+                    theme.bg_surface,
+                    Edges::all(px((1.6 * z).max(1.0))),
+                    port_color,
+                    BorderStyle::Solid,
+                ));
+            }
+
+            // 5b. Edge-of-viewport chips for wires trailing off-screen.
+            let mut next_chips: Vec<OffscreenEdgeChip> = Vec::new();
+            if vw > 120.0 && vh > 120.0 {
+                let card_titles: HashMap<&str, &str> = scene
+                    .cards
+                    .iter()
+                    .map(|c| (c.identity.as_str(), c.title.as_str()))
+                    .collect();
+                let mut seen_targets: HashSet<&str> = HashSet::new();
+                let in_screen = |sx: f32, sy: f32| sx >= 0.0 && sx <= vw && sy >= 0.0 && sy <= vh;
+                for wire in &scene.wires {
+                    let Some((wire_color, is_spotlight)) = wire_style(
+                        wire,
+                        &selected,
+                        hovered_identity.as_deref(),
+                        focus_subgraph,
+                        &theme,
+                    ) else {
+                        continue;
+                    };
+                    if spotlight_active && !is_spotlight {
+                        continue;
+                    }
+                    let (sx0, sy0) = viewport.board_to_screen(
+                        wire.geometry.waypoints.first().map_or(0.0, |p| p.0),
+                        wire.geometry.waypoints.first().map_or(0.0, |p| p.1),
+                    );
+                    let (ex, ey) = wire.geometry.end();
+                    let (sx1, sy1) = viewport.board_to_screen(ex, ey);
+                    let start_in = in_screen(sx0, sy0);
+                    let end_in = in_screen(sx1, sy1);
+                    if start_in == end_in {
+                        continue;
+                    }
+                    let (on_x, on_y, off_x, off_y, target_id, arrow) = if start_in {
+                        (sx0, sy0, sx1, sy1, wire.to_identity.as_str(), "→")
+                    } else {
+                        (sx1, sy1, sx0, sy0, wire.from_identity.as_str(), "←")
+                    };
+                    if !seen_targets.insert(target_id) {
+                        continue;
+                    }
+                    let title = card_titles.get(target_id).copied().unwrap_or(target_id);
+                    let label = format!("{arrow} {}", truncate_chars(title, 18));
+                    let chip_h = 22.0_f32;
+                    let chip_w = ((label.chars().count() as f32) * 6.4 + 16.0).clamp(64.0, 168.0);
+                    let dx = off_x - on_x;
+                    let dy = off_y - on_y;
+                    let mut t = 1.0_f32;
+                    let pad = 14.0_f32;
+                    if dx > 0.001 {
+                        t = t.min(((vw - pad) - on_x) / dx);
+                    } else if dx < -0.001 {
+                        t = t.min((pad - on_x) / dx);
+                    }
+                    if dy > 0.001 {
+                        t = t.min(((vh - pad) - on_y) / dy);
+                    } else if dy < -0.001 {
+                        t = t.min((pad - on_y) / dy);
+                    }
+                    let hit_x = (on_x + dx * t.clamp(0.0, 1.0)).clamp(pad, vw - pad);
+                    let hit_y = (on_y + dy * t.clamp(0.0, 1.0)).clamp(pad, vh - pad);
+                    let chip_x = if hit_x > vw * 0.5 {
+                        (vw - chip_w - 10.0).max(10.0)
+                    } else if hit_x < 40.0 {
+                        10.0
+                    } else {
+                        (hit_x - chip_w * 0.5).clamp(10.0, (vw - chip_w - 10.0).max(10.0))
+                    };
+                    let mut chip_y =
+                        (hit_y - chip_h * 0.5).clamp(12.0, (vh - chip_h - 60.0).max(12.0));
+                    for existing in &next_chips {
+                        if (existing.x - chip_x).abs() < chip_w
+                            && (existing.y - chip_y).abs() < chip_h + 4.0
+                        {
+                            chip_y =
+                                (existing.y + chip_h + 6.0).min((vh - chip_h - 60.0).max(12.0));
+                        }
+                    }
+                    let accent = wire_color.opacity(0.95);
                     window.paint_quad(quad(
                         Bounds {
-                            origin: gpui::point(
-                                px(f32::from(center.x) - radius),
-                                px(f32::from(center.y) - radius),
-                            ),
-                            size: size(px(radius * 2.0), px(radius * 2.0)),
+                            origin: gpui::point(px(ox + chip_x), px(oy + chip_y)),
+                            size: size(px(chip_w), px(chip_h)),
                         },
-                        Corners::all(px(radius)),
-                        theme.bg_surface,
-                        Edges::all(px((1.4 * z).max(1.0))),
-                        wire_color,
+                        Corners::all(px(11.0)),
+                        theme.bg_elevated,
+                        Edges::all(px(1.0)),
+                        accent,
                         BorderStyle::Solid,
                     ));
-                };
-                draw_port(g.start_x, g.start_y);
-                draw_port(target_x, g.end_y);
-
-                let tangent = (g.end_x - g.ctrl2_x, g.end_y - g.ctrl2_y);
-                let length = tangent.0.hypot(tangent.1).max(0.001);
-                let ux = tangent.0 / length;
-                let uy = tangent.1 / length;
-                let tip = to_win(g.end_x, g.end_y);
-                let tip_x = f32::from(tip.x);
-                let tip_y = f32::from(tip.y);
-                let base_x = tip_x - ux * 9.0 * z;
-                let base_y = tip_y - uy * 9.0 * z;
-                let wing = 4.5 * z;
-                let left = (base_x - uy * wing, base_y + ux * wing);
-                let right = (base_x + uy * wing, base_y - ux * wing);
-                let mut arrow = PathBuilder::stroke(px((1.8 * z).max(1.0)));
-                arrow.move_to(gpui::point(px(left.0), px(left.1)));
-                arrow.line_to(tip);
-                arrow.line_to(gpui::point(px(right.0), px(right.1)));
-                if let Ok(path) = arrow.build() {
-                    window.paint_path(path, wire_color);
+                    paint_canvas_text(
+                        &label,
+                        gpui::point(px(ox + chip_x + 8.0), px(oy + chip_y + 4.5)),
+                        10.5,
+                        theme.text_primary,
+                        FontWeight::MEDIUM,
+                        &base_font,
+                        22,
+                        window,
+                        cx,
+                    );
+                    next_chips.push(OffscreenEdgeChip {
+                        x: chip_x,
+                        y: chip_y,
+                        width: chip_w,
+                        height: chip_h,
+                        target_identity: target_id.to_string(),
+                    });
+                    if next_chips.len() >= 8 {
+                        break;
+                    }
                 }
+            }
+            if let Ok(mut stored) = offscreen_chips.lock() {
+                *stored = next_chips;
             }
 
             // 6. Transient marquee / link preview

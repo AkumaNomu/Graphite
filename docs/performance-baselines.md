@@ -1,5 +1,7 @@
 # Blueprint Vault Performance Baseline
 
+The shared-core measurements remain useful, but the desktop UI and Node graph sections below describe retired Svelte/Tauri-era tooling. They are historical and must not be used as current GPUI results.
+
 Date: 2026-11-27  
 Build: Rust release profile (`opt-level = 3`, LTO enabled)  
 Host: Windows 11 Pro 10.0.26200, AMD Ryzen 7 5700X (8 cores / 16 logical CPUs), 16 GiB visible RAM.
@@ -7,7 +9,7 @@ Host: Windows 11 Pro 10.0.26200, AMD Ryzen 7 5700X (8 cores / 16 logical CPUs), 
 Run the opt-in backend benchmark with:
 
 ```powershell
-cargo test --release --manifest-path src-tauri/Cargo.toml vault::tests::release_vault_baseline -- --ignored --nocapture
+cargo test --release --manifest-path crates/graphite-core/Cargo.toml vault::tests::release_vault_baseline -- --ignored --nocapture
 ```
 
 The fixture contains a linked chain of page resources, each with one route, one default state, and an empty composition. `open_index` includes vault discovery and the initial snapshot. `snapshot_json_bytes` and `snapshot_serialize` measure the actual Rust `VaultSnapshot` command-result DTO using `serde_json` (20 serialization samples per run). They do not include Tauri/WebView transport framing, frontend decode, or a round trip. `lookup_1000` measures 1,000 Rust resource lookups. `save` patches one page and measures single-file reindex/reconciliation plus graph-wide diagnostics. `incremental_update` creates one page externally and measures the watcher batch through reindexing and diagnostics. Three consecutive release runs were collected per size on this host. Cells show median (minimum–maximum); this small sample is a baseline, not a statistical performance guarantee.
@@ -33,7 +35,7 @@ The generated vault used one JSON page file per resource and a typed navigation 
 
 ## Frontend graph-core baseline
 
-Run the repeatable pure-logic benchmark with `node scripts/benchmark-blueprint-graph.mjs` (Node v24.21.0 on the same host). It synthesizes page snapshots with one typed navigation reference per page, warms each size once, and records five runs. `project_ms` measures `projectBlueprintGraph`; `cull_ms` measures viewport culling of the projected graph. `snapshot_json_bytes` is a modeled UTF-8 JSON snapshot size and not captured Tauri IPC bytes.
+The following Node graph measurements are retained only as historical Svelte-host results. The JavaScript benchmark script was removed with the frontend; they are not a currently runnable benchmark or GPUI measurement.
 
 | Resources | Modeled snapshot JSON | Project median (range) |    Cull median (range) | Full graph nodes / edges | Mounted nodes / edges |
 | --------: | --------------------: | ---------------------: | ---------------------: | -----------------------: | --------------------: |
@@ -41,13 +43,12 @@ Run the repeatable pure-logic benchmark with `node scripts/benchmark-blueprint-g
 |       300 |             156,494 B | 0.398 ms (0.321–0.556) | 0.026 ms (0.017–0.098) |                300 / 299 |               10 / 12 |
 |     2,000 |           1,049,597 B | 2.160 ms (1.843–2.641) | 0.113 ms (0.101–0.139) |            2,000 / 1,999 |               10 / 13 |
 
-This latest run updates the prior five-run pure graph-core sample (2,000-resource medians: 2.160 ms projection and 0.113 ms culling). It isolates the existing graph projection and culling functions in Node; it does not measure the Svelte component, SVG paint, actual IPC transport/latency, or WebView frame time. The rendered 2,000-resource release viewport previously mounted four graph nodes/seven edges under its different window dimensions and transform. These counts are workload-specific, not a discrepancy in the graph source.
+These measurements isolate the former JavaScript graph projection and culling functions. They do not measure GPUI canvas paint, actual IPC transport/latency, or current frame time. The former rendered viewport counts are workload-specific historical evidence.
 
 ## Not measured yet
 
 - Repeated desktop startup and process-memory samples, including the 10- and 300-resource desktop cases. Backend measurements above have three release runs per size.
-- Actual Tauri/WebView IPC transport bytes and round-trip latency, SVG render/paint duration, and pointer-move traffic. The exact Rust command-result DTO size/serialization, graph projection/culling core, and modeled frontend snapshot are measured above.
-- Frame-time distribution and large-graph pan/zoom responsiveness. The 2,000-resource release smoke confirms the vault opens and viewport culling limits mounted graph nodes; it is not a frame-rate profile.
+- GPUI frame-time distribution and large-graph pan/zoom responsiveness. The 2,000-resource smoke test confirms the vault opened; it is not a frame-rate profile.
 - A complete manual keyboard-accessibility walkthrough. Keyboard operation was checked for graph-node accessibility-tree exposure and resource-list arrow navigation; the 36-resource sample screenshots at 70%, 100%, and 110% remain qualitative visual checks.
 
 The backend benchmark emits the Rust test process working set; it is separate from the desktop process group measurements above. The picker-driven edit/replace/conflict/reopen workflow and clean-copy graph rebuild were exercised in the live app. Captures are in [`docs/screenshots/`](screenshots/) at 70%, 100%, and 110% zoom. Full desktop profiling, repeated desktop samples, and a full keyboard-accessibility walkthrough remain outstanding.

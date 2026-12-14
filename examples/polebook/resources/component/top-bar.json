@@ -94,6 +94,11 @@
       ],
       "id": "notifications",
       "name": "Notifications"
+    },
+    {
+      "id": "variant-4",
+      "name": "Variant",
+      "edits": []
     }
   ]
 }

@@ -26,7 +26,7 @@ impl AtlasVaultService {
             .file_name()
             .and_then(|n| n.to_str())
             .filter(|s| !s.is_empty())
-            .unwrap_or("Graphite Vault");
+            .unwrap_or("Graffiti Vault");
         VaultManifest {
             format: "graphite.blueprint".to_string(),
             version: 1,
@@ -167,6 +167,15 @@ impl AtlasVaultService {
         if let Some(n) = name {
             obj.insert("name".to_string(), serde_json::json!(n));
         }
+        if kind == "page" {
+            let has_states = obj
+                .get("states")
+                .and_then(serde_json::Value::as_array)
+                .is_some_and(|states| !states.is_empty());
+            if !has_states {
+                obj.insert("states".to_string(), serde_json::json!(["default"]));
+            }
+        }
         self.state
             .vaults
             .create_resource(handle, serde_json::Value::Object(obj))
@@ -235,5 +244,9 @@ impl AtlasVaultService {
 
     pub fn set_entry_page(&self, handle: &str, identity: &str) -> Result<VaultSnapshot, AppError> {
         self.state.vaults.set_entry_page(handle, identity)
+    }
+
+    pub fn set_project_name(&self, handle: &str, name: &str) -> Result<VaultSnapshot, AppError> {
+        self.state.vaults.set_project_name(handle, name)
     }
 }

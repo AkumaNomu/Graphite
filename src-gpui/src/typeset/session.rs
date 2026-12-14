@@ -24,9 +24,9 @@ pub fn load_persisted_tabs(db: &Database) -> (Vec<TypesetTab>, Option<String>) {
             continue;
         }
         let kind = classify_document_kind(&pb);
-        let (content, fingerprint, line_ending, has_bom) =
+        let (content, fingerprint, line_ending, mixed_line_endings, has_bom) =
             if kind == crate::typeset::tabs::DocumentKind::Pdf {
-                (String::new(), None, LineEnding::Lf, false)
+                (String::new(), None, LineEnding::Lf, false, false)
             } else {
                 let Ok(doc) = crate::typeset::files::open_text_file(&pb) else {
                     continue;
@@ -35,6 +35,7 @@ pub fn load_persisted_tabs(db: &Database) -> (Vec<TypesetTab>, Option<String>) {
                     doc.content,
                     Some(doc.fingerprint),
                     doc.line_ending,
+                    doc.mixed_line_endings,
                     doc.has_bom,
                 )
             };
@@ -49,9 +50,13 @@ pub fn load_persisted_tabs(db: &Database) -> (Vec<TypesetTab>, Option<String>) {
             content,
             fingerprint,
             line_ending,
+            mixed_line_endings,
             has_bom,
             scroll_offset: 0.0,
             external_conflict: false,
+            group_name: rec
+                .group_name
+                .and_then(|g| crate::typeset::tabs::normalize_group_name(&g)),
         });
     }
     if let Ok(drafts) = list_recovery_drafts(db) {
@@ -72,9 +77,11 @@ pub fn load_persisted_tabs(db: &Database) -> (Vec<TypesetTab>, Option<String>) {
                 content: draft.content,
                 fingerprint: None,
                 line_ending: draft.line_ending,
+                mixed_line_endings: false,
                 has_bom: draft.has_bom,
                 scroll_offset: 0.0,
                 external_conflict: false,
+                group_name: None,
             });
         }
     }
@@ -97,6 +104,7 @@ pub fn persist_tabs(db: &Database, tabs: &[TypesetTab], active_id: Option<&str>)
                 sort_order: idx as i64,
                 is_active: active_id == Some(t.id.as_str()),
                 pinned: t.pinned,
+                group_name: t.group_name.clone(),
             })
         })
         .collect();
@@ -149,6 +157,7 @@ mod tests {
                 sort_order: 0,
                 is_active: true,
                 pinned: false,
+                group_name: Some("Notes".into()),
             }],
         )
         .unwrap();
@@ -166,6 +175,7 @@ mod tests {
             sort_order: 1,
             is_active: true,
             pinned: false,
+            group_name: None,
         });
         save_workspace_session(db, &records).unwrap();
         let (tabs, active) = load_persisted_tabs(db);

@@ -11,11 +11,15 @@ cargo run --locked --manifest-path src-gpui/Cargo.toml
 The app accepts file paths at launch. For core changes, use the focused crate tests. The standard Windows CI checks are:
 
 ```powershell
+cargo fmt --manifest-path crates/graphite-core/Cargo.toml -- --check
+cargo fmt --manifest-path cli/Cargo.toml -- --check
 cargo fmt --manifest-path src-gpui/Cargo.toml -- --check
-cargo test --locked --manifest-path src-gpui/Cargo.toml
-cargo clippy --locked --manifest-path src-gpui/Cargo.toml --all-targets -- -D warnings
 cargo test --manifest-path crates/graphite-core/Cargo.toml
 cargo test --locked --manifest-path cli/Cargo.toml
+cargo test --locked --manifest-path src-gpui/Cargo.toml
+cargo clippy --manifest-path crates/graphite-core/Cargo.toml --all-targets
+cargo clippy --locked --manifest-path cli/Cargo.toml --all-targets
+cargo clippy --locked --manifest-path src-gpui/Cargo.toml --all-targets
 ```
 
 For the native app workflow, open a sample vault, exercise Atlas navigation/edit/save/reopen, then open and edit a Markdown document in Typeset. Core tests do not exercise native dialogs, drag-and-drop, window controls, or visual rendering; report those separately when they have not been checked.

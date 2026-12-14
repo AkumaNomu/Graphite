@@ -1,5 +1,59 @@
 use serde_json::{Map, Value, json};
 
+pub const PAGE_TYPE_OPTIONS: &[(&str, &str)] = &[
+    ("page", "Page"),
+    ("not-found", "404"),
+    ("error", "Error"),
+    ("loading", "Loading"),
+    ("unauthorized", "Auth Gate"),
+    ("maintenance", "Offline"),
+    ("redirect", "Redirect"),
+    ("overlay", "Overlay"),
+];
+
+pub fn is_valid_page_presentation(presentation: &str) -> bool {
+    matches!(
+        presentation,
+        "page"
+            | "overlay"
+            | "not-found"
+            | "error"
+            | "loading"
+            | "unauthorized"
+            | "maintenance"
+            | "redirect"
+    )
+}
+
+pub fn is_route_free_presentation(presentation: &str) -> bool {
+    matches!(presentation, "overlay" | "loading")
+}
+
+pub fn page_presentation_badge(presentation: &str) -> Option<&'static str> {
+    match presentation {
+        "overlay" => Some("OVERLAY"),
+        "not-found" => Some("404"),
+        "error" => Some("ERROR"),
+        "loading" => Some("LOADING"),
+        "unauthorized" => Some("AUTH"),
+        "maintenance" => Some("OFFLINE"),
+        "redirect" => Some("REDIRECT"),
+        _ => None,
+    }
+}
+
+pub fn page_presentation_route_hint(presentation: &str) -> &'static str {
+    match presentation {
+        "overlay" | "loading" => "Route-free page type",
+        "not-found" => "Fallback route (/*, *, /404, or /prefix/*)",
+        "redirect" => "Source route or wildcard (/old/*)",
+        "error" => "Optional route (e.g. /500, /error) or route-free",
+        "unauthorized" => "Optional route (e.g. /401, /403) or route-free",
+        "maintenance" => "Optional route (e.g. /maintenance) or route-free",
+        _ => "Path starting with / (e.g. /settings)",
+    }
+}
+
 pub fn build_inline_edit_patch(resource: &Value, field: &str, text: &str) -> Result<Value, String> {
     let mut patch = Map::new();
     match field {
@@ -23,10 +77,16 @@ pub fn build_inline_edit_patch(resource: &Value, field: &str, text: &str) -> Res
         }
         "presentation" => {
             let presentation = text.trim();
-            if !matches!(presentation, "page" | "overlay") {
-                return Err("Presentation must be page or overlay.".into());
+            if !is_valid_page_presentation(presentation) {
+                return Err(
+                    "Presentation must be page, overlay, not-found, error, loading, unauthorized, maintenance, or redirect."
+                        .into(),
+                );
             }
             patch.insert(field.into(), json!(presentation));
+            if is_route_free_presentation(presentation) {
+                patch.insert("route".into(), Value::Null);
+            }
         }
         "access" => {
             let access = text.trim();
@@ -76,6 +136,146 @@ pub fn build_inline_edit_patch(resource: &Value, field: &str, text: &str) -> Res
                 "composition"
             };
             patch.insert(key.into(), value);
+        }
+        other if other.starts_with("variant:") && other.ends_with(":name") => {
+            let idx_str = &other["variant:".len()..other.len() - ":name".len()];
+            let index: usize = idx_str
+                .parse()
+                .map_err(|_| "Invalid variant index.".to_string())?;
+            let name = text.trim();
+            if name.is_empty() {
+                return Err("Variant name is required.".into());
+            }
+            let mut variants = resource
+                .get("variants")
+                .and_then(Value::as_array)
+                .cloned()
+                .ok_or_else(|| "Variants list not found.".to_string())?;
+            let Some(item) = variants.get_mut(index).and_then(Value::as_object_mut) else {
+                return Err("Variant no longer exists.".into());
+            };
+            item.insert("name".into(), json!(name));
+            patch.insert("variants".into(), Value::Array(variants));
+        }
+        other
+            if (other.starts_with("children:") || other.starts_with("composition:"))
+                && other.ends_with(":name") =>
+        {
+            let (key, rest) = if let Some(rest) = other.strip_prefix("children:") {
+                ("children", rest)
+            } else {
+                ("composition", &other["composition:".len()..])
+            };
+            let idx_str = &rest[..rest.len() - ":name".len()];
+            let index: usize = idx_str
+                .parse()
+                .map_err(|_| "Invalid composition index.".to_string())?;
+            let name = text.trim();
+            if name.is_empty() {
+                return Err("Element name is required.".into());
+            }
+            let mut items = resource
+                .get(key)
+                .and_then(Value::as_array)
+                .cloned()
+                .ok_or_else(|| "Composition list not found.".to_string())?;
+            let Some(item) = items.get_mut(index).and_then(Value::as_object_mut) else {
+                return Err("Element no longer exists.".into());
+            };
+            item.insert("name".into(), json!(name));
+            if item.get("component").is_none()
+                && let Some(props) = item.get_mut("props").and_then(Value::as_object_mut)
+                && props.get("text").is_some_and(Value::is_string)
+            {
+                props.insert("text".into(), json!(name));
+            }
+            patch.insert(key.into(), Value::Array(items));
+        }
+        field if field.starts_with("state-name:") || field.starts_with("state-summary:") => {
+            let (is_name, idx_str) = if let Some(rest) = field.strip_prefix("state-name:") {
+                (true, rest)
+            } else {
+                (false, field.strip_prefix("state-summary:").unwrap_or(""))
+            };
+            let index: usize = idx_str
+                .parse()
+                .map_err(|_| "Invalid state index.".to_string())?;
+            let mut items = resource
+                .get("states")
+                .and_then(Value::as_array)
+                .cloned()
+                .ok_or_else(|| "States list not found.".to_string())?;
+            let Some(slot) = items.get_mut(index) else {
+                return Err("State no longer exists.".into());
+            };
+            let trimmed = text.trim();
+            if is_name {
+                if trimmed.is_empty() {
+                    return Err("State name is required.".into());
+                }
+                let slug_base: String = trimmed
+                    .to_ascii_lowercase()
+                    .chars()
+                    .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+                    .collect::<String>()
+                    .split('-')
+                    .filter(|p| !p.is_empty())
+                    .collect::<Vec<_>>()
+                    .join("-");
+                let new_id = if slug_base.is_empty() {
+                    format!("state-{}", index + 1)
+                } else {
+                    slug_base
+                };
+                match slot {
+                    Value::Object(map) => {
+                        map.insert("id".into(), json!(new_id));
+                        map.insert("name".into(), json!(trimmed));
+                    }
+                    _ => {
+                        *slot = json!({
+                            "id": new_id,
+                            "name": trimmed,
+                        });
+                    }
+                }
+            } else {
+                match slot {
+                    Value::Object(map) => {
+                        if trimmed.is_empty() {
+                            map.remove("summary");
+                        } else {
+                            map.insert("summary".into(), json!(trimmed));
+                        }
+                    }
+                    Value::String(existing) => {
+                        let existing_id = existing.clone();
+                        let mut obj = Map::new();
+                        obj.insert("id".into(), json!(existing_id));
+                        obj.insert("name".into(), json!(existing));
+                        if !trimmed.is_empty() {
+                            obj.insert("summary".into(), json!(trimmed));
+                        }
+                        *slot = Value::Object(obj);
+                    }
+                    _ => {}
+                }
+            }
+            patch.insert("states".into(), Value::Array(items));
+        }
+        "state-of-label" => {
+            let mut state_of = resource
+                .get("stateOf")
+                .and_then(Value::as_object)
+                .cloned()
+                .ok_or_else(|| "Page is not linked as a state of another page.".to_string())?;
+            let trimmed = text.trim();
+            if trimmed.is_empty() {
+                state_of.remove("label");
+            } else {
+                state_of.insert("label".into(), json!(trimmed));
+            }
+            patch.insert("stateOf".into(), Value::Object(state_of));
         }
         "route-config" => {
             let value = parse_json_of_kind(text, "object", Value::is_object)?;
@@ -285,6 +485,18 @@ mod tests {
         );
         assert!(build_inline_edit_patch(&resource, "name", " ").is_err());
         assert!(build_inline_edit_patch(&resource, "presentation", "modal").is_err());
+        assert_eq!(
+            build_inline_edit_patch(&resource, "presentation", "not-found").unwrap(),
+            json!({"presentation":"not-found"})
+        );
+        assert_eq!(
+            build_inline_edit_patch(&resource, "presentation", "loading").unwrap(),
+            json!({"presentation":"loading","route":null})
+        );
+        assert_eq!(
+            build_inline_edit_patch(&resource, "presentation", "overlay").unwrap(),
+            json!({"presentation":"overlay","route":null})
+        );
         assert!(build_inline_edit_patch(&resource, "states", "{}").is_err());
     }
 }

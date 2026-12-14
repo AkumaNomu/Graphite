@@ -9,13 +9,12 @@
     {
       "id": "press-rsvp",
       "label": "Press RSVP Control",
-      "page": { "kind": "page", "id": "event-detail" },
-      "rowId": "rsvp-control"
+      "page": { "kind": "page", "id": "news" }
     },
     {
       "id": "rsvp-login",
       "label": "Redirect to /login",
-      "page": { "kind": "page", "id": "login" },
+      "page": { "kind": "page", "id": "profile" },
       "outcome": "cancelled"
     },
     {
@@ -27,13 +26,13 @@
     {
       "id": "rsvp-ok",
       "label": "200 Updated Count",
-      "page": { "kind": "page", "id": "event-detail" },
+      "page": { "kind": "page", "id": "news" },
       "outcome": "success"
     },
     {
       "id": "rsvp-err",
       "label": "409 Closed / 429 Rate Limited",
-      "page": { "kind": "page", "id": "event-detail" },
+      "page": { "kind": "page", "id": "news" },
       "outcome": "failure"
     }
   ],

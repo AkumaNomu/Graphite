@@ -98,7 +98,10 @@ pub fn collect_atlas_diagnostics(snapshot: &VaultSnapshot) -> Vec<AtlasDiagnosti
             }
         }
         if res.kind == "page"
-            && res.value.get("presentation").and_then(|v| v.as_str()) != Some("overlay")
+            && !matches!(
+                res.value.get("presentation").and_then(|v| v.as_str()),
+                Some("overlay" | "loading" | "error" | "unauthorized" | "maintenance")
+            )
             && res
                 .value
                 .get("route")
@@ -118,11 +121,16 @@ pub fn collect_atlas_diagnostics(snapshot: &VaultSnapshot) -> Vec<AtlasDiagnosti
     }
 
     items.sort_by_key(|item| {
-        (
-            !item.is_recovery,
-            item.severity != DiagnosticSeverity::Error,
-            item.relative_path.clone(),
-        )
+        let priority = if item.is_recovery {
+            0u8
+        } else if item.severity == DiagnosticSeverity::Error {
+            1
+        } else if item.code != "UNUSED_RESOURCE" {
+            2
+        } else {
+            3
+        };
+        (priority, item.code.clone(), item.relative_path.clone())
     });
     items
 }

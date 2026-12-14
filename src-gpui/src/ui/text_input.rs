@@ -9,6 +9,7 @@ use gpui::{
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::app::theme::{GraphiteTheme, current_ui_scale, scale_px};
+use crate::typeset::document_model::{PlatformUtf16, VisibleByte};
 
 const MAX_UNDO_HISTORY: usize = 100;
 const MAX_HISTORY_BYTES: usize = 16 * 1024 * 1024;
@@ -29,11 +30,41 @@ pub struct TextInput {
     cursor: usize,
     anchor: usize,
     marked_range: Option<Range<usize>>,
+    composition_commit_pending: bool,
     undo_stack: Vec<EditSnapshot>,
     redo_stack: Vec<EditSnapshot>,
     pub multiline: bool,
     pub on_submit: Option<Box<dyn Fn(&str, &mut Window, &mut Context<Self>)>>,
     pub on_change: Option<Box<dyn Fn(&str, &mut Window, &mut Context<Self>)>>,
+    pub on_history: Option<Box<dyn Fn(bool, &mut Window, &mut Context<Self>)>>,
+}
+
+pub(crate) fn word_delete_range(text: &str, caret: usize, forward: bool) -> (usize, usize) {
+    // Skip horizontal whitespace, then consume one Unicode word or punctuation
+    // unit. Never jump over a line break to reach a word on another line.
+    let mut count = 0;
+    let mut consume = |part: &str| {
+        if part.contains(['\r', '\n']) {
+            return false;
+        }
+        count += part.len();
+        part.chars().all(char::is_whitespace)
+    };
+    if forward {
+        for part in text[caret..].split_word_bounds() {
+            if !consume(part) {
+                break;
+            }
+        }
+        (caret, caret + count)
+    } else {
+        for part in text[..caret].split_word_bounds().rev() {
+            if !consume(part) {
+                break;
+            }
+        }
+        (caret - count, caret)
+    }
 }
 
 impl TextInput {
@@ -45,11 +76,13 @@ impl TextInput {
             cursor: 0,
             anchor: 0,
             marked_range: None,
+            composition_commit_pending: false,
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
             multiline: false,
             on_submit: None,
             on_change: None,
+            on_history: None,
         }
     }
 
@@ -63,6 +96,7 @@ impl TextInput {
         self.cursor = len;
         self.anchor = len;
         self.marked_range = None;
+        self.composition_commit_pending = false;
         self.undo_stack.clear();
         self.redo_stack.clear();
         cx.notify();
@@ -83,6 +117,14 @@ impl TextInput {
         self.cursor
     }
 
+    pub fn has_marked_text(&self) -> bool {
+        self.marked_range.is_some()
+    }
+
+    pub fn take_composition_commit(&mut self) -> bool {
+        std::mem::take(&mut self.composition_commit_pending)
+    }
+
     pub fn select_offset(&mut self, offset: usize, extend: bool, cx: &mut Context<Self>) {
         let mut offset = offset.min(self.text.len());
         while !self.text.is_char_boundary(offset) {
@@ -95,7 +137,16 @@ impl TextInput {
         cx.notify();
     }
 
+    pub fn set_selection_offsets(&mut self, anchor: usize, cursor: usize, cx: &mut Context<Self>) {
+        self.anchor = snap_char_boundary(&self.text, anchor);
+        self.cursor = snap_char_boundary(&self.text, cursor);
+        cx.notify();
+    }
+
     fn push_undo(&mut self) {
+        if self.on_history.is_some() {
+            return;
+        }
         self.undo_stack.push(EditSnapshot {
             text: self.text.clone(),
             cursor: self.cursor,
@@ -280,6 +331,18 @@ impl TextInput {
 
         if mods.control {
             match key {
+                "backspace" | "delete" => {
+                    let mut range = self.selection_utf8();
+                    if range.is_empty() {
+                        let (start, end) =
+                            word_delete_range(&self.text, self.cursor, key == "delete");
+                        range = start..end;
+                    }
+                    if !range.is_empty() {
+                        self.replace_utf8_range(range, "", window, cx);
+                    }
+                    return;
+                }
                 "a" => {
                     self.select_all(cx);
                     return;
@@ -315,15 +378,15 @@ impl TextInput {
                     return;
                 }
                 "z" if mods.shift => {
-                    self.redo(window, cx);
+                    self.dispatch_history(true, window, cx);
                     return;
                 }
                 "z" => {
-                    self.undo(window, cx);
+                    self.dispatch_history(false, window, cx);
                     return;
                 }
                 "y" => {
-                    self.redo(window, cx);
+                    self.dispatch_history(true, window, cx);
                     return;
                 }
                 _ => {}
@@ -370,11 +433,30 @@ impl TextInput {
             }
         }
     }
+
+    fn dispatch_history(&mut self, redo: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(callback) = self.on_history.take() {
+            callback(redo, window, cx);
+            self.on_history = Some(callback);
+        } else if redo {
+            self.redo(window, cx);
+        } else {
+            self.undo(window, cx);
+        }
+    }
 }
 
 pub fn utf8_offset_to_utf16(text: &str, offset: usize) -> usize {
     let clamped = offset.min(text.len());
     text[..clamped].encode_utf16().count()
+}
+
+fn snap_char_boundary(text: &str, offset: usize) -> usize {
+    let mut offset = offset.min(text.len());
+    while !text.is_char_boundary(offset) {
+        offset -= 1;
+    }
+    offset
 }
 
 pub fn utf16_offset_to_utf8(text: &str, offset_utf16: usize) -> usize {
@@ -396,6 +478,22 @@ pub fn utf16_range_to_utf8(text: &str, range: Range<usize>) -> Range<usize> {
     let start = utf16_offset_to_utf8(text, range.start);
     let end = utf16_offset_to_utf8(text, range.end).max(start);
     start..end
+}
+
+pub fn visible_range_to_platform_utf16(
+    text: &str,
+    range: Range<VisibleByte>,
+) -> Range<PlatformUtf16> {
+    PlatformUtf16::new(utf8_offset_to_utf16(text, range.start.get()))
+        ..PlatformUtf16::new(utf8_offset_to_utf16(text, range.end.get()))
+}
+
+pub fn platform_utf16_range_to_visible(
+    text: &str,
+    range: Range<PlatformUtf16>,
+) -> Range<VisibleByte> {
+    let utf8 = utf16_range_to_utf8(text, range.start.get()..range.end.get());
+    VisibleByte::new(utf8.start)..VisibleByte::new(utf8.end)
 }
 
 impl Focusable for TextInput {
@@ -441,6 +539,7 @@ impl EntityInputHandler for TextInput {
     }
 
     fn unmark_text(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        self.composition_commit_pending = self.marked_range.is_some();
         self.marked_range = None;
         cx.notify();
     }
@@ -480,6 +579,7 @@ impl EntityInputHandler for TextInput {
         } else {
             Some(start..mark_end)
         };
+        self.composition_commit_pending = false;
         if let Some(sel_u16) = new_selected_range_utf16 {
             let local_utf8 = utf16_range_to_utf8(new_text, sel_u16);
             self.anchor = start + local_utf8.start;
@@ -605,5 +705,17 @@ mod tests {
         assert_eq!(utf16_offset_to_utf8(sample, 2), 3);
         assert_eq!(utf16_offset_to_utf8(sample, 4), 7);
         assert_eq!(utf16_offset_to_utf8(sample, 5), 8);
+    }
+
+    #[test]
+    fn typed_projection_ranges_preserve_visible_and_platform_units() {
+        let sample = "A🧪e\u{301}Z";
+        let visible = VisibleByte::new(1)..VisibleByte::new(8);
+        let platform = visible_range_to_platform_utf16(sample, visible);
+        assert_eq!(platform, PlatformUtf16::new(1)..PlatformUtf16::new(5));
+        assert_eq!(
+            platform_utf16_range_to_visible(sample, platform),
+            VisibleByte::new(1)..VisibleByte::new(8)
+        );
     }
 }

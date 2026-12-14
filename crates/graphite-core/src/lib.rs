@@ -1,6 +1,7 @@
 pub mod backup;
 pub mod diagnostics;
 pub mod diagrams;
+pub mod document_edits;
 pub mod documents;
 pub mod error;
 pub mod fonts;
@@ -48,4 +49,3 @@ pub fn initialize(dirs: AppDirectories) -> Result<AppState, AppError> {
 
     Ok(AppState::new(storage))
 }
-

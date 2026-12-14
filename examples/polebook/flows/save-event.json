@@ -9,20 +9,17 @@
     {
       "id": "press-save",
       "label": "Press Save Control",
-      "page": { "kind": "page", "id": "event-detail" },
-      "rowId": "save-control"
+      "page": { "kind": "page", "id": "news" }
     },
     {
       "id": "redirect-login",
       "label": "Sign In (/login?next=/events/[id])",
-      "page": { "kind": "page", "id": "login" },
-      "rowId": "login-submit"
+      "page": { "kind": "page", "id": "profile" }
     },
     {
       "id": "return-manual-save",
       "label": "Return to Event (Must Press Save Again)",
-      "page": { "kind": "page", "id": "event-detail" },
-      "rowId": "save-control",
+      "page": { "kind": "page", "id": "news" },
       "outcome": "cancelled"
     },
     {
@@ -34,13 +31,13 @@
     {
       "id": "saved-ok",
       "label": "200 Saved / Removed",
-      "page": { "kind": "page", "id": "event-detail" },
+      "page": { "kind": "page", "id": "news" },
       "outcome": "success"
     },
     {
       "id": "save-failed",
       "label": "401 / 409 / 404 / Network Error",
-      "page": { "kind": "page", "id": "event-detail" },
+      "page": { "kind": "page", "id": "news" },
       "outcome": "failure"
     }
   ],

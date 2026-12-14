@@ -1,4 +1,5 @@
 use merman::render::{RenderRequest, Renderer, SvgRequest};
+use merman::svg::SvgPipeline;
 use merman::{MermaidEngine, SourcePresentationConfig};
 
 use crate::atlas::assets::{RasterizedAsset, rasterize_safe_svg};
@@ -13,6 +14,10 @@ pub struct RenderedDiagram {
 pub fn render_mermaid_diagram(source: &str) -> Result<RenderedDiagram, String> {
     let config = SourcePresentationConfig::from_value(serde_json::json!({
         "theme": "base",
+        "htmlLabels": false,
+        "flowchart": {
+            "htmlLabels": false
+        },
         "themeVariables": {
             "background": "#0c0d10",
             "primaryColor": "#16181d",
@@ -25,11 +30,16 @@ pub fn render_mermaid_diagram(source: &str) -> Result<RenderedDiagram, String> {
     }));
     let renderer =
         Renderer::new().with_presentation_engine(MermaidEngine::new().with_site_config(config));
-    let req = RenderRequest::svg(source, Default::default(), SvgRequest::default());
+    let svg_req = SvgRequest::default().with_pipeline(SvgPipeline::resvg_safe());
+    let req = RenderRequest::svg(source, Default::default(), svg_req);
     let svg = renderer
         .render_svg_data(req)
         .map_err(|err| format!("Mermaid render error: {err:?}"))?
         .ok_or_else(|| "Mermaid produced empty diagram output".to_string())?;
-    let raster = rasterize_safe_svg(svg.as_bytes(), 1400).ok();
-    Ok(RenderedDiagram { svg, raster })
+    let raster = rasterize_safe_svg(svg.as_bytes(), 1400)
+        .map_err(|err| format!("Mermaid SVG rasterization error: {err}"))?;
+    Ok(RenderedDiagram {
+        svg,
+        raster: Some(raster),
+    })
 }

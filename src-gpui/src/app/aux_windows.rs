@@ -127,7 +127,7 @@ impl StandaloneViewerWindow {
         let block_count = cache.as_ref().map(|c| c.block_count()).unwrap_or(0);
         let list_state = ListState::new(block_count, ListAlignment::Top, px(240.0));
 
-        window.set_window_title(&format!("{} — Graphite", record.title));
+        window.set_window_title(&format!("{} — Graffiti", record.title));
 
         let hwnd = active_window_raw_hwnd();
         if let Some(h) = hwnd
@@ -320,7 +320,7 @@ impl Render for StandaloneViewerWindow {
                 .overflow_y_scroll()
                 .track_scroll(&scroll_handle)
                 .p(scale_px(20.0, ui_scale))
-                .font_family("Consolas")
+                .font_family(crate::app::theme::mono_font_family())
                 .text_size(scale_px(
                     ui_prefs.typeset_typography.font_size as f32,
                     ui_scale,
@@ -434,11 +434,17 @@ impl Render for StandaloneViewerWindow {
                                 )
                                 .on_mouse_down(
                                     MouseButton::Left,
-                                    move |_, _, _| {
-                                        let _ = open_file_externally(
-                                            Path::new(&doc_path),
-                                            preferred_editor.as_deref(),
-                                        );
+                                    move |_, _, cx| {
+                                        let path = doc_path.clone();
+                                        let preferred_editor = preferred_editor.clone();
+                                        cx.background_executor()
+                                            .spawn(async move {
+                                                let _ = open_file_externally(
+                                                    Path::new(&path),
+                                                    preferred_editor.as_deref(),
+                                                );
+                                            })
+                                            .detach();
                                     },
                                 ),
                             ),
@@ -505,7 +511,7 @@ impl StickyNoteWindow {
         if let Some(h) = hwnd {
             set_window_always_on_top_by_hwnd(h, note.always_on_top);
         }
-        window.set_window_title("Graphite Note");
+        window.set_window_title("Graffiti Note");
 
         let state_close = Arc::clone(&state);
         let note_id_close = note.id.clone();

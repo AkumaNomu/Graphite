@@ -1,5 +1,7 @@
 # Architectural Decisions
 
+Older ADRs below record the former Svelte/Tauri host and are historical. The GPUI-only host decision at the end supersedes them; use `README.md`, `docs/architecture.md`, and `docs/development.md` for current paths and commands.
+
 ## Offline blueprint discovery
 
 The CLI uses the in-repository `graphite-core` crate for vault inventory so agents see the same resource identities, paths, links, and source diagnostics as Atlas. The CLI build now compiles the shared core and its bundled SQLite dependency. The inventory command uses the scanner directly and does not initialize storage or start a watcher.
@@ -10,7 +12,7 @@ The proposal schema records intended changes separately from vault files. The CL
 
 ## Rendered Markdown editing
 
-Typeset and Atlas Skills use the same renderer for reading and in-place text editing within each host. The web renderer changes the selected source range only after a reparse confirms the expected change to the Markdown structure. Document and vault controllers continue to handle persistence and conflicts.
+Typeset and Atlas Skills use rendered text editing in the native GPUI host. The former web renderer and its Svelte controllers were removed. Keep current editing behavior in `src-gpui/src/typeset/` and shared source validation/persistence in `graphite-core`.
 
 ## GPUI Atlas frame rendering
 
@@ -30,7 +32,7 @@ Atlas keys its projection by vault revision, board revision, lens, and selection
 - **Reasoning:** This keeps capture in the frontend and avoids expanding native permissions or adding a Rust screenshot command.
 - **Trade-off:** DOM rasterization can differ from a native display capture and is limited by browser canvas rendering and clipboard support.
 
-Linux support is incremental: WebView2 dependencies are Windows-only and Linux desktop actions use native launchers. Fedora CI verifies native compilation, tests, debug RPM packaging, and desktop startup with CLI IPC under Xvfb; interactive desktop behavior remains unverified; local IPC uses a private Unix socket on Linux.
+Linux support is incremental: the native GPUI host uses OS launchers and a private Unix socket for local IPC. Fedora CI builds the app and CLI and checks desktop startup with CLI IPC under Xvfb; interactive desktop behavior remains unverified.
 
 ## ADR-001: Vite + Svelte 5 (without SvelteKit)
 
@@ -526,6 +528,13 @@ Board display preferences belong to the local vault session. Each user's page de
 ## Shared workspace settings and PDF reading
 
 The top-bar gear in Atlas and Typeset opens one registered Settings destination; it does not add a permanent workspace tab. Typeset typography preferences are app-local and shared with the Settings page. PDF reading uses a bounded, signature-checked data URI so the embedded WebView reader does not need filesystem URL access or a new package.
+
+## GPUI-only desktop host (2026-12-10)
+
+- **Decision:** Remove the Svelte/Vite frontend and Tauri desktop host. `src-gpui/` is the only desktop app; `crates/graphite-core/` remains shared with the CLI.
+- **Reason:** The native GPUI shell, Atlas, Typeset, Settings, and platform integration are now the product path. Maintaining a second UI and rollback installer kept obsolete code, build dependencies, and workflows active.
+- **Compatibility:** Keep vault source files, `.graphite/` state, shared Rust storage, CLI formats, and existing user data. Remove only the retired UI/host and its build/package integration. The old web-only feature screens are no longer available in the desktop app.
+- **Verification:** Updated CI and developer instructions to use Rust tooling only. Interactive Windows workflows still require direct desktop verification.
 
 ## Typeset MDX and chart presets
 

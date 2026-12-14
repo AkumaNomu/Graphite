@@ -16,6 +16,7 @@ actions!(
         ToggleFocusMode,
         OpenActive,
         SaveActive,
+        SaveActiveAs,
         AtlasSelectTool,
         AtlasPanTool,
         AtlasTemporaryPan,
@@ -36,10 +37,12 @@ actions!(
         AtlasPanDown,
         AtlasUndo,
         AtlasRedo,
+        AtlasDeleteSelection,
         PaletteNext,
         PalettePrevious,
         PaletteConfirm,
         TypesetToggleOutline,
+        TypesetToggleEditing,
         TypesetFileMenu,
         TypesetCloseTab,
         TypesetReopenTab,
@@ -79,6 +82,7 @@ enum ShortcutAction {
     ToggleFocusMode,
     OpenActive,
     SaveActive,
+    SaveActiveAs,
     AtlasSelectTool,
     AtlasPanTool,
     AtlasTemporaryPan,
@@ -99,10 +103,12 @@ enum ShortcutAction {
     AtlasPanDown,
     AtlasUndo,
     AtlasRedo,
+    AtlasDeleteSelection,
     PaletteNext,
     PalettePrevious,
     PaletteConfirm,
     TypesetToggleOutline,
+    TypesetToggleEditing,
     TypesetFileMenu,
     TypesetCloseTab,
     TypesetReopenTab,
@@ -132,7 +138,7 @@ macro_rules! shortcut {
 pub const CUSTOMIZABLE_SHORTCUTS: &[CustomizableShortcutDef] = &[
     shortcut!(
         "switch_atlas",
-        "Switch to Atlas",
+        "Switch to Trace",
         "Ctrl+1",
         "General",
         None,
@@ -140,7 +146,7 @@ pub const CUSTOMIZABLE_SHORTCUTS: &[CustomizableShortcutDef] = &[
     ),
     shortcut!(
         "switch_typeset",
-        "Switch to Typeset",
+        "Switch to Ink",
         "Ctrl+2",
         "General",
         None,
@@ -158,7 +164,7 @@ pub const CUSTOMIZABLE_SHORTCUTS: &[CustomizableShortcutDef] = &[
         "toggle_sidebar",
         "Toggle Sidebar",
         "Ctrl+B",
-        "Atlas",
+        "Trace",
         None,
         ToggleRail
     ),
@@ -190,7 +196,7 @@ pub const CUSTOMIZABLE_SHORTCUTS: &[CustomizableShortcutDef] = &[
         "new_quick_note",
         "New Sticky Note",
         "Ctrl+Shift+N",
-        "Atlas",
+        "Trace",
         None,
         NewStickyNote
     ),
@@ -198,7 +204,7 @@ pub const CUSTOMIZABLE_SHORTCUTS: &[CustomizableShortcutDef] = &[
         "focus_mode",
         "Toggle Focus Mode (Hide Sidebar)",
         "F11",
-        "Atlas",
+        "Trace",
         None,
         ToggleFocusMode
     ),
@@ -206,7 +212,7 @@ pub const CUSTOMIZABLE_SHORTCUTS: &[CustomizableShortcutDef] = &[
         "open_active",
         "Open Active Item",
         "Ctrl+O",
-        "Typeset",
+        "Ink",
         None,
         OpenActive
     ),
@@ -214,9 +220,17 @@ pub const CUSTOMIZABLE_SHORTCUTS: &[CustomizableShortcutDef] = &[
         "save_active",
         "Save Active Item",
         "Ctrl+S",
-        "Typeset",
+        "Ink",
         None,
         SaveActive
+    ),
+    shortcut!(
+        "save_active_as",
+        "Save Active Document As",
+        "Ctrl+Shift+S",
+        "Ink",
+        None,
+        SaveActiveAs
     ),
     shortcut!(
         "screenshot_window",
@@ -236,7 +250,7 @@ pub const CUSTOMIZABLE_SHORTCUTS: &[CustomizableShortcutDef] = &[
     ),
     shortcut!(
         "quit_application",
-        "Quit Graphite",
+        "Quit Graffiti",
         "Ctrl+Q",
         "General",
         None,
@@ -294,7 +308,7 @@ pub const CUSTOMIZABLE_SHORTCUTS: &[CustomizableShortcutDef] = &[
         "atlas_select",
         "Select Tool",
         "V",
-        "Atlas",
+        "Trace",
         ATLAS_CANVAS,
         AtlasSelectTool
     ),
@@ -302,7 +316,7 @@ pub const CUSTOMIZABLE_SHORTCUTS: &[CustomizableShortcutDef] = &[
         "atlas_pan",
         "Pan Tool",
         "H",
-        "Atlas",
+        "Trace",
         ATLAS_CANVAS,
         AtlasPanTool
     ),
@@ -310,7 +324,7 @@ pub const CUSTOMIZABLE_SHORTCUTS: &[CustomizableShortcutDef] = &[
         "atlas_temp_pan",
         "Hold to Pan Board",
         "Space",
-        "Atlas",
+        "Trace",
         ATLAS_CANVAS,
         AtlasTemporaryPan
     ),
@@ -318,7 +332,7 @@ pub const CUSTOMIZABLE_SHORTCUTS: &[CustomizableShortcutDef] = &[
         "atlas_connect",
         "Connect Tool",
         "C",
-        "Atlas",
+        "Trace",
         ATLAS_CANVAS,
         AtlasConnectTool
     ),
@@ -326,7 +340,7 @@ pub const CUSTOMIZABLE_SHORTCUTS: &[CustomizableShortcutDef] = &[
         "atlas_insert",
         "Insert Tool",
         "A",
-        "Atlas",
+        "Trace",
         ATLAS_CANVAS,
         AtlasInsertTool
     ),
@@ -334,7 +348,7 @@ pub const CUSTOMIZABLE_SHORTCUTS: &[CustomizableShortcutDef] = &[
         "atlas_group",
         "Group Selection",
         "G",
-        "Atlas",
+        "Trace",
         ATLAS_CANVAS,
         AtlasGroupSelection
     ),
@@ -342,7 +356,7 @@ pub const CUSTOMIZABLE_SHORTCUTS: &[CustomizableShortcutDef] = &[
         "atlas_add_note",
         "New Sticky Note Tool",
         "N",
-        "Atlas",
+        "Trace",
         ATLAS_CANVAS,
         AtlasAddNote
     ),
@@ -350,39 +364,55 @@ pub const CUSTOMIZABLE_SHORTCUTS: &[CustomizableShortcutDef] = &[
         "atlas_minimap",
         "Toggle Minimap",
         "M",
-        "Atlas",
+        "Trace",
         ATLAS_CANVAS,
         AtlasToggleMinimap
     ),
     shortcut!(
         "atlas_undo",
-        "Undo Atlas Change",
+        "Undo Trace Change",
         "Ctrl+Z",
-        "Atlas",
+        "Trace",
         ATLAS_CANVAS,
         AtlasUndo
     ),
     shortcut!(
         "atlas_redo",
-        "Redo Atlas Change",
+        "Redo Trace Change",
         "Ctrl+Shift+Z",
-        "Atlas",
+        "Trace",
         ATLAS_CANVAS,
         AtlasRedo
     ),
     shortcut!(
         "atlas_redo_alt",
-        "Redo Atlas Change (alternate)",
+        "Redo Trace Change (alternate)",
         "Ctrl+Y",
-        "Atlas",
+        "Trace",
         ATLAS_CANVAS,
         AtlasRedo
+    ),
+    shortcut!(
+        "atlas_delete_selection",
+        "Delete Selected Item",
+        "Delete",
+        "Trace",
+        ATLAS_CANVAS,
+        AtlasDeleteSelection
+    ),
+    shortcut!(
+        "atlas_delete_selection_alt",
+        "Delete Selected Item (alternate)",
+        "Backspace",
+        "Trace",
+        ATLAS_CANVAS,
+        AtlasDeleteSelection
     ),
     shortcut!(
         "atlas_zoom_in",
         "Zoom In",
         "Ctrl+Plus",
-        "Atlas",
+        "Trace",
         ATLAS_CANVAS,
         AtlasZoomIn
     ),
@@ -390,7 +420,7 @@ pub const CUSTOMIZABLE_SHORTCUTS: &[CustomizableShortcutDef] = &[
         "atlas_zoom_in_shift",
         "Zoom In (alternate)",
         "Ctrl+Shift+Plus",
-        "Atlas",
+        "Trace",
         ATLAS_CANVAS,
         AtlasZoomIn
     ),
@@ -398,7 +428,7 @@ pub const CUSTOMIZABLE_SHORTCUTS: &[CustomizableShortcutDef] = &[
         "atlas_zoom_out",
         "Zoom Out",
         "Ctrl+-",
-        "Atlas",
+        "Trace",
         ATLAS_CANVAS,
         AtlasZoomOut
     ),
@@ -406,7 +436,7 @@ pub const CUSTOMIZABLE_SHORTCUTS: &[CustomizableShortcutDef] = &[
         "atlas_zoom_reset",
         "Reset Zoom",
         "Ctrl+0",
-        "Atlas",
+        "Trace",
         ATLAS_CANVAS,
         AtlasZoomReset
     ),
@@ -414,7 +444,7 @@ pub const CUSTOMIZABLE_SHORTCUTS: &[CustomizableShortcutDef] = &[
         "atlas_fit_all",
         "Fit to Screen",
         "Shift+1",
-        "Atlas",
+        "Trace",
         ATLAS_CANVAS,
         AtlasFitAll
     ),
@@ -422,7 +452,7 @@ pub const CUSTOMIZABLE_SHORTCUTS: &[CustomizableShortcutDef] = &[
         "atlas_center_selection",
         "Center Selection",
         "Shift+2",
-        "Atlas",
+        "Trace",
         ATLAS_CANVAS,
         AtlasCenterSelection
     ),
@@ -430,7 +460,7 @@ pub const CUSTOMIZABLE_SHORTCUTS: &[CustomizableShortcutDef] = &[
         "atlas_center_entry",
         "Center on Entry",
         "Home",
-        "Atlas",
+        "Trace",
         ATLAS_CANVAS,
         AtlasCenterEntry
     ),
@@ -438,7 +468,7 @@ pub const CUSTOMIZABLE_SHORTCUTS: &[CustomizableShortcutDef] = &[
         "atlas_pan_left",
         "Pan Board Left",
         "Left",
-        "Atlas",
+        "Trace",
         ATLAS_CANVAS,
         AtlasPanLeft
     ),
@@ -446,7 +476,7 @@ pub const CUSTOMIZABLE_SHORTCUTS: &[CustomizableShortcutDef] = &[
         "atlas_pan_right",
         "Pan Board Right",
         "Right",
-        "Atlas",
+        "Trace",
         ATLAS_CANVAS,
         AtlasPanRight
     ),
@@ -454,7 +484,7 @@ pub const CUSTOMIZABLE_SHORTCUTS: &[CustomizableShortcutDef] = &[
         "atlas_pan_up",
         "Pan Board Up",
         "Up",
-        "Atlas",
+        "Trace",
         ATLAS_CANVAS,
         AtlasPanUp
     ),
@@ -462,7 +492,7 @@ pub const CUSTOMIZABLE_SHORTCUTS: &[CustomizableShortcutDef] = &[
         "atlas_pan_down",
         "Pan Board Down",
         "Down",
-        "Atlas",
+        "Trace",
         ATLAS_CANVAS,
         AtlasPanDown
     ),
@@ -470,15 +500,23 @@ pub const CUSTOMIZABLE_SHORTCUTS: &[CustomizableShortcutDef] = &[
         "typeset_outline",
         "Toggle Document Outline",
         "Ctrl+Shift+O",
-        "Typeset",
+        "Ink",
         None,
         TypesetToggleOutline
+    ),
+    shortcut!(
+        "typeset_toggle_editing",
+        "Toggle Ink Editing",
+        "Ctrl+E",
+        "Ink",
+        Some("Typeset"),
+        TypesetToggleEditing
     ),
     shortcut!(
         "typeset_file_menu",
         "Open File Actions",
         "Alt+F",
-        "Typeset",
+        "Ink",
         None,
         TypesetFileMenu
     ),
@@ -486,7 +524,7 @@ pub const CUSTOMIZABLE_SHORTCUTS: &[CustomizableShortcutDef] = &[
         "typeset_close_tab",
         "Close Document Tab",
         "Ctrl+W",
-        "Typeset",
+        "Ink",
         None,
         TypesetCloseTab
     ),
@@ -494,7 +532,7 @@ pub const CUSTOMIZABLE_SHORTCUTS: &[CustomizableShortcutDef] = &[
         "typeset_reopen_tab",
         "Reopen Closed Document",
         "Ctrl+Shift+T",
-        "Typeset",
+        "Ink",
         None,
         TypesetReopenTab
     ),
@@ -502,7 +540,7 @@ pub const CUSTOMIZABLE_SHORTCUTS: &[CustomizableShortcutDef] = &[
         "typeset_next_tab",
         "Next Document Tab",
         "Ctrl+Tab",
-        "Typeset",
+        "Ink",
         None,
         TypesetNextTab
     ),
@@ -510,7 +548,7 @@ pub const CUSTOMIZABLE_SHORTCUTS: &[CustomizableShortcutDef] = &[
         "typeset_previous_tab",
         "Previous Document Tab",
         "Ctrl+Shift+Tab",
-        "Typeset",
+        "Ink",
         None,
         TypesetPreviousTab
     ),
@@ -529,6 +567,7 @@ impl ShortcutAction {
             Self::ToggleFocusMode => Box::new(ToggleFocusMode),
             Self::OpenActive => Box::new(OpenActive),
             Self::SaveActive => Box::new(SaveActive),
+            Self::SaveActiveAs => Box::new(SaveActiveAs),
             Self::AtlasSelectTool => Box::new(AtlasSelectTool),
             Self::AtlasPanTool => Box::new(AtlasPanTool),
             Self::AtlasTemporaryPan => Box::new(AtlasTemporaryPan),
@@ -549,10 +588,12 @@ impl ShortcutAction {
             Self::AtlasPanDown => Box::new(AtlasPanDown),
             Self::AtlasUndo => Box::new(AtlasUndo),
             Self::AtlasRedo => Box::new(AtlasRedo),
+            Self::AtlasDeleteSelection => Box::new(AtlasDeleteSelection),
             Self::PaletteNext => Box::new(PaletteNext),
             Self::PalettePrevious => Box::new(PalettePrevious),
             Self::PaletteConfirm => Box::new(PaletteConfirm),
             Self::TypesetToggleOutline => Box::new(TypesetToggleOutline),
+            Self::TypesetToggleEditing => Box::new(TypesetToggleEditing),
             Self::TypesetFileMenu => Box::new(TypesetFileMenu),
             Self::TypesetCloseTab => Box::new(TypesetCloseTab),
             Self::TypesetReopenTab => Box::new(TypesetReopenTab),

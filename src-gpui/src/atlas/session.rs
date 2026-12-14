@@ -8,39 +8,49 @@ pub enum AtlasScope {
     Collection(String),
     Resource(String),
     DesignSystem,
-    Assets,
-    Skills,
-    Settings,
 }
 
 impl AtlasScope {
     pub fn shows_board(&self) -> bool {
-        matches!(self, Self::Board | Self::Collection(_) | Self::Resource(_))
+        matches!(self, Self::Board | Self::Collection(_) | Self::DesignSystem)
     }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum PageDisplayMode {
     #[default]
+    Normal,
     Compact,
-    Structural,
-    Schematic,
 }
 
 impl PageDisplayMode {
     pub fn label(self) -> &'static str {
         match self {
+            Self::Normal => "Normal",
             Self::Compact => "Compact",
-            Self::Structural => "Structural",
-            Self::Schematic => "Schematic",
         }
     }
 
     pub fn next(self) -> Self {
         match self {
-            Self::Compact => Self::Structural,
-            Self::Structural => Self::Schematic,
-            Self::Schematic => Self::Compact,
+            Self::Normal => Self::Compact,
+            Self::Compact => Self::Normal,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TraceViewportMode {
+    #[default]
+    Desktop,
+    Mobile,
+}
+
+impl TraceViewportMode {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Desktop => "Desktop",
+            Self::Mobile => "Mobile",
         }
     }
 }
@@ -131,6 +141,7 @@ impl AtlasSessionController {
     pub fn close_resource_tab(&mut self, identity: &str) {
         if let Some(idx) = self.open_tabs.iter().position(|id| id == identity) {
             self.open_tabs.remove(idx);
+            self.tab_viewports.remove(identity);
             if self.active_tab.as_deref() == Some(identity) {
                 self.active_tab = self
                     .open_tabs
@@ -163,8 +174,23 @@ impl AtlasSessionController {
     }
 
     pub fn to_vault_session(&self, mut base: VaultSessionState) -> VaultSessionState {
-        base.open_tabs = self.open_tabs.clone();
-        base.selected_identity = self.active_tab.clone();
+        // The vault session format supports at most 16 tabs. Keep the most recent
+        // tabs and ensure the active tab survives without closing any live tabs.
+        const MAX_SAVED_TABS: usize = 16;
+        let start = self.open_tabs.len().saturating_sub(MAX_SAVED_TABS);
+        base.open_tabs = self.open_tabs[start..].to_vec();
+        if let Some(active) = &self.active_tab
+            && self.open_tabs.contains(active)
+            && !base.open_tabs.contains(active)
+        {
+            base.open_tabs.remove(0);
+            base.open_tabs.insert(0, active.clone());
+        }
+        base.selected_identity = self
+            .active_tab
+            .as_ref()
+            .filter(|active| base.open_tabs.contains(active))
+            .cloned();
         base.expanded_rows = self
             .expanded_rows
             .iter()
@@ -175,7 +201,12 @@ impl AtlasSessionController {
             .iter()
             .map(|k| (k.clone(), true))
             .collect();
-        base.resource_viewports = self.tab_viewports.clone();
+        base.resource_viewports = self
+            .tab_viewports
+            .iter()
+            .filter(|(identity, _)| base.open_tabs.contains(identity))
+            .map(|(identity, viewport)| (identity.clone(), viewport.clone()))
+            .collect();
         base
     }
 
@@ -186,6 +217,8 @@ impl AtlasSessionController {
         fingerprints: &HashMap<String, Option<String>>,
     ) {
         self.open_tabs.retain(|id| live_identities.contains(id));
+        self.tab_viewports
+            .retain(|id, _| self.open_tabs.contains(id));
         if let Some(active) = &self.active_tab
             && !live_identities.contains(active)
         {
@@ -199,5 +232,30 @@ impl AtlasSessionController {
                 draft.source_changed = true;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn persisted_session_bounds_tabs_and_keeps_active_tab() {
+        let mut session = AtlasSessionController::default();
+        for i in 0..20 {
+            session.open_resource_tab(&format!("page:{i}"));
+        }
+        session.open_resource_tab("page:0");
+        let saved = session.to_vault_session(VaultSessionState::default());
+        assert_eq!(session.open_tabs.len(), 20);
+        assert_eq!(saved.open_tabs.len(), 16);
+        assert!(saved.open_tabs.contains(&"page:0".to_string()));
+        assert_eq!(saved.selected_identity.as_deref(), Some("page:0"));
+        assert!(
+            saved
+                .resource_viewports
+                .keys()
+                .all(|id| saved.open_tabs.contains(id))
+        );
     }
 }

@@ -31,6 +31,10 @@ pub struct PageFlowNode {
     pub route: Option<String>,
     pub is_entry: bool,
     pub is_overlay: bool,
+    pub presentation: String,
+    pub state_of_page: Option<String>,
+    pub state_trigger: Option<String>,
+    pub state_label: Option<String>,
     pub rows: Vec<PageFlowRow>,
 }
 
@@ -47,17 +51,21 @@ pub fn extract_page_flow_node(
         .get("route")
         .and_then(|v| v.as_str())
         .map(|s| s.to_string());
+    let presentation = resource
+        .value
+        .get("presentation")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("page")
+        .to_string();
     let is_overlay = route.is_none()
         && resource
             .value
             .get("kind")
             .and_then(|v| v.as_str())
             .is_some_and(|k| k == "page")
-        && resource
-            .value
-            .get("presentation")
-            .and_then(|v| v.as_str())
-            .is_some_and(|p| p == "overlay");
+        && presentation == "overlay";
 
     let mut rows = Vec::new();
     let mut interactions_by_source: HashMap<String, (Option<String>, bool)> = HashMap::new();
@@ -90,12 +98,33 @@ pub fn extract_page_flow_node(
         collect_composition_rows(items, 0, &interactions_by_source, components, &mut rows);
     }
 
+    let state_of = resource.value.get("stateOf").and_then(|v| v.as_object());
+    let state_of_page = state_of
+        .and_then(|obj| obj.get("page"))
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.trim().is_empty())
+        .map(str::to_string);
+    let state_trigger = state_of
+        .and_then(|obj| obj.get("trigger"))
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.trim().is_empty())
+        .map(str::to_string);
+    let state_label = state_of
+        .and_then(|obj| obj.get("label"))
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.trim().is_empty())
+        .map(str::to_string);
+
     PageFlowNode {
         identity: resource.identity.clone(),
         title: resource.name.clone(),
         route,
         is_entry,
         is_overlay,
+        presentation,
+        state_of_page,
+        state_trigger,
+        state_label,
         rows,
     }
 }
@@ -200,20 +229,33 @@ fn collect_composition_rows(
             .and_then(|v| v.as_str())
             .map(|s| s.to_string())
             .unwrap_or_else(|| format!("row-{depth}-{idx}"));
+        let component_ref = extract_component_id(item.get("component"));
         let label = item
             .get("label")
             .or_else(|| item.get("name"))
             .or_else(|| item.get("text"))
             .and_then(|v| v.as_str())
-            .unwrap_or("Element")
-            .to_string();
-        let element_kind = item
-            .get("type")
-            .or_else(|| item.get("kind"))
-            .and_then(|v| v.as_str())
-            .unwrap_or("block")
-            .to_string();
-        let component_ref = extract_component_id(item.get("component"));
+            .map(str::to_string)
+            .or_else(|| {
+                component_ref.as_deref().map(|comp_id| {
+                    let key = format!("component:{comp_id}");
+                    components
+                        .get(key.as_str())
+                        .or_else(|| components.get(comp_id))
+                        .map(|comp| comp.name.clone())
+                        .unwrap_or_else(|| comp_id.to_string())
+                })
+            })
+            .unwrap_or_else(|| "Element".to_string());
+        let element_kind = if component_ref.is_some() {
+            "component".to_string()
+        } else {
+            item.get("type")
+                .or_else(|| item.get("kind"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("block")
+                .to_string()
+        };
         let children = item.get("children").and_then(|v| v.as_array());
         let has_children = children.is_some_and(|c| !c.is_empty());
 
@@ -283,6 +325,35 @@ pub fn derive_page_flow_wires(
                     is_conditional: row.is_conditional,
                 });
             }
+        }
+        if let Some(parent_page) = node.state_of_page {
+            let trigger_kind = node.state_trigger.as_deref().unwrap_or("action");
+            let is_api = trigger_kind == "api";
+            let prefix = if is_api { "API" } else { "Click" };
+            let wire_label = match node.state_label.as_deref().map(str::trim) {
+                Some(lbl) if !lbl.is_empty() => {
+                    if !is_api && lbl.to_ascii_lowercase().starts_with("click") {
+                        lbl.to_string()
+                    } else {
+                        format!("{prefix}: {lbl}")
+                    }
+                }
+                _ => {
+                    if is_api {
+                        "API state".to_string()
+                    } else {
+                        "Button state".to_string()
+                    }
+                }
+            };
+            wires.push(PageFlowWire {
+                from_page: parent_page,
+                from_row: None,
+                to_page: node.identity.clone(),
+                label: Some(wire_label),
+                is_overlay: false,
+                is_conditional: is_api,
+            });
         }
     }
     wires

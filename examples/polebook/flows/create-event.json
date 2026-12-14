@@ -9,8 +9,7 @@
     {
       "id": "fill-form",
       "label": "Fill & Validate Event Form",
-      "page": { "kind": "page", "id": "events-new" },
-      "rowId": "event-form"
+      "page": { "kind": "page", "id": "create" }
     },
     {
       "id": "submit-event",
@@ -21,13 +20,13 @@
     {
       "id": "published",
       "label": "200 Published -> /events/[id]",
-      "page": { "kind": "page", "id": "event-detail" },
+      "page": { "kind": "page", "id": "news" },
       "outcome": "success"
     },
     {
       "id": "create-failed",
       "label": "400 Validation / 403 Permission / 503",
-      "page": { "kind": "page", "id": "events-new" },
+      "page": { "kind": "page", "id": "create" },
       "outcome": "failure"
     }
   ],

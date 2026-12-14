@@ -48,7 +48,9 @@ pub fn start_tray(
     action_tx: mpsc::Sender<TrayAction>,
     wake_ui: Arc<dyn Fn() + Send + Sync>,
 ) -> Result<TrayController, String> {
+    use std::cell::RefCell;
     use std::sync::OnceLock;
+    use std::time::Duration;
     use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::UI::Shell::{
@@ -57,9 +59,10 @@ pub fn start_tray(
     use windows::Win32::UI::WindowsAndMessaging::{
         AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
         DispatchMessageW, GetCursorPos, GetMessageW, IDI_APPLICATION, LoadIconW, MF_SEPARATOR,
-        MF_STRING, MSG, PostQuitMessage, RegisterClassW, SetForegroundWindow, TPM_BOTTOMALIGN,
-        TPM_LEFTALIGN, TrackPopupMenu, WINDOW_EX_STYLE, WM_APP, WM_CLOSE, WM_COMMAND, WM_DESTROY,
-        WM_LBUTTONUP, WM_RBUTTONUP, WNDCLASSW, WS_OVERLAPPED,
+        MF_STRING, MSG, PostQuitMessage, RegisterClassW, RegisterWindowMessageW,
+        SetForegroundWindow, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TrackPopupMenu, WINDOW_EX_STYLE,
+        WM_APP, WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_LBUTTONUP, WM_RBUTTONUP, WNDCLASSW,
+        WS_OVERLAPPED,
     };
     use windows::core::HSTRING;
 
@@ -73,12 +76,32 @@ pub fn start_tray(
         OnceLock::new();
     let _ = TX_SLOT.set((action_tx, wake_ui));
 
+    thread_local! {
+        static TRAY_STATE: RefCell<Option<(u32, NOTIFYICONDATAW)>> = const { RefCell::new(None) };
+    }
+
     unsafe extern "system" fn wnd_proc(
         hwnd: HWND,
         msg: u32,
         wparam: WPARAM,
         lparam: LPARAM,
     ) -> LRESULT {
+        let readd = TRAY_STATE.with(|cell| {
+            if let Some((taskbar_msg, nid)) = cell.borrow().as_ref()
+                && *taskbar_msg != 0
+                && msg == *taskbar_msg
+            {
+                return Some(*nid);
+            }
+            None
+        });
+        if let Some(nid) = readd {
+            unsafe {
+                let _ = Shell_NotifyIconW(NIM_ADD, &nid);
+            }
+            return LRESULT(0);
+        }
+
         match msg {
             WM_TRAY_ICON => {
                 let event = (lparam.0 & 0xFFFF) as u32;
@@ -115,7 +138,7 @@ pub fn start_tray(
                                 menu,
                                 MF_STRING,
                                 CMD_EXIT,
-                                &HSTRING::from("Exit Graphite"),
+                                &HSTRING::from("Exit Graffiti"),
                             );
                             let _ = SetForegroundWindow(hwnd);
                             let _ = TrackPopupMenu(
@@ -186,7 +209,7 @@ pub fn start_tray(
         let hwnd = match CreateWindowExW(
             WINDOW_EX_STYLE(0),
             &class_name,
-            &HSTRING::from("Graphite Tray"),
+            &HSTRING::from("Graffiti Tray"),
             WS_OVERLAPPED,
             0,
             0,
@@ -215,11 +238,35 @@ pub fn start_tray(
             hIcon: hicon,
             ..Default::default()
         };
-        let tip: Vec<u16> = "Graphite".encode_utf16().collect();
+        let tip: Vec<u16> = "Graffiti".encode_utf16().collect();
         for (idx, unit) in tip.iter().take(nid.szTip.len() - 1).enumerate() {
             nid.szTip[idx] = *unit;
         }
-        let _ = Shell_NotifyIconW(NIM_ADD, &nid);
+        let taskbar_created_msg = RegisterWindowMessageW(&HSTRING::from("TaskbarCreated"));
+        TRAY_STATE.with(|cell| {
+            *cell.borrow_mut() = Some((taskbar_created_msg, nid));
+        });
+
+        let mut added = false;
+        for attempt in 0..5 {
+            if Shell_NotifyIconW(NIM_ADD, &nid).as_bool() {
+                added = true;
+                break;
+            }
+            if attempt < 4 {
+                thread::sleep(Duration::from_millis(200));
+            }
+        }
+        if !added {
+            TRAY_STATE.with(|cell| {
+                *cell.borrow_mut() = None;
+            });
+            let _ = DestroyWindow(hwnd);
+            let _ = ready_tx.send(Err(
+                "Shell_NotifyIconW(NIM_ADD) failed to register tray icon".to_string(),
+            ));
+            return;
+        }
         let _ = ready_tx.send(Ok(hwnd.0 as usize));
 
         let mut msg = MSG::default();
@@ -228,6 +275,9 @@ pub fn start_tray(
         }
 
         let _ = Shell_NotifyIconW(NIM_DELETE, &nid);
+        TRAY_STATE.with(|cell| {
+            *cell.borrow_mut() = None;
+        });
     });
 
     let hwnd_raw = ready_rx
@@ -243,7 +293,7 @@ pub fn start_tray(
 fn load_embedded_tray_icon() -> Option<windows::Win32::UI::WindowsAndMessaging::HICON> {
     use windows::Win32::UI::WindowsAndMessaging::{CreateIconFromResourceEx, LR_DEFAULTCOLOR};
 
-    const ICON_BYTES: &[u8] = include_bytes!("../../../src-tauri/icons/icon.ico");
+    const ICON_BYTES: &[u8] = include_bytes!("../../../packaging/windows/graphite.ico");
     if ICON_BYTES.len() < 6 {
         return None;
     }
@@ -297,4 +347,14 @@ pub fn start_tray(
     _wake_ui: Arc<dyn Fn() + Send + Sync>,
 ) -> Result<TrayController, String> {
     Ok(TrayController { thread: None })
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::load_embedded_tray_icon;
+
+    #[test]
+    fn embedded_tray_icon_loads() {
+        assert!(load_embedded_tray_icon().is_some());
+    }
 }

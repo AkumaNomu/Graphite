@@ -116,4 +116,3 @@ pub fn parse_and_validate_request(raw_line: &str) -> Result<LocalIpcRequest, App
 
     Ok(req)
 }
-

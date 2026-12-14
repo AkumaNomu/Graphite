@@ -19,6 +19,17 @@
   "id": "profile",
   "kind": "component",
   "name": "Navigation Button",
+  "props": {
+    "icon": {
+      "type": "string"
+    },
+    "primary": {
+      "type": "boolean"
+    },
+    "text": {
+      "type": "string"
+    }
+  },
   "variants": [
     {
       "edits": [

@@ -11,6 +11,7 @@ use graphite_core::ui_preferences::{
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsCategory {
     Appearance,
+    Project,
     Typeset,
     Shortcuts,
     System,
@@ -19,8 +20,9 @@ pub enum SettingsCategory {
 }
 
 impl SettingsCategory {
-    pub const ALL: [SettingsCategory; 6] = [
+    pub const ALL: [SettingsCategory; 7] = [
         SettingsCategory::Appearance,
+        SettingsCategory::Project,
         SettingsCategory::Typeset,
         SettingsCategory::Shortcuts,
         SettingsCategory::System,
@@ -30,8 +32,9 @@ impl SettingsCategory {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Appearance => "Interface & Atlas",
-            Self::Typeset => "Reading",
+            Self::Appearance => "Interface & Trace",
+            Self::Project => "Project",
+            Self::Typeset => "Ink & reading",
             Self::Shortcuts => "Shortcuts",
             Self::System => "System & tray",
             Self::Integrations => "Integrations",
@@ -41,8 +44,9 @@ impl SettingsCategory {
 
     pub fn description(self) -> &'static str {
         match self {
-            Self::Appearance => "Shared interface scale and Atlas display controls.",
-            Self::Typeset => "Reading typography and document width.",
+            Self::Appearance => "Shared interface scale and Trace display controls.",
+            Self::Project => "Settings for the open Graphite project.",
+            Self::Typeset => "Ink typography and document width.",
             Self::Shortcuts => "Global and workspace keyboard bindings.",
             Self::System => "Tray behavior and notifications.",
             Self::Integrations => "External editor preferences.",

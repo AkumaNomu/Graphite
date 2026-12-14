@@ -157,42 +157,7 @@
       ],
       "id": "feed-event-card",
       "kind": "component",
-      "name": "Event Feed Card"
-    },
-    {
-      "children": [
-        {
-          "id": "post-card-author",
-          "props": {
-            "text": "ba2i3 lbatata"
-          },
-          "type": "text"
-        },
-        {
-          "id": "post-card-meta",
-          "props": {
-            "text": "Nov 12 · Food"
-          },
-          "type": "text"
-        },
-        {
-          "id": "post-card-title",
-          "props": {
-            "text": "ba2i3 lbatata"
-          },
-          "type": "heading"
-        },
-        {
-          "id": "post-card-body",
-          "props": {
-            "text": "3ndi batata nbi3 gros w detail"
-          },
-          "type": "paragraph"
-        }
-      ],
-      "id": "feed-post-card",
-      "kind": "component",
-      "name": "Post Feed Card"
+      "name": "Feed Card"
     }
   ]
 }

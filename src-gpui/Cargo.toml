@@ -9,6 +9,7 @@ name = "graphite"
 path = "src/main.rs"
 
 [dependencies]
+accesskit = "0.24.1"
 gpui = { git = "https://github.com/zed-industries/zed", rev = "9ad6cc90cd3f943561d02b7221e1ccd1321a97a6" }
 gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "9ad6cc90cd3f943561d02b7221e1ccd1321a97a6" }
 graphite-core = { path = "../crates/graphite-core" }

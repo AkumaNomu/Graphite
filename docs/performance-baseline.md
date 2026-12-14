@@ -1,5 +1,7 @@
 # V0.1 Performance & Footprint Baseline
 
+Historical record only: this baseline measured the retired Tauri/Svelte host. It is not a GPUI performance baseline.
+
 Measured on Windows x64 (`rustc 1.100.0`, Tauri `2.12.7`, WebView2 `157.0.4341.46`) using optimized release artifacts built via `pnpm tauri build` and `cargo build --release --manifest-path cli/Cargo.toml`.
 
 ## Release Artifact Sizes

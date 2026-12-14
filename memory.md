@@ -339,3 +339,11 @@ Atlas now writes board changes on a background worker, virtualizes resource rows
 
 - Completed Milestones 1–4 in `src-gpui/` (Shell/OLED Incarnadine Theme/Aux Windows, Settings full parity, Typeset read-only full parity, Atlas full parity).
 - Verification baseline after final edits: `--bin graphite` 30/30 passed, `--tests` (`cli_compat`, `data_compat`, `workflow_parity`) 3/3 passed, `cargo clippy --all-targets` 0 errors, `cargo fmt --check` clean. Desktop interactive smoke testing on the running Windows GUI remains unverified by automated tests.
+
+## GPUI-only host (2026-12-10)
+
+- User requested complete removal of the Svelte app and making GPUI the only desktop host.
+- `src/`, `src-tauri/`, Vite/Svelte configuration, npm package manifests, and frontend-only graph benchmark are removed. Windows/Fedora workflows and packaging now build GPUI and the CLI directly.
+- `src-gpui/` remains the native host; `crates/graphite-core/` remains shared with `cli/`. Vault files, `.graphite/` state, shared storage, and CLI formats are preserved.
+- The old Svelte-only screens (including Template Studio) are not present in the current GPUI app. Template domain/storage APIs remain in graphite-core.
+- This rollout still needs current Rust verification and an interactive Windows smoke pass. Preserve unrelated uncommitted Atlas, Typeset, and sample-vault edits present before the host migration.

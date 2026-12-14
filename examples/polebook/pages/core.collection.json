@@ -27,24 +27,6 @@
         },
         {
           "component": {
-            "id": "feed-event-card",
-            "kind": "component"
-          },
-          "id": "instance-feed-event",
-          "name": "Event Feed Card",
-          "props": {}
-        },
-        {
-          "component": {
-            "id": "feed-post-card",
-            "kind": "component"
-          },
-          "id": "instance-feed-post",
-          "name": "Post Feed Card",
-          "props": {}
-        },
-        {
-          "component": {
             "id": "nav-bar",
             "kind": "component"
           },
@@ -87,9 +69,25 @@
           "id": "default",
           "name": "Home feed",
           "summary": "Displays campus updates, featured events, and recent posts."
+        },
+        {
+          "id": "error",
+          "name": "Error"
+        },
+        {
+          "id": "empty",
+          "name": "Empty"
         }
       ],
-      "presentation": "page"
+      "presentation": "page",
+      "interactions": [
+        {
+          "source": "Action 1",
+          "action": {
+            "kind": "navigate"
+          }
+        }
+      ]
     },
     {
       "access": "public",
@@ -117,7 +115,15 @@
       "kind": "page",
       "name": "Discover",
       "purpose": "Explore campus clubs, businesses, and community listings.",
-      "route": "/discover"
+      "route": "/discover",
+      "states": [
+        "default"
+      ],
+      "stateOf": {
+        "page": "page:home",
+        "trigger": "action",
+        "label": "Edit"
+      }
     }
   ]
 }

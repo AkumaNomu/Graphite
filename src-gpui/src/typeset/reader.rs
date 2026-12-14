@@ -15,16 +15,25 @@ use graphite_core::ui_preferences::{DocumentWidth, TypesetTypographyPreferences}
 use crate::app::theme::{GraphiteTheme, scale_px};
 use crate::atlas::assets::{RasterizedAsset, rasterize_safe_svg};
 use crate::typeset::code::{HighlightedLine, highlight_code};
-use crate::typeset::document_model::{Block, CalloutKind, Document, Inline, TableAlignment};
+use crate::typeset::document_model::{
+    Block, CalloutKind, Document, Inline, InlineMark, InlineSourceMap, SourceAffinity,
+    TableAlignment, VisibleByte,
+};
+use crate::typeset::editor::{
+    Anchor, EditKind, InkEditor, LeafId, Selection, leaf_id_for_source_range,
+};
 use crate::typeset::images::load_local_document_image;
 use crate::typeset::layout::document_max_width_px;
 use crate::typeset::link_policy::{LinkClassification, classify_link};
-use crate::typeset::markdown::parse_markdown_to_document;
+use crate::typeset::markdown::parse_markdown_to_document_mapped;
 use crate::typeset::math::render_math_tex;
 use crate::typeset::mermaid::render_mermaid_diagram;
 use crate::typeset::playback::TracePlayer;
 use crate::typeset::plot::PlotSeries;
-use crate::typeset::prose::{BeginProseEdit, CommitProseEdit, EditableProse, ProseContext, ProseInteraction, ProseRun, prose_runs, replace_prose_run};
+use crate::typeset::prose::{
+    BeginProseEdit, CommitProseEdit, EditableProse, ProseContext, ProseInteraction, ProseRun,
+    prose_runs, replace_prose_run, replace_visible_range_inlines,
+};
 use crate::typeset::viz::{ParsedVizSpec, parse_viz_block, parse_viz_block_with_dir};
 use crate::ui::icons::{IconKind, render_icon};
 use crate::ui::text_input::TextInput;
@@ -32,17 +41,159 @@ use crate::ui::text_input::TextInput;
 type OpenReaderLink = dyn Fn(String, &mut gpui::Window, &mut gpui::App) + Send + Sync;
 
 pub type CachedRasterImage = Result<(Arc<RenderImage>, f32, f32), String>;
+pub type ReplaceEditorSelection =
+    dyn Fn(LeafId, String, EditKind, &mut gpui::Window, &mut gpui::App) + Send + Sync;
+pub type EditorHistory = dyn Fn(bool, &mut gpui::Window, &mut gpui::App) + Send + Sync;
+pub type EditorRevealLeaf =
+    dyn Fn(LeafId, Option<usize>, &mut gpui::Window, &mut gpui::App) + Send + Sync;
+pub type EditorTableNavigate =
+    dyn Fn(LeafId, bool, bool, &mut gpui::Window, &mut gpui::App) -> bool + Send + Sync;
+pub type EditorFormat = dyn Fn(LeafId, InlineMark, &mut gpui::Window, &mut gpui::App) + Send + Sync;
+pub type EditorLinkEdit = dyn Fn(LeafId, &mut gpui::Window, &mut gpui::App) + Send + Sync;
+pub type LinkContextMenu =
+    dyn Fn(String, gpui::Point<gpui::Pixels>, &mut gpui::Window, &mut gpui::App) + Send + Sync;
 
 const READER_BLOCK_GAP: f32 = 14.0;
 const READER_CONTENT_INSET: f32 = 24.0;
 
-const READER_CARD_BG: u32 = 0x121418;
-const READER_HEADER_BG: u32 = 0x16181d;
-const READER_TABLE_HEADER_BG: u32 = 0x16181d;
-const READER_BORDER: u32 = 0x262a34;
-const READER_TEXT: u32 = 0xd8dee9;
-const READER_TEXT_MUTED: u32 = 0x8e95a2;
-const READER_LINK: u32 = 0xc85c62;
+const READER_CARD_BG: u32 = 0x1a1a1d;
+const READER_HEADER_BG: u32 = 0x242428;
+const READER_TABLE_HEADER_BG: u32 = 0x242428;
+const READER_BORDER: u32 = 0x2e2e33;
+const READER_TEXT: u32 = 0xededed;
+const READER_TEXT_MUTED: u32 = 0x96969f;
+const READER_LINK: u32 = 0xff3eb5;
+
+fn format_chart_number(val: f64) -> String {
+    if !val.is_finite() {
+        return "0".to_string();
+    }
+    let clean = if val.abs() < 1e-9 { 0.0 } else { val };
+    if (clean - clean.round()).abs() < 1e-6 {
+        let int_val = clean.round() as i64;
+        let negative = int_val < 0;
+        let digits = int_val.unsigned_abs().to_string();
+        let mut out = String::with_capacity(digits.len() + digits.len() / 3 + 1);
+        if negative {
+            out.push('-');
+        }
+        for (i, ch) in digits.chars().enumerate() {
+            if i > 0 && (digits.len() - i).is_multiple_of(3) {
+                out.push(',');
+            }
+            out.push(ch);
+        }
+        out
+    } else {
+        let formatted = format!("{clean:.2}");
+        formatted
+            .trim_end_matches('0')
+            .trim_end_matches('.')
+            .to_string()
+    }
+}
+
+fn format_math_legend(expr: &str) -> String {
+    let mut out = String::with_capacity(expr.len());
+    let chars: Vec<char> = expr.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] == '^' && i + 1 < chars.len() {
+            let mut j = i + 1;
+            let mut sup = String::new();
+            while j < chars.len() {
+                let mapped = match chars[j] {
+                    '0' => Some('⁰'),
+                    '1' => Some('¹'),
+                    '2' => Some('²'),
+                    '3' => Some('³'),
+                    '4' => Some('⁴'),
+                    '5' => Some('⁵'),
+                    '6' => Some('⁶'),
+                    '7' => Some('⁷'),
+                    '8' => Some('⁸'),
+                    '9' => Some('⁹'),
+                    '-' if sup.is_empty() => Some('⁻'),
+                    _ => None,
+                };
+                if let Some(sc) = mapped {
+                    sup.push(sc);
+                    j += 1;
+                } else {
+                    break;
+                }
+            }
+            if !sup.is_empty() {
+                out.push_str(&sup);
+                i = j;
+                continue;
+            }
+        }
+        if chars[i] == '*' {
+            // Drop spaces around `*` when multiplying a coefficient by a variable/function,
+            // e.g. `0.1 * x` -> `0.1x`.
+            let prev_digit = out
+                .trim_end()
+                .chars()
+                .last()
+                .is_some_and(|c| c.is_ascii_digit());
+            let mut next_idx = i + 1;
+            while next_idx < chars.len() && chars[next_idx] == ' ' {
+                next_idx += 1;
+            }
+            let next_ident = chars
+                .get(next_idx)
+                .is_some_and(|c| c.is_ascii_alphabetic() || *c == '(');
+            if prev_digit && next_ident {
+                while out.ends_with(' ') {
+                    out.pop();
+                }
+                i = next_idx;
+                continue;
+            }
+            out.push('·');
+            i += 1;
+            continue;
+        }
+        out.push(chars[i]);
+        i += 1;
+    }
+    out.replace("pi", "π")
+}
+
+fn compute_nice_ticks(min: f64, max: f64, target_count: usize) -> Vec<f64> {
+    let span = (max - min).abs();
+    if span < 1e-9 || !span.is_finite() {
+        return vec![min];
+    }
+    let raw_step = span / target_count.max(2) as f64;
+    let mag = 10.0_f64.powf(raw_step.log10().floor());
+    let norm = raw_step / mag;
+    let nice_norm = if norm <= 1.5 {
+        1.0
+    } else if norm <= 3.0 {
+        2.0
+    } else if norm <= 7.0 {
+        5.0
+    } else {
+        10.0
+    };
+    let step = nice_norm * mag;
+    let start = (min / step).ceil() * step;
+    let mut ticks = Vec::new();
+    let mut v = start;
+    let mut guard = 0;
+    while v <= max + step * 1e-4 && guard < 16 {
+        ticks.push(if v.abs() < step * 1e-6 { 0.0 } else { v });
+        v += step;
+        guard += 1;
+    }
+    if ticks.is_empty() {
+        ticks.push(min);
+        ticks.push(max);
+    }
+    ticks
+}
 
 #[derive(Debug, Clone, Copy)]
 pub enum TraceAction {
@@ -55,6 +206,16 @@ pub enum TraceAction {
     SetStep(usize),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TableEditAction {
+    AddRow,
+    RemoveRow,
+    AddColumn,
+    RemoveColumn,
+    AlignLeft,
+    AlignCenter,
+    AlignRight,
+}
 
 #[derive(Clone)]
 pub struct ReaderCallbacks {
@@ -91,10 +252,22 @@ pub struct ReaderCallbacks {
     pub on_jump_block: Option<Arc<dyn Fn(usize, &mut gpui::Window, &mut gpui::App) + Send + Sync>>,
     pub on_trace_action:
         Option<Arc<dyn Fn(usize, TraceAction, &mut gpui::Window, &mut gpui::App) + Send + Sync>>,
+    pub on_table_action: Option<
+        Arc<dyn Fn(usize, TableEditAction, &mut gpui::Window, &mut gpui::App) + Send + Sync>,
+    >,
     pub on_toggle_checkbox:
         Option<Arc<dyn Fn(usize, &mut gpui::Window, &mut gpui::App) + Send + Sync>>,
     pub prose_input: Option<(Range<usize>, ProseContext, usize, gpui::Entity<TextInput>)>,
     pub on_begin_prose_edit: Option<Arc<BeginProseEdit>>,
+    pub on_editor_replace: Option<Arc<ReplaceEditorSelection>>,
+    pub on_editor_history: Option<Arc<EditorHistory>>,
+    pub on_editor_reveal_leaf: Option<Arc<EditorRevealLeaf>>,
+    pub on_editor_table_navigate: Option<Arc<EditorTableNavigate>>,
+    pub on_editor_format: Option<Arc<EditorFormat>>,
+    pub on_editor_link_edit: Option<Arc<EditorLinkEdit>>,
+    pub on_link_context_menu: Option<Arc<LinkContextMenu>>,
+    pub ink_editor: Option<(gpui::Entity<InkEditor>, u64)>,
+    pub(crate) source_reveal: Option<super::reveal::SourceLine>,
 }
 
 impl Default for ReaderCallbacks {
@@ -119,9 +292,19 @@ impl Default for ReaderCallbacks {
             on_open_image: None,
             on_jump_block: None,
             on_trace_action: None,
+            on_table_action: None,
             on_toggle_checkbox: None,
             prose_input: None,
             on_begin_prose_edit: None,
+            on_editor_replace: None,
+            on_editor_history: None,
+            on_editor_reveal_leaf: None,
+            on_editor_table_navigate: None,
+            on_editor_format: None,
+            on_editor_link_edit: None,
+            on_link_context_menu: None,
+            ink_editor: None,
+            source_reveal: None,
         }
     }
 }
@@ -130,8 +313,8 @@ impl Default for ReaderCallbacks {
 pub struct TypesetDocumentCache {
     pub tab_id: String,
     pub doc_dir: Option<PathBuf>,
-    pub content_hash: u64,
     pub doc: Document,
+    pub inline_source_maps: Vec<InlineSourceMap>,
     pub code_blocks: HashMap<usize, Vec<HighlightedLine>>,
     pub math_images: HashMap<(bool, String), CachedRasterImage>,
     pub mermaid_images: HashMap<usize, CachedRasterImage>,
@@ -139,8 +322,53 @@ pub struct TypesetDocumentCache {
 }
 
 impl TypesetDocumentCache {
+    pub(super) fn refresh_block_assets(&mut self, block: &Block) {
+        populate_block_caches(
+            std::slice::from_ref(block),
+            self.doc_dir.as_deref(),
+            &mut self.code_blocks,
+            &mut self.math_images,
+            &mut self.mermaid_images,
+            &mut self.data_images,
+        );
+    }
+
+    pub(super) fn refresh_missing_block_assets(&mut self) {
+        let missing: Vec<Block> = self
+            .doc
+            .blocks
+            .iter()
+            .filter(|block| match block {
+                Block::Mermaid { source_range, .. } | Block::VizBlock { source_range, .. } => {
+                    !self.mermaid_images.contains_key(&source_range.start)
+                }
+                Block::CodeFence { source_range, .. } => {
+                    !self.code_blocks.contains_key(&source_range.start)
+                }
+                Block::MathDisplay { tex, .. } => {
+                    !self.math_images.contains_key(&(true, tex.clone()))
+                }
+                _ => false,
+            })
+            .cloned()
+            .collect();
+        if !missing.is_empty() {
+            populate_block_caches(
+                &missing,
+                self.doc_dir.as_deref(),
+                &mut self.code_blocks,
+                &mut self.math_images,
+                &mut self.mermaid_images,
+                &mut self.data_images,
+            );
+        }
+    }
     pub fn block_count(&self) -> usize {
         self.doc.blocks.len() + usize::from(!self.doc.footnotes.is_empty())
+    }
+
+    pub fn replace_inline_source_maps(&mut self, maps: Vec<InlineSourceMap>) {
+        self.inline_source_maps = maps;
     }
 
     pub fn find_footnote_ref_block(&self, label: &str) -> Option<usize> {
@@ -161,7 +389,9 @@ impl TypesetDocumentCache {
             Block::List { items, .. } => items.iter().any(|it| has_ref(&it.inlines, label)),
             Block::Table { headers, rows, .. } => {
                 headers.iter().any(|h| has_ref(&h.inlines, label))
-                    || rows.iter().any(|r| r.iter().any(|c| has_ref(&c.inlines, label)))
+                    || rows
+                        .iter()
+                        .any(|r| r.iter().any(|c| has_ref(&c.inlines, label)))
             }
             _ => false,
         })
@@ -227,7 +457,11 @@ impl TypesetDocumentCache {
                                             cb(bix, window, cx);
                                         }
                                     })
-                                    .child(render_icon(IconKind::Undo, scale_px(12.0, ui_scale), rgb(READER_LINK).into())),
+                                    .child(render_icon(
+                                        IconKind::Undo,
+                                        scale_px(12.0, ui_scale),
+                                        rgb(READER_LINK).into(),
+                                    )),
                             )
                         }),
                 );
@@ -523,8 +757,15 @@ impl TypesetDocumentCache {
         fallback_title: &str,
         doc_path: Option<&Path>,
     ) -> Self {
-        let content_hash = hash_content(content);
-        let doc = parse_markdown_to_document(content, fallback_title);
+        let mapped = parse_markdown_to_document_mapped(content, fallback_title);
+        let mut doc = mapped.document;
+        let mut inline_source_maps = mapped.inline_source_maps;
+        crate::typeset::markdown::inject_virtual_blank_leaves(
+            content,
+            &doc.blocks,
+            &mut inline_source_maps,
+        );
+        crate::typeset::markdown::inject_virtual_blank_blocks(content, &mut doc);
         let mut code_blocks = HashMap::new();
         let mut math_images = HashMap::new();
         let mut mermaid_images = HashMap::new();
@@ -540,8 +781,8 @@ impl TypesetDocumentCache {
         Self {
             tab_id: tab_id.to_string(),
             doc_dir: doc_path.and_then(|p| p.parent().map(Path::to_path_buf)),
-            content_hash,
             doc,
+            inline_source_maps,
             code_blocks,
             math_images,
             mermaid_images,
@@ -572,15 +813,20 @@ pub fn render_document_blocks(
     let cache = TypesetDocumentCache {
         tab_id: String::new(),
         doc_dir: None,
-        content_hash: 0,
         doc: doc.clone(),
+        inline_source_maps: Vec::new(),
         code_blocks,
         math_images,
         mermaid_images,
         data_images,
     };
     render_document_blocks_cached(
-        &cache, width_pref, typography, ui_scale, theme, &ReaderCallbacks::default(),
+        &cache,
+        width_pref,
+        typography,
+        ui_scale,
+        theme,
+        &ReaderCallbacks::default(),
     )
 }
 
@@ -780,7 +1026,12 @@ fn render_block(
     let lh = gpui::relative(typography.line_height as f32);
     let font_fam = typography.font_family.as_str();
     match block {
-        Block::Heading { level, inlines, source_range, .. } => {
+        Block::Heading {
+            level,
+            inlines,
+            source_range,
+            ..
+        } => {
             let (scale, top_pad, bot_pad) = match level {
                 1 => (1.85, 4.0, 8.0),
                 2 => (1.42, 22.0, 4.0),
@@ -807,7 +1058,10 @@ fn render_block(
                 ))
                 .into_any_element()
         }
-        Block::Paragraph { inlines, source_range } => {
+        Block::Paragraph {
+            inlines,
+            source_range,
+        } => {
             if inlines.len() == 1
                 && let Inline::Image { alt, src } = &inlines[0]
             {
@@ -816,6 +1070,7 @@ fn render_block(
             div()
                 .text_size(base_font)
                 .line_height(lh)
+                .min_h(lh)
                 .text_color(body_text_color)
                 .child(render_prose(
                     inlines,
@@ -861,6 +1116,16 @@ fn render_block(
                 ),
                 None => (theme.border_strong, rgb(READER_CARD_BG).into(), None),
             };
+            let reveal_callout = callout.is_some()
+                && blocks.first().is_some_and(|first| {
+                    callbacks.source_reveal.as_ref().is_some_and(|line| {
+                        line.callout_marker
+                            && leaf_id_for_source_range(
+                                &cache.inline_source_maps,
+                                &first.source_range(),
+                            ) == Some(line.leaf)
+                    })
+                });
             div()
                 .pl(scale_px(14.0, ui_scale))
                 .pr(scale_px(14.0, ui_scale))
@@ -872,21 +1137,26 @@ fn render_block(
                 .flex()
                 .flex_col()
                 .gap(scale_px(6.0, ui_scale))
-                .when_some(header_info, |el, (icon, label)| {
-                    el.child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(scale_px(6.0, ui_scale))
-                            .text_size(scale_px(12.5, ui_scale))
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(accent)
-                            .child(render_icon(icon, scale_px(13.0, ui_scale), accent))
-                            .child(label),
-                    )
-                })
+                .when_some(
+                    (!reveal_callout).then_some(header_info).flatten(),
+                    |el, (icon, label)| {
+                        el.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(scale_px(6.0, ui_scale))
+                                .text_size(scale_px(12.5, ui_scale))
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(accent)
+                                .child(render_icon(icon, scale_px(13.0, ui_scale), accent))
+                                .child(label),
+                        )
+                    },
+                )
                 .children(blocks.iter().map(|b| {
-                    render_block(b, block_ix, cache, base_font, typography, theme, ui_scale, callbacks)
+                    render_block(
+                        b, block_ix, cache, base_font, typography, theme, ui_scale, callbacks,
+                    )
                 }))
                 .into_any_element()
         }
@@ -900,6 +1170,14 @@ fn render_block(
                 let task_ix = item.task_marker_start;
                 let interactive = callbacks.on_toggle_checkbox.is_some();
                 let on_toggle = callbacks.on_toggle_checkbox.clone();
+                let reveal_number = item.ordered_index.is_some()
+                    && callbacks.source_reveal.as_ref().is_some_and(|line| {
+                        line.ordered_marker
+                            && leaf_id_for_source_range(
+                                &cache.inline_source_maps,
+                                &item.source_range,
+                            ) == Some(line.leaf)
+                    });
                 let marker: AnyElement = match item.checked {
                     Some(true) => div()
                         .id(SharedString::from(format!(
@@ -968,7 +1246,7 @@ fn render_block(
                     .flex()
                     .items_start()
                     .gap(scale_px(if is_task { 10.0 } else { 6.0 }, ui_scale))
-                    .child(marker)
+                    .when(!reveal_number, |row| row.child(marker))
                     .child(
                         div()
                             .flex_1()
@@ -1013,7 +1291,18 @@ fn render_block(
             let show_numbers = !callbacks.code_line_numbers_off.contains(&block_start);
             let wrap_lines = callbacks.code_wrap.contains(&block_start);
             let is_long = total_lines > 32;
-            let is_expanded = !is_long || callbacks.code_expanded.contains(&block_start);
+            let code_editor = callbacks.ink_editor.as_ref().and_then(|(ed, rev)| {
+                let leaf = leaf_id_for_source_range(&cache.inline_source_maps, source_range)?;
+                Some((ed.clone(), leaf, *rev))
+            });
+            let code_is_focused = code_editor.as_ref().is_some_and(|(_, leaf, _)| {
+                callbacks
+                    .source_reveal
+                    .as_ref()
+                    .is_some_and(|line| line.leaf == *leaf)
+            });
+            let is_expanded =
+                !is_long || code_is_focused || callbacks.code_expanded.contains(&block_start);
             let visible_count = if is_expanded { total_lines } else { 24 };
             let on_copy = callbacks.on_copy_code.clone();
             let on_lines = callbacks.on_toggle_code_lines.clone();
@@ -1180,56 +1469,103 @@ fn render_block(
                         ),
                 )
                 .child(
-                    div()
-                        .id(SharedString::from(format!("ts-code-scroll-{block_start}")))
-                        .w_full()
-                        .when(!wrap_lines, |el| el.overflow_x_scroll())
-                        .p(scale_px(12.0, ui_scale))
-                        .font_family("Consolas")
-                        .flex()
-                        .flex_col()
-                        .gap(px(2.0))
-                        .children(highlighted.into_iter().take(visible_count).enumerate().map(
-                            |(line_idx, line)| {
-                                let line_no = line_idx + 1;
-                                let is_highlighted = highlight_lines.contains(&line_no);
-                                div()
-                                    .flex()
-                                    .items_start()
-                                    .when(is_highlighted, |el| {
-                                        el.bg(hsla(0.0, 0.0, 1.0, 0.06))
-                                            .border_l_2()
-                                            .border_color(theme.accent)
-                                    })
-                                    .when(show_numbers, |el| {
-                                        el.child(
-                                            div()
-                                                .min_w(scale_px(28.0, ui_scale))
-                                                .pr(scale_px(10.0, ui_scale))
-                                                .text_size(scale_px(12.0, ui_scale))
-                                                .text_color(theme.text_muted)
-                                                .child(format!("{line_no}")),
-                                        )
-                                    })
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .when(wrap_lines, |el| el.flex_wrap())
-                                            .flex_1()
-                                            .children(line.spans.into_iter().map(|span| {
-                                                let color = gpui::rgb(
-                                                    ((span.r as u32) << 16)
-                                                        | ((span.g as u32) << 8)
-                                                        | (span.b as u32),
-                                                );
+                    if let Some((ed, leaf, rev)) = code_editor.filter(|_| is_expanded) {
+                        let mono = crate::app::theme::mono_font_family();
+                        let custom_runs = build_code_runs(&highlighted, code, &mono);
+                        let line_count = code.lines().count().max(1);
+                        div()
+                            .id(SharedString::from(format!("ts-code-scroll-{block_start}")))
+                            .w_full()
+                            .when(!wrap_lines, |el| el.overflow_x_scroll())
+                            .p(scale_px(12.0, ui_scale))
+                            .font_family(mono.clone())
+                            .text_size(scale_px(13.0, ui_scale))
+                            .flex()
+                            .items_start()
+                            .when(show_numbers && !wrap_lines, |el| {
+                                el.child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .min_w(scale_px(28.0, ui_scale))
+                                        .pr(scale_px(10.0, ui_scale))
+                                        .flex()
+                                        .flex_col()
+                                        .text_size(scale_px(13.0, ui_scale))
+                                        .text_color(theme.text_muted)
+                                        .children(
+                                            (1..=line_count).map(|n| div().child(format!("{n}"))),
+                                        ),
+                                )
+                            })
+                            .child(div().flex_1().min_w_0().child(ProseInput {
+                                input: None,
+                                inlines: vec![Inline::Text(code.clone())],
+                                begin: None,
+                                link_id: SharedString::from(format!("ink-code-{}", leaf.0)),
+                                links: Vec::new(),
+                                open_link: None,
+                                editor: Some((ed, leaf, rev, 0..code.len(), code.clone())),
+                                on_link_context_menu: None,
+                                custom_runs,
+                                color: rgb(READER_TEXT).into(),
+                                weight: FontWeight::NORMAL,
+                                family: mono.to_string(),
+                                theme: *theme,
+                            }))
+                            .into_any_element()
+                    } else {
+                        div()
+                            .id(SharedString::from(format!("ts-code-scroll-{block_start}")))
+                            .w_full()
+                            .when(!wrap_lines, |el| el.overflow_x_scroll())
+                            .p(scale_px(12.0, ui_scale))
+                            .font_family(crate::app::theme::mono_font_family())
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.0))
+                            .children(highlighted.into_iter().take(visible_count).enumerate().map(
+                                |(line_idx, line)| {
+                                    let line_no = line_idx + 1;
+                                    let is_highlighted = highlight_lines.contains(&line_no);
+                                    div()
+                                        .flex()
+                                        .items_start()
+                                        .when(is_highlighted, |el| {
+                                            el.bg(hsla(0.0, 0.0, 1.0, 0.06))
+                                                .border_l_2()
+                                                .border_color(theme.accent)
+                                        })
+                                        .when(show_numbers, |el| {
+                                            el.child(
                                                 div()
-                                                    .text_size(scale_px(13.0, ui_scale))
-                                                    .text_color(color)
-                                                    .child(span.text)
-                                            })),
-                                    )
-                            },
-                        )),
+                                                    .min_w(scale_px(28.0, ui_scale))
+                                                    .pr(scale_px(10.0, ui_scale))
+                                                    .text_size(scale_px(12.0, ui_scale))
+                                                    .text_color(theme.text_muted)
+                                                    .child(format!("{line_no}")),
+                                            )
+                                        })
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .when(wrap_lines, |el| el.flex_wrap())
+                                                .flex_1()
+                                                .children(line.spans.into_iter().map(|span| {
+                                                    let color = gpui::rgb(
+                                                        ((span.r as u32) << 16)
+                                                            | ((span.g as u32) << 8)
+                                                            | (span.b as u32),
+                                                    );
+                                                    div()
+                                                        .text_size(scale_px(13.0, ui_scale))
+                                                        .text_color(color)
+                                                        .child(span.text)
+                                                })),
+                                        )
+                                },
+                            ))
+                            .into_any_element()
+                    },
                 )
                 .when(is_long, |el| {
                     el.child(
@@ -1259,8 +1595,28 @@ fn render_block(
                 .into_any_element()
         }
         Block::MathDisplay { tex, source_range } => {
+            let editor = callbacks
+                .ink_editor
+                .as_ref()
+                .and_then(|(editor, revision)| {
+                    let leaf = leaf_id_for_source_range(&cache.inline_source_maps, source_range)?;
+                    Some((editor.clone(), leaf, *revision, "\u{fffc}".to_string()))
+                });
+            if let Some(editor) = &editor
+                && let Some(line) = callbacks
+                    .source_reveal
+                    .as_ref()
+                    .filter(|line| line.leaf == editor.1 && line.math)
+            {
+                return div()
+                    .w_full()
+                    .py(scale_px(20.0, ui_scale))
+                    .px(scale_px(16.0, ui_scale))
+                    .child(render_math_source(editor, line, font_fam, theme))
+                    .into_any_element();
+            }
             let key = (true, tex.clone());
-            match cache.math_images.get(&key) {
+            let rendered = match cache.math_images.get(&key) {
                 Some(Ok((render_img, w, h))) => div()
                     .id(SharedString::from(format!(
                         "ts-math-scroll-{}",
@@ -1270,8 +1626,6 @@ fn render_block(
                     .overflow_x_scroll()
                     .py(scale_px(20.0, ui_scale))
                     .px(scale_px(16.0, ui_scale))
-                    .rounded(px(6.0))
-                    .bg(rgb(0x111317))
                     .flex()
                     .justify_center()
                     .items_center()
@@ -1292,6 +1646,10 @@ fn render_block(
                     .text_color(rgb(READER_TEXT_MUTED))
                     .child(tex.trim().to_string())
                     .into_any_element(),
+            };
+            match editor {
+                Some(editor) => focus_inline_object(rendered, &editor, 0, editor.3.clone()),
+                None => rendered,
             }
         }
         Block::Mermaid {
@@ -1299,6 +1657,13 @@ fn render_block(
             source_range,
         } => {
             let block_start = source_range.start;
+            let editor = callbacks
+                .ink_editor
+                .as_ref()
+                .and_then(|(editor, revision)| {
+                    let leaf = leaf_id_for_source_range(&cache.inline_source_maps, source_range)?;
+                    Some((editor.clone(), leaf, *revision, "\u{fffc}".to_string()))
+                });
             let zoom = callbacks
                 .mermaid_zoom
                 .get(&block_start)
@@ -1314,9 +1679,6 @@ fn render_block(
             let header = div()
                 .px(scale_px(12.0, ui_scale))
                 .py(scale_px(6.0, ui_scale))
-                .bg(rgb(READER_HEADER_BG))
-                .border_b_1()
-                .border_color(rgb(READER_BORDER))
                 .flex()
                 .items_center()
                 .justify_between()
@@ -1343,6 +1705,7 @@ fn render_block(
                                 .cursor_pointer()
                                 .text_size(scale_px(11.0, ui_scale))
                                 .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                                    cx.stop_propagation();
                                     if let Some(cb) = &on_zoom {
                                         cb(block_start, (zoom - 0.15).max(0.4), window, cx);
                                     }
@@ -1362,6 +1725,7 @@ fn render_block(
                                 .text_size(scale_px(11.0, ui_scale))
                                 .text_color(rgb(READER_TEXT_MUTED))
                                 .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                                    cx.stop_propagation();
                                     if let Some(cb) = &on_zoom_reset {
                                         cb(block_start, 1.0, window, cx);
                                     }
@@ -1379,6 +1743,7 @@ fn render_block(
                                 .cursor_pointer()
                                 .text_size(scale_px(11.0, ui_scale))
                                 .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                                    cx.stop_propagation();
                                     if let Some(cb) = &on_zoom_in {
                                         cb(block_start, (zoom + 0.15).min(2.5), window, cx);
                                     }
@@ -1400,6 +1765,7 @@ fn render_block(
                                 .cursor_pointer()
                                 .text_size(scale_px(11.0, ui_scale))
                                 .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                                    cx.stop_propagation();
                                     if let Some(cb) = &on_source {
                                         cb(block_start, window, cx);
                                     }
@@ -1420,6 +1786,7 @@ fn render_block(
                                         .cursor_pointer()
                                         .text_size(scale_px(11.0, ui_scale))
                                         .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                                            cx.stop_propagation();
                                             if let Some(cb) = &on_full {
                                                 cb(Arc::clone(&ri), w, h, window, cx);
                                             }
@@ -1429,44 +1796,68 @@ fn render_block(
                             },
                         ),
                 );
-            let body: AnyElement = if show_source {
+            let body: AnyElement = if let Some(ed) = &editor
+                && let Some(line) = callbacks
+                    .source_reveal
+                    .as_ref()
+                    .filter(|line| line.leaf == ed.1 && line.math)
+            {
                 div()
                     .p(scale_px(12.0, ui_scale))
-                    .font_family("Consolas")
+                    .font_family(crate::app::theme::mono_font_family())
                     .text_size(scale_px(12.5, ui_scale))
-                    .text_color(rgb(READER_TEXT))
-                    .child(source.clone())
+                    .child(render_math_source(
+                        ed,
+                        line,
+                        &crate::app::theme::mono_font_family(),
+                        theme,
+                    ))
                     .into_any_element()
             } else {
-                match rendered {
-                    Some(Ok((render_img, w, h))) => div()
-                        .id(SharedString::from(format!("mmd-scroll-{block_start}")))
-                        .w_full()
-                        .overflow_x_scroll()
-                        .p(scale_px(14.0, ui_scale))
-                        .flex()
-                        .justify_center()
-                        .items_center()
-                        .child(
-                            img(Arc::clone(render_img))
-                                .w(px(*w * zoom))
-                                .h(px(*h * zoom)),
-                        )
-                        .into_any_element(),
-                    Some(Err(err)) => div()
-                        .p(scale_px(10.0, ui_scale))
-                        .text_size(scale_px(12.0, ui_scale))
-                        .text_color(theme.status_error)
-                        .child(format!("{err}\n{source}"))
-                        .into_any_element(),
-                    None => div().into_any_element(),
+                let inner: AnyElement = if show_source {
+                    div()
+                        .p(scale_px(12.0, ui_scale))
+                        .font_family(crate::app::theme::mono_font_family())
+                        .text_size(scale_px(12.5, ui_scale))
+                        .text_color(rgb(READER_TEXT))
+                        .child(source.clone())
+                        .into_any_element()
+                } else {
+                    match rendered {
+                        Some(Ok((render_img, w, h))) => div()
+                            .id(SharedString::from(format!("mmd-scroll-{block_start}")))
+                            .w_full()
+                            .overflow_x_scroll()
+                            .p(scale_px(14.0, ui_scale))
+                            .flex()
+                            .justify_center()
+                            .items_center()
+                            .child(
+                                img(Arc::clone(render_img))
+                                    .w(px(*w * zoom))
+                                    .h(px(*h * zoom)),
+                            )
+                            .into_any_element(),
+                        Some(Err(err)) => div()
+                            .p(scale_px(10.0, ui_scale))
+                            .text_size(scale_px(12.0, ui_scale))
+                            .text_color(theme.status_error)
+                            .child(format!("{err}\n{source}"))
+                            .into_any_element(),
+                        None => div()
+                            .p(scale_px(10.0, ui_scale))
+                            .text_size(scale_px(12.0, ui_scale))
+                            .text_color(theme.text_muted)
+                            .child("Mermaid diagram unavailable.")
+                            .into_any_element(),
+                    }
+                };
+                match editor {
+                    Some(ed) => focus_inline_object(inner, &ed, 0, ed.3.clone()),
+                    None => inner,
                 }
             };
             div()
-                .rounded(px(6.0))
-                .border_1()
-                .border_color(rgb(READER_BORDER))
-                .bg(rgb(READER_CARD_BG))
                 .overflow_hidden()
                 .flex()
                 .flex_col()
@@ -1480,9 +1871,35 @@ fn render_block(
             source_range,
         } => {
             let block_start = source_range.start;
+            let editor = callbacks
+                .ink_editor
+                .as_ref()
+                .and_then(|(editor, revision)| {
+                    let leaf = leaf_id_for_source_range(&cache.inline_source_maps, source_range)?;
+                    Some((editor.clone(), leaf, *revision, "\u{fffc}".to_string()))
+                });
+            if let Some(ed) = &editor
+                && let Some(line) = callbacks
+                    .source_reveal
+                    .as_ref()
+                    .filter(|line| line.leaf == ed.1 && line.math)
+            {
+                return div()
+                    .w_full()
+                    .p(scale_px(12.0, ui_scale))
+                    .font_family(crate::app::theme::mono_font_family())
+                    .text_size(scale_px(12.5, ui_scale))
+                    .child(render_math_source(
+                        ed,
+                        line,
+                        &crate::app::theme::mono_font_family(),
+                        theme,
+                    ))
+                    .into_any_element();
+            }
             let parsed = parse_viz_block_with_dir(raw, *is_chart_preset, cache.doc_dir.as_deref())
                 .or_else(|_| parse_viz_block(raw, *is_chart_preset));
-            match parsed {
+            let rendered: AnyElement = match parsed {
                 Ok(ParsedVizSpec::BarChart {
                     title,
                     labels,
@@ -1495,6 +1912,7 @@ fn render_block(
                             .into_any_element();
                     }
                     let max_val = values.iter().copied().fold(0.0_f64, f64::max).max(1.0);
+                    let bar_fill = hsla(324.0 / 360.0, 0.78, 0.56, 0.76);
                     div()
                         .id(SharedString::from(format!("viz-bar-{block_start}")))
                         .w_full()
@@ -1507,54 +1925,78 @@ fn render_block(
                         .flex_col()
                         .gap(scale_px(12.0, ui_scale))
                         .child(
-                            div()
-                                .text_size(scale_px(13.0, ui_scale))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgb(READER_TEXT))
-                                .child(title),
+                            div().flex().items_center().justify_between().child(
+                                div()
+                                    .text_size(scale_px(13.0, ui_scale))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(READER_TEXT))
+                                    .child(title),
+                            ),
                         )
                         .child(
                             div()
-                                .h(scale_px(136.0, ui_scale))
-                                .pt(scale_px(8.0, ui_scale))
-                                .border_b_1()
-                                .border_color(rgb(READER_BORDER))
+                                .w_full()
                                 .flex()
-                                .items_end()
-                                .gap(scale_px(10.0, ui_scale))
-                                .children(labels.into_iter().zip(values).map(|(label, val)| {
-                                    let ratio = (val / max_val).clamp(0.06, 1.0) as f32;
-                                    let bar_h = 88.0 * ratio;
+                                .flex_col()
+                                .child(
                                     div()
-                                        .flex_1()
-                                        .min_w(px(34.0))
+                                        .h(scale_px(132.0, ui_scale))
+                                        .pt(scale_px(10.0, ui_scale))
+                                        .px(scale_px(12.0, ui_scale))
+                                        .border_b_1()
+                                        .border_color(rgb(READER_BORDER))
                                         .flex()
-                                        .flex_col()
-                                        .items_center()
-                                        .justify_end()
-                                        .gap(px(4.0))
-                                        .child(
+                                        .items_end()
+                                        .justify_center()
+                                        .gap(scale_px(24.0, ui_scale))
+                                        .children(values.iter().copied().map(|val| {
+                                            let ratio = (val / max_val).clamp(0.06, 1.0) as f32;
+                                            let bar_h = 92.0 * ratio;
                                             div()
-                                                .text_size(scale_px(10.5, ui_scale))
+                                                .w(scale_px(56.0, ui_scale))
+                                                .flex()
+                                                .flex_col()
+                                                .items_center()
+                                                .justify_end()
+                                                .gap(px(5.0))
+                                                .child(
+                                                    div()
+                                                        .text_size(scale_px(10.5, ui_scale))
+                                                        .font_family(
+                                                            crate::app::theme::mono_font_family(),
+                                                        )
+                                                        .text_color(rgb(READER_TEXT_MUTED))
+                                                        .child(format_chart_number(val)),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .w_full()
+                                                        .h(scale_px(bar_h, ui_scale))
+                                                        .rounded_t(px(4.0))
+                                                        .bg(bar_fill)
+                                                        .border_t_1()
+                                                        .border_color(rgb(READER_LINK)),
+                                                )
+                                        })),
+                                )
+                                .child(
+                                    div()
+                                        .pt(px(6.0))
+                                        .px(scale_px(12.0, ui_scale))
+                                        .flex()
+                                        .justify_center()
+                                        .gap(scale_px(24.0, ui_scale))
+                                        .children(labels.into_iter().map(|label| {
+                                            div()
+                                                .w(scale_px(56.0, ui_scale))
+                                                .flex()
+                                                .justify_center()
+                                                .text_size(scale_px(11.0, ui_scale))
+                                                .font_weight(FontWeight::MEDIUM)
                                                 .text_color(rgb(READER_TEXT_MUTED))
-                                                .child(format!("{val:.1}")),
-                                        )
-                                        .child(
-                                            div()
-                                                .w_full()
-                                                .max_w(px(56.0))
-                                                .h(scale_px(bar_h, ui_scale))
-                                                .rounded_t(px(4.0))
-                                                .bg(rgb(READER_LINK)),
-                                        )
-                                        .child(
-                                            div()
-                                                .pb(px(4.0))
-                                                .text_size(scale_px(10.5, ui_scale))
-                                                .text_color(rgb(READER_TEXT))
-                                                .child(label),
-                                        )
-                                })),
+                                                .child(label)
+                                        })),
+                                ),
                         )
                         .into_any_element()
                 }
@@ -1578,10 +2020,14 @@ fn render_block(
                         min_y = -1.0;
                         max_y = 1.0;
                     }
+                    let x_ticks = compute_nice_ticks(min_x, max_x, 4);
+                    let y_ticks = compute_nice_ticks(min_y, max_y, 4);
+                    let x_ticks_draw = x_ticks.clone();
+                    let y_ticks_draw = y_ticks.clone();
                     let legend_items: Vec<(String, u32)> = series
                         .iter()
                         .enumerate()
-                        .map(|(i, s)| (s.label.clone(), palette[i % palette.len()]))
+                        .map(|(i, s)| (format_math_legend(&s.label), palette[i % palette.len()]))
                         .collect();
                     let series_clone: Vec<PlotSeries> = series;
                     let plot_canvas = canvas(
@@ -1589,28 +2035,56 @@ fn render_block(
                         move |bounds, _state, window, _cx| {
                             let dx = (max_x - min_x).max(1e-6);
                             let dy = (max_y - min_y).max(1e-6);
-                            let pad = 12.0_f32;
-                            let ox = f32::from(bounds.origin.x) + pad;
-                            let oy = f32::from(bounds.origin.y) + pad;
-                            let w = (f32::from(bounds.size.width) - pad * 2.0).max(10.0);
-                            let h = (f32::from(bounds.size.height) - pad * 2.0).max(10.0);
+                            let pad_x = 8.0_f32;
+                            let pad_y = 10.0_f32;
+                            let ox = f32::from(bounds.origin.x) + pad_x;
+                            let oy = f32::from(bounds.origin.y) + pad_y;
+                            let w = (f32::from(bounds.size.width) - pad_x * 2.0).max(10.0);
+                            let h = (f32::from(bounds.size.height) - pad_y * 2.0).max(10.0);
 
-                            if min_y <= 0.0 && max_y >= 0.0 {
-                                let zero_y = oy + ((max_y - 0.0) / dy) as f32 * h;
-                                let mut axis = PathBuilder::stroke(px(1.0));
-                                axis.move_to(gpui::point(px(ox), px(zero_y)));
-                                axis.line_to(gpui::point(px(ox + w), px(zero_y)));
-                                if let Ok(path) = axis.build() {
-                                    window.paint_path(path, rgb(READER_BORDER));
+                            let grid_color = hsla(0.0, 0.0, 1.0, 0.06);
+                            let axis_color = hsla(0.0, 0.0, 1.0, 0.18);
+                            let tick_color = hsla(0.0, 0.0, 1.0, 0.28);
+
+                            // Vertical gridlines & bottom tick marks
+                            for &tx in &x_ticks_draw {
+                                let sx = ox + ((tx - min_x) / dx) as f32 * w;
+                                let is_zero = tx.abs() < 1e-6;
+                                let mut line = PathBuilder::stroke(px(1.0));
+                                line.move_to(gpui::point(px(sx), px(oy)));
+                                line.line_to(gpui::point(px(sx), px(oy + h)));
+                                if let Ok(path) = line.build() {
+                                    window.paint_path(
+                                        path,
+                                        if is_zero { axis_color } else { grid_color },
+                                    );
+                                }
+                                let mut tick = PathBuilder::stroke(px(1.0));
+                                tick.move_to(gpui::point(px(sx), px(oy + h)));
+                                tick.line_to(gpui::point(px(sx), px(oy + h + 4.0)));
+                                if let Ok(path) = tick.build() {
+                                    window.paint_path(path, tick_color);
                                 }
                             }
-                            if min_x <= 0.0 && max_x >= 0.0 {
-                                let zero_x = ox + ((0.0 - min_x) / dx) as f32 * w;
-                                let mut axis = PathBuilder::stroke(px(1.0));
-                                axis.move_to(gpui::point(px(zero_x), px(oy)));
-                                axis.line_to(gpui::point(px(zero_x), px(oy + h)));
-                                if let Ok(path) = axis.build() {
-                                    window.paint_path(path, rgb(READER_BORDER));
+
+                            // Horizontal gridlines & left tick marks
+                            for &ty in &y_ticks_draw {
+                                let sy = oy + ((max_y - ty) / dy) as f32 * h;
+                                let is_zero = ty.abs() < 1e-6;
+                                let mut line = PathBuilder::stroke(px(1.0));
+                                line.move_to(gpui::point(px(ox), px(sy)));
+                                line.line_to(gpui::point(px(ox + w), px(sy)));
+                                if let Ok(path) = line.build() {
+                                    window.paint_path(
+                                        path,
+                                        if is_zero { axis_color } else { grid_color },
+                                    );
+                                }
+                                let mut tick = PathBuilder::stroke(px(1.0));
+                                tick.move_to(gpui::point(px(ox - 4.0), px(sy)));
+                                tick.line_to(gpui::point(px(ox), px(sy)));
+                                if let Ok(path) = tick.build() {
+                                    window.paint_path(path, tick_color);
                                 }
                             }
 
@@ -1642,8 +2116,9 @@ fn render_block(
                         },
                     )
                     .w_full()
-                    .h(scale_px(150.0, ui_scale));
+                    .h(scale_px(164.0, ui_scale));
 
+                    let y_labels_top_down: Vec<f64> = y_ticks.iter().copied().rev().collect();
                     div()
                         .id(SharedString::from(format!("viz-plot-{block_start}")))
                         .w_full()
@@ -1669,29 +2144,83 @@ fn render_block(
                                 )
                                 .child(
                                     div()
-                                        .text_size(scale_px(10.5, ui_scale))
-                                        .text_color(rgb(READER_TEXT_MUTED))
-                                        .child(format!(
-                                            "x: [{min_x:.2}, {max_x:.2}] · y: [{min_y:.2}, {max_y:.2}]"
-                                        )),
+                                        .flex()
+                                        .flex_wrap()
+                                        .items_center()
+                                        .gap(scale_px(10.0, ui_scale))
+                                        .children(legend_items.into_iter().map(|(lbl, col)| {
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .gap(px(6.0))
+                                                .text_size(scale_px(11.5, ui_scale))
+                                                .text_color(rgb(READER_TEXT_MUTED))
+                                                .child(
+                                                    div()
+                                                        .w(px(12.0))
+                                                        .h(px(2.5))
+                                                        .rounded(px(1.5))
+                                                        .bg(rgb(col)),
+                                                )
+                                                .child(lbl)
+                                        })),
                                 ),
                         )
-                        .child(plot_canvas)
                         .child(
                             div()
+                                .w_full()
                                 .flex()
-                                .flex_wrap()
-                                .gap(scale_px(10.0, ui_scale))
-                                .children(legend_items.into_iter().map(|(lbl, col)| {
+                                .flex_col()
+                                .gap(px(4.0))
+                                .child(
                                     div()
+                                        .w_full()
+                                        .flex()
+                                        .items_stretch()
+                                        .gap(px(6.0))
+                                        .child(
+                                            div()
+                                                .w(scale_px(36.0, ui_scale))
+                                                .py(px(4.0))
+                                                .flex()
+                                                .flex_col()
+                                                .justify_between()
+                                                .items_end()
+                                                .font_family(crate::app::theme::mono_font_family())
+                                                .text_size(scale_px(9.5, ui_scale))
+                                                .text_color(rgb(READER_TEXT_MUTED))
+                                                .children(y_labels_top_down.into_iter().map(
+                                                    |ty| div().child(format_chart_number(ty)),
+                                                )),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .rounded(px(4.0))
+                                                .bg(theme.bg_canvas)
+                                                .border_1()
+                                                .border_color(hsla(0.0, 0.0, 1.0, 0.05))
+                                                .child(plot_canvas),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .pl(scale_px(42.0, ui_scale))
+                                        .px(px(8.0))
                                         .flex()
                                         .items_center()
-                                        .gap(px(5.0))
-                                        .text_size(scale_px(11.0, ui_scale))
+                                        .justify_between()
+                                        .font_family(crate::app::theme::mono_font_family())
+                                        .text_size(scale_px(9.5, ui_scale))
                                         .text_color(rgb(READER_TEXT_MUTED))
-                                        .child(div().w(px(10.0)).h(px(3.0)).bg(rgb(col)))
-                                        .child(lbl)
-                                })),
+                                        .children(
+                                            x_ticks
+                                                .into_iter()
+                                                .map(|tx| div().child(format_chart_number(tx))),
+                                        ),
+                                ),
                         )
                         .into_any_element()
                 }
@@ -1704,6 +2233,10 @@ fn render_block(
                     .w_full()
                     .overflow_x_scroll()
                     .p(scale_px(14.0, ui_scale))
+                    .rounded(px(6.0))
+                    .border_1()
+                    .border_color(rgb(READER_BORDER))
+                    .bg(rgb(READER_CARD_BG))
                     .rounded(px(6.0))
                     .border_1()
                     .border_color(rgb(READER_BORDER))
@@ -1761,10 +2294,6 @@ fn render_block(
                         .w_full()
                         .overflow_x_scroll()
                         .p(scale_px(14.0, ui_scale))
-                        .rounded(px(6.0))
-                        .border_1()
-                        .border_color(rgb(READER_BORDER))
-                        .bg(rgb(READER_CARD_BG))
                         .flex()
                         .justify_center()
                         .child(img(Arc::clone(ri)).w(px(*w)).h(px(*h)).max_w_full())
@@ -1780,10 +2309,6 @@ fn render_block(
                             .w_full()
                             .overflow_x_scroll()
                             .p(scale_px(14.0, ui_scale))
-                            .rounded(px(6.0))
-                            .border_1()
-                            .border_color(rgb(READER_BORDER))
-                            .bg(rgb(READER_CARD_BG))
                             .flex()
                             .justify_center()
                             .child(img(Arc::clone(ri)).w(px(*w)).h(px(*h)).max_w_full())
@@ -1800,41 +2325,76 @@ fn render_block(
                     let cur_idx = player.current_index;
                     let step_info = player.current_step().cloned();
                     let on_trace = callbacks.on_trace_action.clone();
-                    let ctrl_btn =
-                        |id_suffix: &str, label: String, disabled: bool, action: TraceAction| {
-                            let cb = on_trace.clone();
-                            div()
-                                .id(SharedString::from(format!("tr-{block_start}-{id_suffix}")))
-                                .px(px(7.0))
-                                .py(px(3.0))
-                                .rounded(px(4.0))
-                                .border_1()
-                                .border_color(rgb(READER_BORDER))
-                                .bg(if id_suffix == "play" && !disabled {
-                                    Hsla::from(rgb(0xe6edf3))
-                                } else {
-                                    Hsla::from(rgb(READER_HEADER_BG))
-                                })
-                                .text_size(scale_px(11.0, ui_scale))
-                                .text_color(if id_suffix == "play" && !disabled {
-                                    rgb(0x0d1117).into()
-                                } else if disabled {
-                                    theme.text_muted
-                                } else {
-                                    rgb(READER_TEXT).into()
-                                })
-                                .when(!disabled, |el| {
-                                    el.cursor_pointer()
-                                        .hover(|s| s.bg(theme.bg_subtle))
-                                        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                                            cx.stop_propagation();
-                                            if let Some(f) = &cb {
-                                                f(block_start, action, window, cx);
-                                            }
-                                        })
-                                })
-                                .child(label)
+                    let icon_btn = |id_suffix: &str,
+                                    icon: IconKind,
+                                    primary: bool,
+                                    disabled: bool,
+                                    action: TraceAction| {
+                        let cb = on_trace.clone();
+                        let fg: Hsla = if primary && !disabled {
+                            theme.accent_contrast
+                        } else if disabled {
+                            theme.text_muted
+                        } else {
+                            rgb(READER_TEXT).into()
                         };
+                        div()
+                            .id(SharedString::from(format!("tr-{block_start}-{id_suffix}")))
+                            .w(scale_px(if primary { 30.0 } else { 26.0 }, ui_scale))
+                            .h(scale_px(26.0, ui_scale))
+                            .rounded(px(4.0))
+                            .bg(if primary && !disabled {
+                                theme.accent
+                            } else {
+                                gpui::transparent_black()
+                            })
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .when(!disabled, |el| {
+                                el.cursor_pointer()
+                                    .hover(|s| {
+                                        s.bg(if primary {
+                                            theme.accent_hover
+                                        } else {
+                                            theme.bg_subtle
+                                        })
+                                    })
+                                    .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                                        cx.stop_propagation();
+                                        if let Some(f) = &cb {
+                                            f(block_start, action, window, cx);
+                                        }
+                                    })
+                            })
+                            .child(render_icon(icon, scale_px(13.0, ui_scale), fg))
+                    };
+                    let speed_btn = {
+                        let cb = on_trace.clone();
+                        div()
+                            .id(SharedString::from(format!("tr-{block_start}-speed")))
+                            .h(scale_px(28.0, ui_scale))
+                            .px(scale_px(8.0, ui_scale))
+                            .rounded(px(5.0))
+                            .border_1()
+                            .border_color(rgb(READER_BORDER))
+                            .bg(theme.bg_canvas)
+                            .cursor_pointer()
+                            .hover(|s| s.bg(theme.bg_subtle).border_color(theme.border_strong))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .font_family(crate::app::theme::mono_font_family())
+                            .text_size(scale_px(11.0, ui_scale))
+                            .text_color(rgb(READER_TEXT_MUTED))
+                            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                                cx.stop_propagation();
+                                if let Some(f) = &cb {
+                                    f(block_start, TraceAction::CycleSpeed, window, cx);
+                                }
+                            })
+                            .child(format!("{}x", player.speed))
+                    };
                     let max_val = step_info
                         .as_ref()
                         .map(|s| s.array.iter().copied().fold(0.0_f64, f64::max).max(1.0))
@@ -1848,7 +2408,7 @@ fn render_block(
                         .bg(rgb(READER_CARD_BG))
                         .flex()
                         .flex_col()
-                        .gap(scale_px(10.0, ui_scale))
+                        .gap(scale_px(12.0, ui_scale))
                         .child(
                             div()
                                 .flex()
@@ -1864,35 +2424,17 @@ fn render_block(
                                 )
                                 .child(
                                     div()
-                                        .flex()
-                                        .items_center()
-                                        .gap(scale_px(8.0, ui_scale))
-                                        .child(
-                                            div()
-                                                .px(px(6.0))
-                                                .py(px(2.0))
-                                                .rounded(px(4.0))
-                                                .bg(theme.bg_subtle)
-                                                .text_size(scale_px(11.0, ui_scale))
-                                                .text_color(rgb(READER_TEXT_MUTED))
-                                                .child(
-                                                    player.origin.replace('_', " ").to_uppercase(),
-                                                ),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_size(scale_px(11.5, ui_scale))
-                                                .text_color(rgb(READER_TEXT_MUTED))
-                                                .child(format!(
-                                                    "Step {}/{} · {}",
-                                                    (cur_idx + 1).min(total_steps.max(1)),
-                                                    total_steps,
-                                                    step_info
-                                                        .as_ref()
-                                                        .map(|s| s.label.as_str())
-                                                        .unwrap_or("Ready")
-                                                )),
-                                        ),
+                                        .text_size(scale_px(11.5, ui_scale))
+                                        .text_color(rgb(READER_TEXT_MUTED))
+                                        .child(format!(
+                                            "Step {}/{} · {}",
+                                            (cur_idx + 1).min(total_steps.max(1)),
+                                            total_steps,
+                                            step_info
+                                                .as_ref()
+                                                .map(|s| s.label.as_str())
+                                                .unwrap_or("Ready")
+                                        )),
                                 ),
                         )
                         .when(total_steps > 0, |el| {
@@ -1900,43 +2442,58 @@ fn render_block(
                                 div()
                                     .flex()
                                     .items_center()
-                                    .gap(scale_px(6.0, ui_scale))
-                                    .child(ctrl_btn(
-                                        "first",
-                                        "|<".into(),
-                                        cur_idx == 0,
-                                        TraceAction::First,
-                                    ))
-                                    .child(ctrl_btn(
-                                        "prev",
-                                        "<".into(),
-                                        cur_idx == 0,
-                                        TraceAction::Prev,
-                                    ))
-                                    .child(ctrl_btn(
-                                        "play",
-                                        if player.playing { "Pause" } else { "Play" }.into(),
-                                        total_steps <= 1,
-                                        TraceAction::PlayPause,
-                                    ))
-                                    .child(ctrl_btn(
-                                        "next",
-                                        ">".into(),
-                                        cur_idx + 1 >= total_steps,
-                                        TraceAction::Next,
-                                    ))
-                                    .child(ctrl_btn(
-                                        "last",
-                                        ">|".into(),
-                                        cur_idx + 1 >= total_steps,
-                                        TraceAction::Last,
-                                    ))
-                                    .child(div().ml(px(12.0)).child(ctrl_btn(
-                                        "speed",
-                                        format!("{}x", player.speed),
-                                        false,
-                                        TraceAction::CycleSpeed,
-                                    )))
+                                    .gap(scale_px(10.0, ui_scale))
+                                    .child(
+                                        div()
+                                            .p(px(2.0))
+                                            .rounded(px(6.0))
+                                            .border_1()
+                                            .border_color(rgb(READER_BORDER))
+                                            .bg(theme.bg_canvas)
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(2.0))
+                                            .child(icon_btn(
+                                                "first",
+                                                IconKind::SkipBack,
+                                                false,
+                                                cur_idx == 0,
+                                                TraceAction::First,
+                                            ))
+                                            .child(icon_btn(
+                                                "prev",
+                                                IconKind::ChevronLeft,
+                                                false,
+                                                cur_idx == 0,
+                                                TraceAction::Prev,
+                                            ))
+                                            .child(icon_btn(
+                                                "play",
+                                                if player.playing {
+                                                    IconKind::Pause
+                                                } else {
+                                                    IconKind::Play
+                                                },
+                                                true,
+                                                total_steps <= 1,
+                                                TraceAction::PlayPause,
+                                            ))
+                                            .child(icon_btn(
+                                                "next",
+                                                IconKind::ChevronRight,
+                                                false,
+                                                cur_idx + 1 >= total_steps,
+                                                TraceAction::Next,
+                                            ))
+                                            .child(icon_btn(
+                                                "last",
+                                                IconKind::SkipForward,
+                                                false,
+                                                cur_idx + 1 >= total_steps,
+                                                TraceAction::Last,
+                                            )),
+                                    )
+                                    .child(speed_btn)
                                     .child(
                                         div()
                                             .flex_1()
@@ -1957,7 +2514,7 @@ fn render_block(
                                                         "tr-scrub-{block_start}-{si}"
                                                     )))
                                                     .flex_1()
-                                                    .h(px(6.0))
+                                                    .h(px(5.0))
                                                     .rounded(px(3.0))
                                                     .cursor_pointer()
                                                     .bg(if passed {
@@ -1995,7 +2552,7 @@ fn render_block(
                                                 .py(px(2.0))
                                                 .rounded(px(4.0))
                                                 .bg(theme.bg_subtle)
-                                                .font_family("Consolas")
+                                                .font_family(crate::app::theme::mono_font_family())
                                                 .text_size(scale_px(11.0, ui_scale))
                                                 .text_color(rgb(READER_TEXT_MUTED))
                                                 .child(format!("{k}={v}"))
@@ -2050,7 +2607,7 @@ fn render_block(
                                             } else {
                                                 rgb(READER_HEADER_BG).into()
                                             })
-                                            .font_family("Consolas")
+                                            .font_family(crate::app::theme::mono_font_family())
                                             .text_size(scale_px(11.5, ui_scale))
                                             .text_color(rgb(READER_TEXT))
                                             .child(val.clone())
@@ -2060,44 +2617,166 @@ fn render_block(
                             .when(
                                 !step.array.is_empty() && step.dp_row.is_empty(),
                                 |box_el| {
+                                    let j_idx = step
+                                        .variables
+                                        .iter()
+                                        .find(|(k, _)| k == "j")
+                                        .and_then(|(_, v)| v.parse::<usize>().ok());
+                                    let all_sorted =
+                                        step.label.eq_ignore_ascii_case("sorted");
+                                    let idle_bg = hsla(220.0 / 360.0, 0.14, 0.34, 0.85);
+                                    let idle_top = hsla(220.0 / 360.0, 0.18, 0.50, 0.90);
+                                    let active_bg = hsla(324.0 / 360.0, 0.80, 0.58, 0.80);
+                                    let sorted_bg = hsla(152.0 / 360.0, 0.62, 0.44, 0.80);
+                                    let arr_len = step.array.len();
+                                    let bar_w = if arr_len <= 8 { 44.0 } else { 32.0 };
+                                    let bar_gap = if arr_len <= 8 { 14.0 } else { 8.0 };
+                                    let indices: Vec<usize> = (0..arr_len).collect();
                                     box_el.child(
                                         div()
-                                            .h(scale_px(84.0, ui_scale))
+                                            .w_full()
                                             .flex()
-                                            .items_end()
-                                            .gap(scale_px(8.0, ui_scale))
-                                            .children(step.array.into_iter().enumerate().map(
-                                                |(idx, val)| {
-                                                    let active = step.highlights.contains(&idx);
-                                                    let ratio =
-                                                        (val / max_val).clamp(0.15, 1.0) as f32;
-                                                    div()
-                                                        .flex_1()
-                                                        .flex()
-                                                        .flex_col()
-                                                        .items_center()
-                                                        .justify_end()
-                                                        .gap(px(4.0))
-                                                        .child(
-                                                            div()
-                                                                .w_full()
-                                                                .max_w(px(44.0))
-                                                                .h(scale_px(56.0 * ratio, ui_scale))
-                                                                .rounded(px(4.0))
-                                                                .bg(if active {
-                                                                    theme.status_warning
+                                            .flex_col()
+                                            .items_center()
+                                            .child(
+                                                div()
+                                                    .h(scale_px(96.0, ui_scale))
+                                                    .px(scale_px(16.0, ui_scale))
+                                                    .border_b_1()
+                                                    .border_color(rgb(READER_BORDER))
+                                                    .flex()
+                                                    .items_end()
+                                                    .justify_center()
+                                                    .gap(scale_px(bar_gap, ui_scale))
+                                                    .children(
+                                                        step.array.into_iter().enumerate().map(
+                                                            |(idx, val)| {
+                                                                let active =
+                                                                    step.highlights.contains(&idx);
+                                                                let sorted = all_sorted
+                                                                    || step.sorted.contains(&idx);
+                                                                let (fill, top_edge) = if active {
+                                                                    (
+                                                                        active_bg,
+                                                                        Hsla::from(rgb(
+                                                                            READER_LINK,
+                                                                        )),
+                                                                    )
+                                                                } else if sorted {
+                                                                    (
+                                                                        sorted_bg,
+                                                                        theme.status_success,
+                                                                    )
                                                                 } else {
-                                                                    rgb(READER_LINK).into()
-                                                                }),
-                                                        )
-                                                        .child(
-                                                            div()
-                                                                .text_size(scale_px(11.5, ui_scale))
-                                                                .text_color(rgb(READER_TEXT))
-                                                                .child(format!("{val:.0}")),
-                                                        )
-                                                },
-                                            )),
+                                                                    (idle_bg, idle_top)
+                                                                };
+                                                                let ratio = (val / max_val)
+                                                                    .clamp(0.12, 1.0)
+                                                                    as f32;
+                                                                div()
+                                                                    .w(scale_px(bar_w, ui_scale))
+                                                                    .flex()
+                                                                    .flex_col()
+                                                                    .items_center()
+                                                                    .justify_end()
+                                                                    .gap(px(4.0))
+                                                                    .child(
+                                                                        div()
+                                                                            .text_size(scale_px(
+                                                                                11.0, ui_scale,
+                                                                            ))
+                                                                            .font_weight(
+                                                                                if active {
+                                                                                    FontWeight::SEMIBOLD
+                                                                                } else {
+                                                                                    FontWeight::NORMAL
+                                                                                },
+                                                                            )
+                                                                            .text_color(
+                                                                                if active {
+                                                                                    rgb(READER_TEXT)
+                                                                                } else {
+                                                                                    rgb(READER_TEXT_MUTED)
+                                                                                },
+                                                                            )
+                                                                            .child(
+                                                                                format_chart_number(
+                                                                                    val,
+                                                                                ),
+                                                                            ),
+                                                                    )
+                                                                    .child(
+                                                                        div()
+                                                                            .w_full()
+                                                                            .h(scale_px(
+                                                                                66.0 * ratio,
+                                                                                ui_scale,
+                                                                            ))
+                                                                            .rounded_t(px(4.0))
+                                                                            .bg(fill)
+                                                                            .border_t_1()
+                                                                            .border_color(top_edge),
+                                                                    )
+                                                            },
+                                                        ),
+                                                    ),
+                                            )
+                                            .child(
+                                                div()
+                                                    .pt(px(5.0))
+                                                    .px(scale_px(16.0, ui_scale))
+                                                    .flex()
+                                                    .justify_center()
+                                                    .gap(scale_px(bar_gap, ui_scale))
+                                                    .children(indices.into_iter().map(|idx| {
+                                                        let pointer = match j_idx {
+                                                            Some(j) if idx == j => Some("j"),
+                                                            Some(j) if idx == j + 1 => Some("j+1"),
+                                                            _ => None,
+                                                        };
+                                                        div()
+                                                            .w(scale_px(bar_w, ui_scale))
+                                                            .flex()
+                                                            .flex_col()
+                                                            .items_center()
+                                                            .gap(px(2.0))
+                                                            .child(
+                                                                div()
+                                                                    .font_family(
+                                                                        crate::app::theme::mono_font_family(),
+                                                                    )
+                                                                    .text_size(scale_px(
+                                                                        9.5, ui_scale,
+                                                                    ))
+                                                                    .text_color(theme.text_muted)
+                                                                    .child(format!("{idx}")),
+                                                            )
+                                                            .when_some(pointer, |el, tag| {
+                                                                el.child(
+                                                                    div()
+                                                                        .px(px(4.0))
+                                                                        .py(px(1.0))
+                                                                        .rounded(px(3.0))
+                                                                        .bg(hsla(
+                                                                            324.0 / 360.0,
+                                                                            0.72,
+                                                                            0.55,
+                                                                            0.18,
+                                                                        ))
+                                                                        .font_family(
+                                                                            crate::app::theme::mono_font_family(),
+                                                                        )
+                                                                        .text_size(scale_px(
+                                                                            9.0, ui_scale,
+                                                                        ))
+                                                                        .text_color(rgb(
+                                                                            READER_LINK,
+                                                                        ))
+                                                                        .child(tag),
+                                                                )
+                                                            })
+                                                    })),
+                                            ),
                                     )
                                 },
                             )
@@ -2108,7 +2787,9 @@ fn render_block(
                                     .p(scale_px(8.0, ui_scale))
                                     .rounded(px(6.0))
                                     .bg(theme.bg_canvas)
-                                    .font_family("Consolas")
+                                    .border_1()
+                                    .border_color(hsla(0.0, 0.0, 1.0, 0.05))
+                                    .font_family(crate::app::theme::mono_font_family())
                                     .flex()
                                     .flex_col()
                                     .gap(px(2.0))
@@ -2116,16 +2797,34 @@ fn render_block(
                                         |(li, line)| {
                                             let hl = active_line == Some(li);
                                             div()
-                                                .px(px(6.0))
-                                                .py(px(1.0))
-                                                .rounded(px(3.0))
-                                                .when(hl, |r| r.bg(theme.accent_subtle))
+                                                .pl(px(if hl { 6.0 } else { 8.0 }))
+                                                .pr(px(6.0))
+                                                .py(px(2.0))
+                                                .rounded_r(px(3.0))
+                                                .when(hl, |r| {
+                                                    r.border_l_2()
+                                                        .border_color(rgb(READER_LINK))
+                                                        .bg(hsla(324.0 / 360.0, 0.72, 0.55, 0.14))
+                                                })
+                                                .flex()
+                                                .items_center()
+                                                .gap(px(6.0))
                                                 .text_size(scale_px(11.5, ui_scale))
                                                 .text_color(if hl {
                                                     theme.text_primary
                                                 } else {
                                                     rgb(READER_TEXT_MUTED).into()
                                                 })
+                                                .child(
+                                                    div()
+                                                        .w(px(10.0))
+                                                        .text_color(if hl {
+                                                            rgb(READER_LINK).into()
+                                                        } else {
+                                                            gpui::transparent_black()
+                                                        })
+                                                        .child("▸"),
+                                                )
                                                 .child(line.clone())
                                         },
                                     )),
@@ -2168,6 +2867,10 @@ fn render_block(
                     .text_color(theme.status_error)
                     .child(err)
                     .into_any_element(),
+            };
+            match editor {
+                Some(ed) => focus_inline_object(rendered, &ed, 0, ed.3.clone()),
+                None => rendered,
             }
         }
         Block::Table {
@@ -2201,86 +2904,178 @@ fn render_block(
                     TableAlignment::Left => el.flex().justify_start(),
                 }
             };
+            let table_start = source_range.start;
+            let can_remove_row = rows.len() > 1;
+            let can_remove_col = headers.len() > 1;
+            let toolbar = callbacks.on_table_action.as_ref().map(|cb| {
+                let make_btn = |id_suffix: &str,
+                                label: &'static str,
+                                action: TableEditAction,
+                                enabled: bool| {
+                    let cb = Arc::clone(cb);
+                    div()
+                        .id(SharedString::from(format!(
+                            "ts-tbl-{table_start}-{id_suffix}"
+                        )))
+                        .px(scale_px(7.0, ui_scale))
+                        .py(scale_px(3.0, ui_scale))
+                        .rounded(px(4.0))
+                        .bg(theme.bg_surface)
+                        .border_1()
+                        .border_color(theme.border_subtle)
+                        .text_size(scale_px(10.5, ui_scale))
+                        .text_color(if enabled {
+                            theme.text_secondary
+                        } else {
+                            theme.text_muted
+                        })
+                        .when(enabled, |el| {
+                            el.cursor_pointer()
+                                .hover(|s| {
+                                    s.bg(theme.bg_subtle)
+                                        .border_color(theme.border_strong)
+                                        .text_color(theme.text_primary)
+                                })
+                                .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                                    cx.stop_propagation();
+                                    cb(table_start, action, window, cx);
+                                })
+                        })
+                        .child(label)
+                };
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(4.0))
+                    .child(make_btn("add-row", "+ Row", TableEditAction::AddRow, true))
+                    .child(make_btn(
+                        "rem-row",
+                        "− Row",
+                        TableEditAction::RemoveRow,
+                        can_remove_row,
+                    ))
+                    .child(div().w(px(1.0)).h(px(12.0)).bg(theme.border_subtle))
+                    .child(make_btn(
+                        "add-col",
+                        "+ Col",
+                        TableEditAction::AddColumn,
+                        true,
+                    ))
+                    .child(make_btn(
+                        "rem-col",
+                        "− Col",
+                        TableEditAction::RemoveColumn,
+                        can_remove_col,
+                    ))
+                    .child(div().w(px(1.0)).h(px(12.0)).bg(theme.border_subtle))
+                    .child(make_btn(
+                        "align-l",
+                        "Left",
+                        TableEditAction::AlignLeft,
+                        true,
+                    ))
+                    .child(make_btn(
+                        "align-c",
+                        "Center",
+                        TableEditAction::AlignCenter,
+                        true,
+                    ))
+                    .child(make_btn(
+                        "align-r",
+                        "Right",
+                        TableEditAction::AlignRight,
+                        true,
+                    ))
+            });
             div()
-                .id(SharedString::from(format!(
-                    "ts-tbl-scroll-{}",
-                    source_range.start
-                )))
                 .max_w_full()
-                .overflow_x_scroll()
-                .rounded(px(6.0))
-                .border_1()
-                .border_color(rgb(READER_BORDER))
-                .bg(rgb(READER_CARD_BG))
-                .self_start()
                 .flex()
                 .flex_col()
+                .gap(px(5.0))
+                .children(toolbar)
                 .child(
                     div()
-                        .bg(rgb(READER_TABLE_HEADER_BG))
-                        .border_b_1()
+                        .id(SharedString::from(format!(
+                            "ts-tbl-scroll-{}",
+                            source_range.start
+                        )))
+                        .max_w_full()
+                        .overflow_x_scroll()
+                        .rounded(px(6.0))
+                        .border_1()
                         .border_color(rgb(READER_BORDER))
+                        .bg(rgb(READER_CARD_BG))
+                        .self_start()
                         .flex()
-                        .children(headers.iter().enumerate().map(|(col_idx, cell)| {
-                            align_cell(
-                                col_idx,
-                                div()
-                                    .w(scale_px(
-                                        widths.get(col_idx).copied().unwrap_or(88.0),
-                                        ui_scale,
+                        .flex_col()
+                        .child(
+                            div()
+                                .bg(rgb(READER_TABLE_HEADER_BG))
+                                .border_b_1()
+                                .border_color(rgb(READER_BORDER))
+                                .flex()
+                                .children(headers.iter().enumerate().map(|(col_idx, cell)| {
+                                    align_cell(
+                                        col_idx,
+                                        div()
+                                            .w(scale_px(
+                                                widths.get(col_idx).copied().unwrap_or(88.0),
+                                                ui_scale,
+                                            ))
+                                            .px(scale_px(16.0, ui_scale))
+                                            .py(scale_px(8.0, ui_scale))
+                                            .text_size(scale_px(12.5, ui_scale))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(rgb(READER_TEXT)),
+                                    )
+                                    .child(render_prose(
+                                        &cell.inlines,
+                                        &cell.source_range,
+                                        ProseContext::TableCell,
+                                        cache,
+                                        rgb(READER_TEXT).into(),
+                                        FontWeight::SEMIBOLD,
+                                        font_fam,
+                                        theme,
+                                        callbacks,
                                     ))
-                                    .px(scale_px(16.0, ui_scale))
-                                    .py(scale_px(8.0, ui_scale))
-                                    .text_size(scale_px(12.5, ui_scale))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(READER_TEXT)),
-                            )
-                            .child(render_prose(
-                                &cell.inlines,
-                                &cell.source_range,
-                                ProseContext::TableCell,
-                                cache,
-                                rgb(READER_TEXT).into(),
-                                FontWeight::SEMIBOLD,
-                                font_fam,
-                                theme,
-                                callbacks,
-                            ))
+                                })),
+                        )
+                        .children(rows.iter().enumerate().map(|(row_idx, row)| {
+                            div()
+                                .when(row_idx + 1 < rows.len(), |el| {
+                                    el.border_b_1().border_color(rgb(READER_BORDER))
+                                })
+                                .hover(|s| s.bg(hsla(0.0, 0.0, 1.0, 0.03)))
+                                .flex()
+                                .children(row.iter().enumerate().map(|(col_idx, cell)| {
+                                    align_cell(
+                                        col_idx,
+                                        div()
+                                            .w(scale_px(
+                                                widths.get(col_idx).copied().unwrap_or(88.0),
+                                                ui_scale,
+                                            ))
+                                            .px(scale_px(16.0, ui_scale))
+                                            .py(scale_px(8.0, ui_scale))
+                                            .text_size(scale_px(12.5, ui_scale))
+                                            .text_color(rgb(READER_TEXT_MUTED)),
+                                    )
+                                    .child(render_prose(
+                                        &cell.inlines,
+                                        &cell.source_range,
+                                        ProseContext::TableCell,
+                                        cache,
+                                        rgb(READER_TEXT_MUTED).into(),
+                                        FontWeight::NORMAL,
+                                        font_fam,
+                                        theme,
+                                        callbacks,
+                                    ))
+                                }))
                         })),
                 )
-                .children(rows.iter().enumerate().map(|(row_idx, row)| {
-                    div()
-                        .when(row_idx + 1 < rows.len(), |el| {
-                            el.border_b_1().border_color(rgb(READER_BORDER))
-                        })
-                        .hover(|s| s.bg(hsla(0.0, 0.0, 1.0, 0.03)))
-                        .flex()
-                        .children(row.iter().enumerate().map(|(col_idx, cell)| {
-                            align_cell(
-                                col_idx,
-                                div()
-                                    .w(scale_px(
-                                        widths.get(col_idx).copied().unwrap_or(88.0),
-                                        ui_scale,
-                                    ))
-                                    .px(scale_px(16.0, ui_scale))
-                                    .py(scale_px(8.0, ui_scale))
-                                    .text_size(scale_px(12.5, ui_scale))
-                                    .text_color(rgb(READER_TEXT_MUTED)),
-                            )
-                            .child(render_prose(
-                                &cell.inlines,
-                                &cell.source_range,
-                                ProseContext::TableCell,
-                                cache,
-                                rgb(READER_TEXT_MUTED).into(),
-                                FontWeight::NORMAL,
-                                font_fam,
-                                theme,
-                                callbacks,
-                            ))
-                        }))
-                }))
                 .into_any_element()
         }
         Block::ThematicBreak { .. } => div()
@@ -2331,7 +3126,27 @@ fn render_prose(
     let mut links = Vec::new();
     let mut offset = 0;
     let needs_shared_layout = collect_prose_interactions(inlines, &mut offset, &mut links);
-    if (callbacks.on_begin_prose_edit.is_some() || needs_shared_layout)
+    let mut mapped_display = String::new();
+    let mut mapped_runs = Vec::new();
+    push_styled_runs(
+        inlines,
+        InlineStyle {
+            color,
+            weight,
+            italic: false,
+            strike: false,
+            underline: false,
+            bg: None,
+            mono: false,
+        },
+        family,
+        theme,
+        &mut mapped_display,
+        &mut mapped_runs,
+    );
+    if (callbacks.on_begin_prose_edit.is_some()
+        || callbacks.ink_editor.is_some()
+        || needs_shared_layout)
         && let Some(runs) = prose_runs(inlines)
     {
         let input =
@@ -2350,6 +3165,11 @@ fn render_prose(
                     source_range.clone(),
                     context,
                     runs.into_iter().map(ProseRun::into_owned).collect(),
+                    cache
+                        .inline_source_maps
+                        .iter()
+                        .find(|map| map.leaf_source_range() == *source_range)
+                        .cloned(),
                     Arc::clone(begin),
                 )
             }),
@@ -2362,6 +3182,28 @@ fn render_prose(
                 .map(|(range, href)| (range, href.to_owned()))
                 .collect(),
             open_link: callbacks.on_open_link.clone(),
+            on_link_context_menu: callbacks.on_link_context_menu.clone(),
+            custom_runs: None,
+            editor: callbacks
+                .ink_editor
+                .as_ref()
+                .and_then(|(editor, revision)| {
+                    let map = cache
+                        .inline_source_maps
+                        .iter()
+                        .find(|map| map.leaf_source_range() == *source_range)?;
+                    if map.visible_text != mapped_display {
+                        return None;
+                    }
+                    let leaf = leaf_id_for_source_range(&cache.inline_source_maps, source_range)?;
+                    Some((
+                        editor.clone(),
+                        leaf,
+                        *revision,
+                        0..map.visible_text.len(),
+                        map.visible_text.clone(),
+                    ))
+                }),
             color,
             weight,
             family: family.to_owned(),
@@ -2369,7 +3211,24 @@ fn render_prose(
         }
         .into_any_element();
     }
-    let content = render_inlines_with_math(inlines, cache, color, weight, family, theme, callbacks);
+    let editor = callbacks
+        .ink_editor
+        .as_ref()
+        .and_then(|(editor, revision)| {
+            let map = cache
+                .inline_source_maps
+                .iter()
+                .find(|map| map.leaf_source_range() == *source_range)?;
+            let leaf = leaf_id_for_source_range(&cache.inline_source_maps, source_range)?;
+            Some((editor.clone(), leaf, *revision, map.visible_text.clone()))
+        });
+    let content = if let Some(editor) = editor {
+        render_ink_rich_prose(
+            inlines, &editor, cache, color, weight, family, theme, callbacks,
+        )
+    } else {
+        render_inlines_with_math(inlines, cache, color, weight, family, theme, callbacks)
+    };
     div().child(content).into_any_element()
 }
 
@@ -2406,6 +3265,336 @@ fn collect_prose_interactions<'a>(
     needs_shared_layout
 }
 
+enum InkProseFragment {
+    Text(Vec<Inline>),
+    Object(Inline),
+}
+
+fn contains_atomic_inline(inline: &Inline) -> bool {
+    match inline {
+        Inline::MathInline(_) | Inline::Image { .. } | Inline::FootnoteRef(_) => true,
+        Inline::Strong(children)
+        | Inline::Emphasis(children)
+        | Inline::Strikethrough(children)
+        | Inline::Link { text: children, .. } => children.iter().any(contains_atomic_inline),
+        _ => false,
+    }
+}
+
+fn split_ink_prose(inlines: &[Inline]) -> Vec<InkProseFragment> {
+    fn flush(current: &mut Vec<Inline>, result: &mut Vec<InkProseFragment>) {
+        if !current.is_empty() {
+            result.push(InkProseFragment::Text(std::mem::take(current)));
+        }
+    }
+
+    let mut result = Vec::new();
+    let mut current = Vec::new();
+    for inline in inlines {
+        match inline {
+            Inline::MathInline(_) | Inline::Image { .. } | Inline::FootnoteRef(_) => {
+                flush(&mut current, &mut result);
+                result.push(InkProseFragment::Object(inline.clone()));
+            }
+            Inline::Strong(children)
+            | Inline::Emphasis(children)
+            | Inline::Strikethrough(children)
+            | Inline::Link { text: children, .. }
+                if contains_atomic_inline(inline) =>
+            {
+                flush(&mut current, &mut result);
+                let nested = split_ink_prose(children);
+                for fragment in nested {
+                    match fragment {
+                        InkProseFragment::Text(text) => {
+                            let wrapped = match inline {
+                                Inline::Strong(_) => Inline::Strong(text),
+                                Inline::Emphasis(_) => Inline::Emphasis(text),
+                                Inline::Strikethrough(_) => Inline::Strikethrough(text),
+                                Inline::Link { href, .. } => Inline::Link {
+                                    text,
+                                    href: href.clone(),
+                                },
+                                _ => unreachable!(),
+                            };
+                            result.push(InkProseFragment::Text(vec![wrapped]));
+                        }
+                        InkProseFragment::Object(object) => {
+                            result.push(InkProseFragment::Object(object));
+                        }
+                    }
+                }
+            }
+            _ => current.push(inline.clone()),
+        }
+    }
+    flush(&mut current, &mut result);
+    result
+}
+
+fn inline_projection_len(inline: &Inline) -> usize {
+    match inline {
+        Inline::Text(text) | Inline::Code(text) => text.len(),
+        Inline::MathInline(_) => "\u{fffc}".len(),
+        Inline::Image { .. } => "\u{fffc}".len(),
+        Inline::FootnoteRef(label) => label.len() + 2,
+        Inline::SoftBreak | Inline::HardBreak => 1,
+        Inline::Strong(children)
+        | Inline::Emphasis(children)
+        | Inline::Strikethrough(children)
+        | Inline::Link { text: children, .. } => children.iter().map(inline_projection_len).sum(),
+    }
+}
+
+fn render_ink_rich_prose(
+    inlines: &[Inline],
+    editor: &(gpui::Entity<InkEditor>, LeafId, u64, String),
+    cache: &TypesetDocumentCache,
+    color: Hsla,
+    weight: FontWeight,
+    family: &str,
+    theme: &GraphiteTheme,
+    callbacks: &ReaderCallbacks,
+) -> AnyElement {
+    let expected_len = inlines.iter().map(inline_projection_len).sum::<usize>();
+    if expected_len != editor.3.len() {
+        return render_inlines_with_math(inlines, cache, color, weight, family, theme, callbacks);
+    }
+
+    let mut row = div().flex().flex_wrap().items_baseline();
+    let reveal = callbacks
+        .source_reveal
+        .as_ref()
+        .filter(|line| line.leaf == editor.1 && line.math);
+    let projection = reveal.map_or(&editor.3, |line| &line.display);
+    let mut visible_start = 0;
+    for fragment in split_ink_prose(inlines) {
+        let fragment_inlines = match &fragment {
+            InkProseFragment::Text(text) => text.as_slice(),
+            InkProseFragment::Object(object) => std::slice::from_ref(object),
+        };
+        let visible_end = visible_start
+            + fragment_inlines
+                .iter()
+                .map(inline_projection_len)
+                .sum::<usize>();
+        let range = visible_start..visible_end;
+        if let Some(line) = reveal.filter(|line| line.visible == range) {
+            row = row.child(render_math_source(editor, line, family, theme));
+            visible_start = visible_end;
+            continue;
+        }
+        let projected_range =
+            if let Some(line) = reveal.filter(|line| range.start >= line.visible.end) {
+                let shift = line.projected.end - line.visible.end;
+                range.start + shift..range.end + shift
+            } else {
+                range.clone()
+            };
+        match fragment {
+            InkProseFragment::Text(text) if prose_runs(&text).is_some() => {
+                let mut links = Vec::new();
+                let mut offset = 0;
+                collect_prose_interactions(&text, &mut offset, &mut links);
+                let mut projected = String::new();
+                let mut projected_runs = Vec::new();
+                push_styled_runs(
+                    &text,
+                    InlineStyle {
+                        color,
+                        weight,
+                        italic: false,
+                        strike: false,
+                        underline: false,
+                        bg: None,
+                        mono: false,
+                    },
+                    family,
+                    theme,
+                    &mut projected,
+                    &mut projected_runs,
+                );
+                if editor.3.get(range.clone()) != Some(projected.as_str()) {
+                    row = row.child(render_inlines_styled(&text, color, weight, family, theme));
+                } else {
+                    row = row.child(
+                        ProseInput {
+                            input: None,
+                            inlines: text.clone(),
+                            begin: None,
+                            link_id: SharedString::from(format!(
+                                "ink-rich-{}-{}-{}",
+                                (editor.1).0,
+                                range.start,
+                                range.end
+                            )),
+                            links: links
+                                .into_iter()
+                                .map(|(range, href)| (range, href.to_owned()))
+                                .collect(),
+                            open_link: callbacks.on_open_link.clone(),
+                            editor: Some((
+                                editor.0.clone(),
+                                editor.1,
+                                editor.2,
+                                projected_range,
+                                projection.clone(),
+                            )),
+                            on_link_context_menu: callbacks.on_link_context_menu.clone(),
+                            custom_runs: None,
+                            color,
+                            weight,
+                            family: family.to_owned(),
+                            theme: *theme,
+                        }
+                        .into_any_element(),
+                    );
+                }
+            }
+            InkProseFragment::Text(text) => {
+                row = row.child(render_inlines_styled(&text, color, weight, family, theme));
+            }
+            InkProseFragment::Object(object) => {
+                let child = render_inlines_with_math(
+                    std::slice::from_ref(&object),
+                    cache,
+                    color,
+                    weight,
+                    family,
+                    theme,
+                    callbacks,
+                );
+                row = row.child(focus_inline_object(
+                    child,
+                    editor,
+                    projected_range.start,
+                    projection.clone(),
+                ));
+            }
+        }
+        visible_start = visible_end;
+    }
+    row.into_any_element()
+}
+
+fn render_math_source(
+    editor: &(gpui::Entity<InkEditor>, LeafId, u64, String),
+    line: &super::reveal::SourceLine,
+    family: &str,
+    theme: &GraphiteTheme,
+) -> AnyElement {
+    ProseInput {
+        input: None,
+        begin: None,
+        inlines: vec![Inline::Text(
+            line.display[line.projected.clone()].to_owned(),
+        )],
+        link_id: SharedString::from(format!("ink-math-{}", (editor.1).0)),
+        links: Vec::new(),
+        open_link: None,
+        on_link_context_menu: None,
+        custom_runs: None,
+        editor: Some((
+            editor.0.clone(),
+            editor.1,
+            editor.2,
+            line.projected.clone(),
+            line.display.clone(),
+        )),
+        color: theme.text_muted,
+        weight: FontWeight::NORMAL,
+        family: family.to_owned(),
+        theme: *theme,
+    }
+    .into_any_element()
+}
+
+fn focus_inline_object(
+    child: AnyElement,
+    editor: &(gpui::Entity<InkEditor>, LeafId, u64, String),
+    object_offset: usize,
+    object_projection: String,
+) -> AnyElement {
+    let object_editor = editor.0.clone();
+    let object_leaf = editor.1;
+    div()
+        .child(child)
+        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+            let anchor = Anchor {
+                leaf: object_leaf,
+                visible_byte: VisibleByte::new(object_offset),
+                affinity: SourceAffinity::Downstream,
+            };
+            let focus = object_editor.update(cx, |editor, cx| {
+                editor.set_selection(Selection {
+                    anchor,
+                    head: anchor,
+                });
+                editor.set_input_projection(object_leaf, object_projection.clone());
+                cx.notify();
+                editor.focus_handle()
+            });
+            if let Some(focus) = focus {
+                window.focus(&focus, cx);
+                window.notify_text_selection_changed(&focus);
+                window.notify_text_input_changed(&focus);
+            }
+            cx.stop_propagation();
+        })
+        .into_any_element()
+}
+
+fn build_code_runs(
+    highlighted: &[crate::typeset::code::HighlightedLine],
+    expected: &str,
+    font_family: &str,
+) -> Option<Vec<TextRun>> {
+    let mut built = String::with_capacity(expected.len());
+    let mut runs = Vec::new();
+    let font = gpui::font(font_family.to_owned());
+    for (idx, line) in highlighted.iter().enumerate() {
+        if idx > 0 {
+            built.push('\n');
+            runs.push(TextRun {
+                len: 1,
+                font: font.clone(),
+                color: rgb(READER_TEXT).into(),
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            });
+        }
+        for span in &line.spans {
+            if span.text.is_empty() {
+                continue;
+            }
+            let color =
+                gpui::rgb(((span.r as u32) << 16) | ((span.g as u32) << 8) | (span.b as u32));
+            built.push_str(&span.text);
+            runs.push(TextRun {
+                len: span.text.len(),
+                font: font.clone(),
+                color: color.into(),
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            });
+        }
+    }
+    if expected.ends_with('\n') && !built.ends_with('\n') {
+        built.push('\n');
+        runs.push(TextRun {
+            len: 1,
+            font,
+            color: rgb(READER_TEXT).into(),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        });
+    }
+    (built == expected).then_some(runs)
+}
+
 #[derive(IntoElement)]
 struct ProseInput {
     input: Option<(usize, gpui::Entity<TextInput>)>,
@@ -2414,6 +3603,9 @@ struct ProseInput {
     link_id: SharedString,
     links: Vec<(Range<usize>, String)>,
     open_link: Option<Arc<OpenReaderLink>>,
+    editor: Option<(gpui::Entity<InkEditor>, LeafId, u64, Range<usize>, String)>,
+    on_link_context_menu: Option<Arc<LinkContextMenu>>,
+    custom_runs: Option<Vec<TextRun>>,
     color: Hsla,
     weight: FontWeight,
     family: String,
@@ -2430,6 +3622,38 @@ impl gpui::RenderOnce for ProseInput {
                 &mut run,
                 if text.is_empty() { "\u{200b}" } else { text },
             );
+        }
+        let mut composition_range = None;
+        let reveal = self
+            .editor
+            .as_ref()
+            .and_then(|(editor, leaf, _, _, projection)| {
+                editor
+                    .read(cx)
+                    .reveal
+                    .as_ref()
+                    .filter(|line| line.leaf == *leaf && line.normal == *projection)
+            });
+        if let Some((editor, leaf, _, visible_range, _)) = &self.editor
+            && reveal.is_none()
+            && let Some((old_range, composition_text, new_range)) =
+                editor.read(cx).composition_preview(*leaf)
+            && old_range.start >= visible_range.start
+            && old_range.end <= visible_range.end
+            && (old_range.start < visible_range.end
+                || visible_range.end
+                    == editor
+                        .read(cx)
+                        .visible_text_for_leaf(*leaf)
+                        .map_or(0, str::len))
+            && replace_visible_range_inlines(
+                &mut self.inlines,
+                old_range.start - visible_range.start..old_range.end - visible_range.start,
+                &composition_text,
+            )
+        {
+            composition_range =
+                Some(new_range.start - visible_range.start..new_range.end - visible_range.start);
         }
         let mut text = String::new();
         let mut runs = Vec::new();
@@ -2449,25 +3673,78 @@ impl gpui::RenderOnce for ProseInput {
             &mut text,
             &mut runs,
         );
+        if let Some(custom) = self.custom_runs.take()
+            && composition_range.is_none()
+            && reveal.is_none()
+            && custom.iter().map(|r| r.len).sum::<usize>() == text.len()
+        {
+            runs = custom;
+        }
+        if let Some(line) = reveal
+            && !runs.is_empty()
+            && text == line.normal
+            && let Some((editor, leaf, _, range, projection)) = &mut self.editor
+        {
+            use super::document_model::SourceAffinity;
+            runs = line.styled(&runs, self.theme.text_muted);
+            text = line.display.clone();
+            *projection = text.clone();
+            *range = 0..text.len();
+            for (link, _) in &mut self.links {
+                *link = line.project(link.start, SourceAffinity::Downstream)
+                    ..line.project(link.end, SourceAffinity::Upstream);
+            }
+            if let Some((old, preview, new)) = editor.read(cx).composition_preview(*leaf)
+                && text.get(old.clone()).is_some()
+            {
+                text.replace_range(old.clone(), &preview);
+                let mut pos = 0;
+                for run in &mut runs {
+                    let end = pos + run.len;
+                    run.len -= end.min(old.end).saturating_sub(pos.max(old.start));
+                    if pos <= old.start && (old.start < end || end == projection.len()) {
+                        run.len += preview.len();
+                    }
+                    pos = end;
+                }
+                runs.retain(|run| run.len > 0);
+                composition_range = Some(new);
+            }
+        }
         let input = self.input.and_then(|(run, input)| {
-            let (_, _, text_runs, _) = self.begin.as_ref()?;
+            let (_, _, text_runs, _, _) = self.begin.as_ref()?;
             let (display_index, _) = text_runs
                 .iter()
                 .enumerate()
                 .filter(|(_, run)| run.text().is_some())
                 .nth(run)?;
-            let start = runs.iter().take(display_index).map(|run| run.len).sum::<usize>();
+            let start = runs
+                .iter()
+                .take(display_index)
+                .map(|run| run.len)
+                .sum::<usize>();
             let span = start..start + runs.get(display_index)?.len;
             Some((span, input))
         });
-        let styled = StyledText::new(SharedString::from(text)).with_runs(runs);
-        if self.begin.is_none() {
+        let visible_text = self
+            .editor
+            .as_ref()
+            .map(|(_, _, _, _, projection)| projection.clone())
+            .unwrap_or_else(|| text.clone());
+        let styled = if text.is_empty() && self.editor.is_some() {
+            StyledText::new(SharedString::from("\u{200b}"))
+        } else {
+            StyledText::new(SharedString::from(text)).with_runs(runs)
+        };
+        if self.begin.is_none() && self.editor.is_none() {
             if let Some(open_link) = self.open_link.filter(|_| !self.links.is_empty()) {
                 let (ranges, destinations): (Vec<_>, Vec<_>) = self.links.into_iter().unzip();
-                return div().child(gpui::InteractiveText::new(self.link_id, styled).on_click(
-                    ranges,
-                    move |index, window, cx| open_link(destinations[index].clone(), window, cx),
-                ));
+                return div().child(
+                    gpui::InteractiveText::new(self.link_id, styled)
+                        .on_click(ranges, move |index, window, cx| {
+                            open_link(destinations[index].clone(), window, cx)
+                        }),
+                );
             }
             return div().child(styled);
         }
@@ -2491,8 +3768,18 @@ impl gpui::RenderOnce for ProseInput {
         }
         element.child(EditableProse {
             input,
+            visible_text,
+            links: self.links,
+            open_link: self.open_link,
+            on_link_context_menu: self.on_link_context_menu,
+            composition_range,
             styled,
             begin,
+            editor: self
+                .editor
+                .map(|(editor, leaf, revision, visible_range, _)| {
+                    (editor, leaf, revision, visible_range)
+                }),
         })
     }
 }
@@ -2559,7 +3846,8 @@ fn render_inlines_with_math(
                         row = row.child(img(Arc::clone(render_img)).w(px(dw)).h(px(dh)));
                     }
                     _ => {
-                        row = row.child(div().text_color(rgb(READER_LINK)).child(tex.clone()));
+                        row =
+                            row.child(div().text_color(theme.text_muted).child("Math unavailable"));
                     }
                 }
             }
@@ -2571,7 +3859,7 @@ fn render_inlines_with_math(
                         .py(px(1.5))
                         .rounded(px(4.0))
                         .bg(theme.bg_subtle)
-                        .font_family("Consolas")
+                        .font_family(crate::app::theme::mono_font_family())
                         .text_color(rgb(READER_TEXT))
                         .child(c.clone()),
                 );
@@ -2643,6 +3931,52 @@ fn render_inlines_with_math(
     row.into_any_element()
 }
 
+#[cfg(test)]
+mod rich_prose_tests {
+    use super::{InkProseFragment, inline_projection_len, split_ink_prose};
+    use crate::typeset::document_model::Inline;
+
+    #[test]
+    fn splits_inline_objects_without_disabling_adjacent_prose() {
+        let inlines = vec![
+            Inline::Text("before ".into()),
+            Inline::Strong(vec![
+                Inline::Text("bold ".into()),
+                Inline::MathInline("x + y".into()),
+                Inline::Text(" after".into()),
+            ]),
+            Inline::Text(" end".into()),
+        ];
+        let fragments = split_ink_prose(&inlines);
+
+        assert_eq!(fragments.len(), 5);
+        assert!(
+            matches!(&fragments[0], InkProseFragment::Text(text) if text == &[Inline::Text("before ".into())])
+        );
+        assert!(
+            matches!(&fragments[1], InkProseFragment::Text(text) if matches!(&text[0], Inline::Strong(children) if children == &[Inline::Text("bold ".into())]))
+        );
+        assert!(
+            matches!(&fragments[2], InkProseFragment::Object(Inline::MathInline(tex)) if tex == "x + y")
+        );
+        assert!(
+            matches!(&fragments[3], InkProseFragment::Text(text) if matches!(&text[0], Inline::Strong(children) if children == &[Inline::Text(" after".into())]))
+        );
+        assert!(
+            matches!(&fragments[4], InkProseFragment::Text(text) if text == &[Inline::Text(" end".into())])
+        );
+
+        let projection_len = fragments
+            .iter()
+            .map(|fragment| match fragment {
+                InkProseFragment::Text(text) => text.iter().map(inline_projection_len).sum(),
+                InkProseFragment::Object(object) => inline_projection_len(object),
+            })
+            .sum::<usize>();
+        assert_eq!(projection_len, "before bold \u{fffc} after end".len());
+    }
+}
+
 fn push_styled_runs(
     inlines: &[Inline],
     style: InlineStyle,
@@ -2658,7 +3992,7 @@ fn push_styled_runs(
         out.push_str(seg);
         let mut font = if s.mono {
             Font {
-                family: SharedString::from("Consolas"),
+                family: crate::app::theme::mono_font_family(),
                 ..Font::default()
             }
         } else {
@@ -2805,7 +4139,8 @@ impl gpui::Element for SelectableStyledText {
         window: &mut gpui::Window,
         cx: &mut gpui::App,
     ) -> Self::PrepaintState {
-        self.styled.prepaint(None, None, bounds, &mut (), window, cx);
+        self.styled
+            .prepaint(None, None, bounds, &mut (), window, cx);
     }
 
     fn paint(
@@ -2827,9 +4162,10 @@ impl gpui::Element for SelectableStyledText {
             let end = sel.anchor.max(sel.head);
             if start < end {
                 let lh = layout.line_height();
-                if let (Some(p0), Some(p1)) =
-                    (layout.position_for_index(start), layout.position_for_index(end))
-                {
+                if let (Some(p0), Some(p1)) = (
+                    layout.position_for_index(start),
+                    layout.position_for_index(end),
+                ) {
                     let sel_bg = hsla(0.99, 0.45, 0.50, 0.28);
                     let row_tol = f32::from(lh) * 0.4;
                     if (f32::from(p0.y) - f32::from(p1.y)).abs() <= row_tol {
@@ -2871,7 +4207,8 @@ impl gpui::Element for SelectableStyledText {
             }
         }
 
-        self.styled.paint(None, None, bounds, &mut (), &mut (), window, cx);
+        self.styled
+            .paint(None, None, bounds, &mut (), &mut (), window, cx);
 
         let id = self.id;
         let text_down = self.text.clone();
@@ -2894,7 +4231,9 @@ impl gpui::Element for SelectableStyledText {
                     window.refresh();
                 }
             } else if let Ok(mut guard) = active_text_selection().lock()
-                && guard.as_ref().is_some_and(|sel| sel.id == id && !sel.dragging)
+                && guard
+                    .as_ref()
+                    .is_some_and(|sel| sel.id == id && !sel.dragging)
             {
                 *guard = None;
                 window.refresh();
@@ -2994,4 +4333,243 @@ fn render_inlines_styled(
         styled: StyledText::new(SharedString::from(text)).with_runs(runs),
     }
     .into_any_element()
+}
+
+// The persistent input surface owns focus, even when a virtual row is recycled.
+pub fn bind_editor_keys(element: gpui::Div, callbacks: &ReaderCallbacks) -> gpui::Div {
+    let Some((editor, _)) = callbacks.ink_editor.clone() else {
+        return element;
+    };
+    let replace_editor = callbacks.on_editor_replace.clone();
+    let editor_history = callbacks.on_editor_history.clone();
+    let editor_reveal_leaf = callbacks.on_editor_reveal_leaf.clone();
+    let editor_table_navigate = callbacks.on_editor_table_navigate.clone();
+    let editor_format = callbacks.on_editor_format.clone();
+    let editor_link_edit = callbacks.on_editor_link_edit.clone();
+
+    let open_link = callbacks.on_open_link.clone();
+
+    element
+        .key_context("TypesetInkEditor")
+        .on_key_down(move |event, window, cx| {
+            let key = event.keystroke.key.as_str();
+            let modifiers = event.keystroke.modifiers;
+            let active_leaf = editor.read(cx).selection.head.leaf;
+            if active_leaf.0 == 0 {
+                return;
+            }
+            if key == "escape" {
+                let state = editor.read(cx);
+                let had_composition = state.composition.is_some();
+                if !had_composition
+                    && state.reveal.is_some()
+                    && state.selection.anchor == state.selection.head
+                {
+                    window.blur(cx);
+                }
+                editor.update(cx, |editor, cx| {
+                    if had_composition {
+                        let _ = editor.cancel_composition();
+                    } else {
+                        let head = editor.selection.head;
+                        editor.set_selection(crate::typeset::editor::Selection {
+                            anchor: head,
+                            head,
+                        });
+                    }
+                    cx.notify();
+                });
+                if had_composition && let Some(focus) = editor.read(cx).focus_handle() {
+                    window.notify_text_input_changed(&focus);
+                    window.notify_text_selection_changed(&focus);
+                }
+                cx.stop_propagation();
+                return;
+            }
+            if modifiers.control && matches!(key, "b" | "i") {
+                if let Some(format) = &editor_format {
+                    format(
+                        active_leaf,
+                        if key == "b" {
+                            InlineMark::Strong
+                        } else {
+                            InlineMark::Emphasis
+                        },
+                        window,
+                        cx,
+                    );
+                }
+                return;
+            }
+            if modifiers.control && key == "k" {
+                if let Some(edit_link) = &editor_link_edit {
+                    edit_link(active_leaf, window, cx);
+                }
+                cx.stop_propagation();
+                return;
+            }
+            if modifiers.control && key == "enter" {
+                let selection = editor.read(cx).selection;
+                let lo = selection
+                    .anchor
+                    .visible_byte
+                    .get()
+                    .min(selection.head.visible_byte.get());
+                let hi = selection
+                    .anchor
+                    .visible_byte
+                    .get()
+                    .max(selection.head.visible_byte.get());
+                let target = editor
+                    .read(cx)
+                    .geometry
+                    .links
+                    .iter()
+                    .find(|(leaf, range, _)| {
+                        if *leaf != active_leaf {
+                            return false;
+                        }
+                        if lo == hi {
+                            lo >= range.start && lo <= range.end
+                        } else {
+                            range.start < hi && range.end > lo
+                        }
+                    });
+                if let (Some((_, _, destination)), Some(open)) = (target, &open_link) {
+                    open(destination.clone(), window, cx);
+                }
+                cx.stop_propagation();
+                return;
+            }
+            if modifiers.control && key == "a" {
+                let selected = editor.update(cx, |editor, cx| {
+                    let selected = editor.select_all();
+                    cx.notify();
+                    selected
+                });
+                if selected && let Some(focus) = editor.read(cx).focus_handle() {
+                    window.notify_text_selection_changed(&focus);
+                    window.notify_text_input_changed(&focus);
+                }
+                return;
+            }
+            if modifiers.control && matches!(key, "c" | "x") {
+                let selection = editor.read(cx).selection;
+                let selected_text = editor.read(cx).selected_text();
+                if !selected_text.is_empty() {
+                    cx.write_to_clipboard(ClipboardItem::new_string(selected_text));
+                }
+                if key == "x"
+                    && selection.anchor != selection.head
+                    && let Some(replace) = &replace_editor
+                {
+                    replace(active_leaf, String::new(), EditKind::Typing, window, cx);
+                }
+                return;
+            }
+            if modifiers.control && matches!(key, "z" | "y") {
+                cx.stop_propagation();
+                if let Some(history) = &editor_history {
+                    history(key == "y" || modifiers.shift, window, cx);
+                }
+                return;
+            }
+            if modifiers.control && key == "v" {
+                if let Some(item) = cx.read_from_clipboard()
+                    && let Some(text) = item.text()
+                    && let Some(replace) = &replace_editor
+                {
+                    replace(active_leaf, text, EditKind::Paste, window, cx);
+                }
+                return;
+            }
+            if modifiers.control || modifiers.alt {
+                return;
+            }
+            match key {
+                "left" | "right" => {
+                    let forward = key == "right";
+                    let Some(movement_text) = editor
+                        .read(cx)
+                        .visible_text_for_leaf(active_leaf)
+                        .map(str::to_owned)
+                    else {
+                        return;
+                    };
+                    let moved = editor.update(cx, |editor, cx| {
+                        if editor.move_horizontal(&movement_text, forward, modifiers.shift) {
+                            cx.notify();
+                            true
+                        } else {
+                            false
+                        }
+                    });
+                    if moved && let Some(focus) = editor.read(cx).focus_handle() {
+                        window.notify_text_selection_changed(&focus);
+                        window.notify_text_input_changed(&focus);
+                    }
+                }
+                "up" | "down" => {
+                    let down = key == "down";
+                    let moved = editor.update(cx, |editor, cx| {
+                        let moved = editor.move_vertical(down, modifiers.shift);
+                        if moved {
+                            cx.notify();
+                        }
+                        moved
+                    });
+                    if !moved
+                        && let Some((target, target_byte)) = editor.update(cx, |editor, _| {
+                            editor.queue_vertical_move(down, modifiers.shift)
+                        })
+                        && let Some(reveal) = &editor_reveal_leaf
+                    {
+                        reveal(target, target_byte, window, cx);
+                    }
+                    if moved && let Some(focus) = editor.read(cx).focus_handle() {
+                        window.notify_text_selection_changed(&focus);
+                        window.notify_text_input_changed(&focus);
+                    }
+                }
+                "home" | "end" => {
+                    let moved = editor.update(cx, |editor, cx| {
+                        let moved = editor.move_line_edge(key == "end", modifiers.shift);
+                        if moved {
+                            cx.notify();
+                        }
+                        moved
+                    });
+                    if moved && let Some(focus) = editor.read(cx).focus_handle() {
+                        window.notify_text_selection_changed(&focus);
+                        window.notify_text_input_changed(&focus);
+                    }
+                }
+                "enter" => {
+                    cx.stop_propagation();
+                    if !modifiers.shift
+                        && let Some(navigate) = &editor_table_navigate
+                        && navigate(active_leaf, false, true, window, cx)
+                    {
+                        return;
+                    }
+                    if let Some(replace) = &replace_editor {
+                        let intent = if modifiers.shift { "\r" } else { "\n" };
+                        replace(
+                            active_leaf,
+                            intent.to_owned(),
+                            EditKind::Structural,
+                            window,
+                            cx,
+                        );
+                    }
+                }
+                "tab" => {
+                    cx.stop_propagation();
+                    if let Some(navigate) = &editor_table_navigate {
+                        navigate(active_leaf, modifiers.shift, false, window, cx);
+                    }
+                }
+                _ => {}
+            }
+        })
 }

@@ -3,6 +3,7 @@ use crate::typeset::tabs::TypesetTab;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TypesetCommand {
     OpenFile,
+    SaveAs,
     ToggleOutline,
     CloseTab,
     ReopenTab,
@@ -35,6 +36,12 @@ pub fn build_typeset_palette_entries(
             "Open Document…",
             "Ctrl+O",
             TypesetCommand::OpenFile,
+        ),
+        command_entry(
+            "cmd:save-as",
+            "Save Document As…",
+            "Ctrl+Shift+S",
+            TypesetCommand::SaveAs,
         ),
         command_entry(
             "cmd:toggle-outline",
@@ -124,9 +131,11 @@ mod tests {
             saved_content: String::new(),
             fingerprint: None,
             line_ending: graphite_core::documents::LineEnding::Lf,
+            mixed_line_endings: false,
             has_bom: false,
             scroll_offset: 0.0,
             external_conflict: false,
+            group_name: None,
         }
     }
 
@@ -139,6 +148,10 @@ mod tests {
                 |entry| ["cmd:save", "cmd:new", "cmd:toggle-mode"].contains(&entry.id.as_str())
             )
         );
+        assert!(all.iter().any(|entry| {
+            entry.id == "cmd:save-as"
+                && entry.kind == TypesetPaletteKind::Command(TypesetCommand::SaveAs)
+        }));
         assert!(all.iter().any(|entry| entry.id == "tab:tab-1"));
         assert_eq!(
             all.iter()

@@ -3,15 +3,18 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use gpui::{
-    App, AppContext, Bounds, Context, Element, ElementId, ElementInputHandler, Entity,
-    GlobalElementId, InspectorElementId, LayoutId, MouseButton, Pixels, StyledText, Window, fill,
-    hsla, point, px, size,
+    AnyElement, App, AppContext, Bounds, Context, Element, ElementId, ElementInputHandler, Entity,
+    FocusHandle, GlobalElementId, InspectorElementId, InteractiveElement, IntoElement, LayoutId,
+    ListState, MouseButton, Pixels, Point, StatefulInteractiveElement, Styled, StyledText, Window,
+    div, fill, hsla, point, px, size,
 };
 use pulldown_cmark::{Event, Parser};
 
-use crate::typeset::document_model::{Block, Inline};
+use crate::typeset::document_model::{Block, Inline, InlineSourceMap, SourceAffinity, VisibleByte};
+use crate::typeset::editor::{Anchor, InkEditor, LeafId, word_range_at};
 use crate::typeset::markdown::{markdown_options, parse_markdown_to_document};
 use crate::ui::text_input::TextInput;
+use graphite_core::document_edits::{Splice, apply_splices};
 
 gpui::actions!(typeset, [CommitProseEdit]);
 
@@ -19,6 +22,7 @@ gpui::actions!(typeset, [CommitProseEdit]);
 pub struct ProseTarget {
     pub block: Range<usize>,
     pub text: Range<usize>,
+    pub visible_range: Range<usize>,
     pub run: usize,
     pub original_text: String,
     pub context: ProseContext,
@@ -54,7 +58,20 @@ impl ProseDraft {
         window: &mut Window,
         cx: &mut Context<T>,
     ) -> Self {
+        Self::begin_with_history(target, cursor, on_change, on_submit, None, window, cx)
+    }
+
+    pub fn begin_with_history<T: 'static>(
+        target: ProseTarget,
+        cursor: usize,
+        on_change: fn(&mut T, &mut Context<T>),
+        on_submit: fn(&mut T, &mut Context<T>),
+        on_history: Option<fn(&mut T, bool, &mut Context<T>)>,
+        window: &mut Window,
+        cx: &mut Context<T>,
+    ) -> Self {
         let owner = cx.entity().downgrade();
+        let history_owner = owner.clone();
         let input = cx.new(|cx| {
             let mut input = TextInput::new(cx, "");
             input.set_text(&target.original_text, cx);
@@ -65,6 +82,14 @@ impl ProseDraft {
                     let _ = owner.update(cx, on_submit);
                 });
             }));
+            if let Some(on_history) = on_history {
+                input.on_history = Some(Box::new(move |redo, _, cx| {
+                    let owner = history_owner.clone();
+                    cx.defer(move |cx| {
+                        let _ = owner.update(cx, |this, cx| on_history(this, redo, cx));
+                    });
+                }));
+            }
             input
         });
         let focus = input.read(cx).focus_handle.clone();
@@ -129,13 +154,84 @@ impl ProseTarget {
         }
         let range = ranges.get(run)?;
         let text = block.start + range.start..block.start + range.end;
+        let mut visible_start = 0;
+        let mut text_run = 0;
+        for item in &runs {
+            match item {
+                ProseRun::Text(_) if text_run == run => break,
+                ProseRun::Text(value) => {
+                    visible_start += value.len();
+                    text_run += 1;
+                }
+                ProseRun::Fixed(bytes) => visible_start += bytes,
+            }
+        }
         Some(Self {
             block,
             text,
+            visible_range: visible_start..visible_start + displayed.len(),
             run,
             original_text: displayed.to_owned(),
             context,
         })
+    }
+
+    pub fn find_mapped(
+        source: &str,
+        block: Range<usize>,
+        context: ProseContext,
+        run: usize,
+        displayed: &str,
+        visible: Range<usize>,
+        map: &InlineSourceMap,
+    ) -> Option<Self> {
+        if map.leaf_source_range() != block
+            || !map.is_valid_for(source)
+            || map.visible_text.get(visible.clone()) != Some(displayed)
+        {
+            return None;
+        }
+        let start = map
+            .source_at_visible(VisibleByte::new(visible.start), SourceAffinity::Downstream)?
+            .get();
+        let end = map
+            .source_at_visible(VisibleByte::new(visible.end), SourceAffinity::Upstream)?
+            .get();
+        source.get(start..end)?;
+        Some(Self {
+            block,
+            text: start..end,
+            visible_range: visible,
+            run,
+            original_text: displayed.to_owned(),
+            context,
+        })
+    }
+
+    pub fn visible_run(
+        source: &str,
+        block: Range<usize>,
+        context: ProseContext,
+        run: usize,
+    ) -> Option<(String, Range<usize>)> {
+        let raw = source.get(block.clone())?;
+        let (_, inlines) = prose_block(raw, context)?;
+        let runs = prose_runs(&inlines)?;
+        let mut visible_start = 0;
+        let mut text_run = 0;
+        for item in runs {
+            match item {
+                ProseRun::Text(text) if text_run == run => {
+                    return Some((text.to_owned(), visible_start..visible_start + text.len()));
+                }
+                ProseRun::Text(text) => {
+                    visible_start += text.len();
+                    text_run += 1;
+                }
+                ProseRun::Fixed(bytes) => visible_start += bytes,
+            }
+        }
+        None
     }
 
     pub fn rewrite(&self, source: &str, text: &str) -> Option<String> {
@@ -166,14 +262,29 @@ impl ProseTarget {
             Cow::Borrowed(text)
         };
         for replacement in [literal_brackets.as_ref(), escaped.as_str()] {
-            let mut candidate = original.to_owned();
-            candidate.replace_range(local.clone(), replacement);
+            let candidate = apply_splices(
+                original,
+                &[Splice {
+                    range: graphite_core::document_edits::source_range(local.clone()),
+                    expected: original.get(local.clone())?.to_owned(),
+                    insert: replacement.to_owned(),
+                }],
+            )
+            .ok()?
+            .content;
             if prose_block(&candidate, self.context).is_some_and(|(candidate_kind, actual)| {
                 candidate_kind == kind && actual == expected
             }) {
-                let mut updated = source.to_owned();
-                updated.replace_range(self.text.clone(), replacement);
-                return Some(updated);
+                return apply_splices(
+                    source,
+                    &[Splice {
+                        range: graphite_core::document_edits::source_range(self.text.clone()),
+                        expected: source.get(self.text.clone())?.to_owned(),
+                        insert: replacement.to_owned(),
+                    }],
+                )
+                .ok()
+                .map(|applied| applied.content);
             }
         }
         None
@@ -295,6 +406,8 @@ pub struct ProseHit {
     pub run: usize,
     pub cursor: usize,
     pub text: String,
+    pub visible: Range<usize>,
+    pub inline_source_map: Option<InlineSourceMap>,
 }
 
 pub type BeginProseEdit = dyn Fn(ProseHit, &mut Window, &mut App) + Send + Sync;
@@ -302,14 +415,183 @@ pub type ProseInteraction = (
     Range<usize>,
     ProseContext,
     Vec<ProseRun<String>>,
+    Option<InlineSourceMap>,
     Arc<BeginProseEdit>,
 );
 
 /// Uses the reader's styled text for layout and adds only caret and selection paint.
 pub struct EditableProse {
     pub styled: StyledText,
+    pub visible_text: String,
+    pub links: Vec<(Range<usize>, String)>,
+    pub open_link: Option<Arc<dyn Fn(String, &mut Window, &mut App) + Send + Sync>>,
+    pub on_link_context_menu:
+        Option<Arc<dyn Fn(String, Point<Pixels>, &mut Window, &mut App) + Send + Sync>>,
+    pub composition_range: Option<Range<usize>>,
     pub input: Option<(Range<usize>, Entity<TextInput>)>,
     pub begin: Option<ProseInteraction>,
+    pub editor: Option<(Entity<InkEditor>, LeafId, u64, Range<usize>)>,
+}
+
+/// Single platform input registration for the visible Markdown workspace.
+pub struct InkInputSurface {
+    editor: Entity<InkEditor>,
+    revision: u64,
+    list_state: ListState,
+    child: AnyElement,
+}
+
+pub fn ink_input_surface(
+    editor: Entity<InkEditor>,
+    revision: u64,
+    list_state: ListState,
+    focus_handle: Option<FocusHandle>,
+    accessibility: (String, Range<usize>),
+) -> InkInputSurface {
+    let child = if let Some(focus_handle) = focus_handle {
+        let (text, selection) = accessibility;
+        div()
+            .size_full()
+            .id(ElementId::named_usize("markdown-editor", 0))
+            .track_focus(&focus_handle)
+            .role(accesskit::Role::TextInput)
+            .aria_label("Markdown editor")
+            .a11y_synthetic_children(move |builder| {
+                let mut run = accesskit::Node::new(accesskit::Role::TextRun);
+                run.set_value(text.clone());
+                run.set_character_lengths(
+                    text.chars()
+                        .map(|character| character.len_utf8() as u8)
+                        .collect::<Vec<_>>(),
+                );
+                let run_id = builder.synthetic_node_id("markdown-text");
+                if builder.push_child(run_id, run) {
+                    builder
+                        .parent_node()
+                        .set_text_selection(accesskit::TextSelection {
+                            anchor: accesskit::TextPosition {
+                                node: run_id,
+                                character_index: selection.start,
+                            },
+                            focus: accesskit::TextPosition {
+                                node: run_id,
+                                character_index: selection.end,
+                            },
+                        });
+                }
+            })
+            .into_any_element()
+    } else {
+        div().size_full().into_any_element()
+    };
+    InkInputSurface {
+        editor,
+        revision,
+        list_state,
+        child,
+    }
+}
+
+fn drag_scroll_delta(y: Pixels, viewport: Bounds<Pixels>) -> Pixels {
+    let edge_band = px(28.0);
+    let max_step = 32.0;
+    let from_top = f32::from(viewport.top() + edge_band - y);
+    if from_top > 0.0 {
+        return px(-from_top.min(max_step));
+    }
+    let from_bottom = f32::from(y - (viewport.bottom() - edge_band));
+    if from_bottom > 0.0 {
+        return px(from_bottom.min(max_step));
+    }
+    px(0.0)
+}
+
+fn fragment_local_offset(local: usize, visible_range: &Range<usize>) -> usize {
+    visible_range.start + local.min(visible_range.len())
+}
+
+fn fragment_owns_caret(
+    visible_range: &Range<usize>,
+    caret: usize,
+    affinity: SourceAffinity,
+    leaf_len: usize,
+) -> bool {
+    if caret < visible_range.start || caret > visible_range.end {
+        return false;
+    }
+    if caret == visible_range.start && caret > 0 && affinity == SourceAffinity::Upstream {
+        return false;
+    }
+    if caret == visible_range.end && caret < leaf_len && affinity == SourceAffinity::Downstream {
+        return false;
+    }
+    true
+}
+
+fn caret_is_blinkable(selection: crate::typeset::editor::Selection, focused: bool) -> bool {
+    focused
+        && selection.anchor.leaf == selection.head.leaf
+        && selection.anchor.visible_byte == selection.head.visible_byte
+}
+
+pub fn replace_visible_range_inlines(
+    inlines: &mut [Inline],
+    range: Range<usize>,
+    replacement: &str,
+) -> bool {
+    fn visit(
+        inlines: &mut [Inline],
+        range: &Range<usize>,
+        replacement: &str,
+        offset: &mut usize,
+    ) -> bool {
+        for inline in inlines {
+            let edited = match inline {
+                Inline::Text(text) | Inline::Code(text) | Inline::MathInline(text) => {
+                    let start = *offset;
+                    let end = start + text.len();
+                    if range.start >= start
+                        && range.end <= end
+                        && text.is_char_boundary(range.start - start)
+                        && text.is_char_boundary(range.end - start)
+                    {
+                        text.replace_range(range.start - start..range.end - start, replacement);
+                        return true;
+                    }
+                    *offset = end;
+                    false
+                }
+                Inline::Emphasis(children)
+                | Inline::Strong(children)
+                | Inline::Strikethrough(children) => visit(children, range, replacement, offset),
+                Inline::Link { text, .. } => visit(text, range, replacement, offset),
+                Inline::Image { alt, .. } => {
+                    let len = if alt.is_empty() {
+                        "Image unavailable".len()
+                    } else {
+                        "Image unavailable · ".len() + alt.len()
+                    };
+                    *offset += len;
+                    false
+                }
+                Inline::FootnoteRef(label) => {
+                    *offset += label.len() + 2;
+                    false
+                }
+                Inline::SoftBreak | Inline::HardBreak => {
+                    *offset += 1;
+                    false
+                }
+            };
+            if edited {
+                return true;
+            }
+        }
+        false
+    }
+
+    let mut offset = 0;
+    visit(inlines, &range, replacement, &mut offset)
 }
 
 impl Element for EditableProse {
@@ -357,13 +639,34 @@ impl Element for EditableProse {
         cx: &mut App,
     ) {
         let layout = self.styled.layout().clone();
+        if let Some((editor, leaf, revision, visible_range)) = &self.editor {
+            let layout = layout.clone();
+            let bounds = bounds.clone();
+            let leaf = *leaf;
+            let revision = *revision;
+            let visible_range = visible_range.clone();
+            editor.update(cx, |editor, _| {
+                if editor.revision == revision {
+                    for (range, href) in &self.links {
+                        let base = visible_range.start;
+                        editor.geometry.links.push((
+                            leaf,
+                            base + range.start..base + range.end,
+                            href.clone(),
+                        ));
+                    }
+                    editor
+                        .geometry
+                        .register(leaf, visible_range, bounds, layout, revision);
+                }
+            });
+        }
         if let Some((span, entity)) = &self.input {
             let input = entity.read(cx);
             let focus = input.focus_handle.clone();
             let cursor = span.start + input.cursor_offset();
             let selection = input.selection_utf8();
             if focus.is_focused(window) {
-                window.handle_input(&focus, ElementInputHandler::new(bounds, entity.clone()), cx);
                 if !selection.is_empty()
                     && let (Some(start), Some(end)) = (
                         layout.position_for_index(span.start + selection.start),
@@ -404,17 +707,186 @@ impl Element for EditableProse {
                 ));
             }
         } else {
+            if let Some((editor, leaf, revision, visible_range)) = &self.editor {
+                if let Some(range) = &self.composition_range {
+                    if let (Some(start), Some(end)) = (
+                        layout.position_for_index(range.start),
+                        layout.position_for_index(range.end),
+                    ) {
+                        let underline_y = start.y + layout.line_height() - px(2.0);
+                        window.paint_quad(fill(
+                            Bounds {
+                                origin: point(start.x.min(end.x), underline_y),
+                                size: size((end.x - start.x).abs().max(px(1.0)), px(1.0)),
+                            },
+                            hsla(0.62, 0.8, 0.7, 0.95),
+                        ));
+                    }
+                } else {
+                    let selection = editor.read(cx).selection;
+                    let editor_state = editor.read(cx);
+                    let leaf_order = editor_state.leaf_index(*leaf).unwrap_or(usize::MAX);
+                    let selection_order = |anchor: Anchor| {
+                        (
+                            editor_state.leaf_index(anchor.leaf).unwrap_or(usize::MAX),
+                            anchor.visible_byte.get(),
+                        )
+                    };
+                    let (low, high) =
+                        if selection_order(selection.anchor) <= selection_order(selection.head) {
+                            (selection.anchor, selection.head)
+                        } else {
+                            (selection.head, selection.anchor)
+                        };
+                    let start = if low.leaf == *leaf {
+                        Some(low.visible_byte.get())
+                    } else if editor_state.leaf_index(low.leaf).unwrap_or(usize::MAX) < leaf_order
+                        && leaf_order <= editor_state.leaf_index(high.leaf).unwrap_or(usize::MAX)
+                    {
+                        Some(visible_range.start)
+                    } else {
+                        None
+                    };
+                    let end = if high.leaf == *leaf {
+                        Some(high.visible_byte.get())
+                    } else if editor_state.leaf_index(low.leaf).unwrap_or(usize::MAX) <= leaf_order
+                        && leaf_order < editor_state.leaf_index(high.leaf).unwrap_or(usize::MAX)
+                    {
+                        Some(visible_range.end)
+                    } else {
+                        None
+                    };
+                    if let (Some(start), Some(end)) = (start, end) {
+                        let start = start.clamp(visible_range.start, visible_range.end);
+                        let end = end.clamp(visible_range.start, visible_range.end);
+                        if start != end
+                            && let (Some(first), Some(last)) = (
+                                layout.position_for_index(start - visible_range.start),
+                                layout.position_for_index(end - visible_range.start),
+                            )
+                        {
+                            let line_height = layout.line_height().max(px(1.0));
+                            let mut y = first.y;
+                            while y <= last.y {
+                                let left = if y == first.y { first.x } else { bounds.left() };
+                                let right = if y + line_height > last.y {
+                                    last.x
+                                } else {
+                                    bounds.right()
+                                };
+                                window.paint_quad(fill(
+                                    Bounds {
+                                        origin: point(left, y),
+                                        size: size((right - left).max(px(1.0)), line_height),
+                                    },
+                                    hsla(0.98, 0.55, 0.5, 0.30),
+                                ));
+                                y += line_height;
+                            }
+                        }
+                    }
+                }
+                let _ = revision;
+            }
             self.styled
                 .paint(None, None, bounds, layout_state, prepaint, window, cx);
+            if let Some((editor, leaf, revision, visible_range)) = &self.editor {
+                let selection = editor.read(cx).selection;
+                let focused_caret = {
+                    let editor_state = editor.read(cx);
+                    caret_is_blinkable(
+                        selection,
+                        editor_state
+                            .focus_handle()
+                            .is_some_and(|focus| focus.is_focused(window)),
+                    ) && editor_state.composition.is_none()
+                };
+                if focused_caret {
+                    let selection = editor.read(cx).selection;
+                    if selection.head.leaf == *leaf
+                        && editor.read(cx).revision == *revision
+                        && let Some(epoch) =
+                            editor.update(cx, |editor, _| editor.start_caret_blink())
+                    {
+                        let weak_editor = editor.downgrade();
+                        cx.spawn(async move |cx| {
+                            loop {
+                                cx.background_executor()
+                                    .timer(std::time::Duration::from_millis(530))
+                                    .await;
+                                let Some(editor) = weak_editor.upgrade() else {
+                                    break;
+                                };
+                                let running = editor.update(cx, |editor, cx| {
+                                    let running = editor.toggle_caret_blink(epoch);
+                                    if running {
+                                        cx.notify();
+                                    }
+                                    running
+                                });
+                                if !running {
+                                    break;
+                                }
+                            }
+                        })
+                        .detach();
+                    }
+                    let editor_state = editor.read(cx);
+                    let leaf_len = editor_state
+                        .visible_text_for_leaf(*leaf)
+                        .map_or(visible_range.end, str::len);
+                    let caret = selection.head.visible_byte.get();
+                    if selection.head.leaf == *leaf
+                        && editor_state.revision == *revision
+                        && editor_state.caret_visible()
+                        && fragment_owns_caret(
+                            visible_range,
+                            caret,
+                            selection.head.affinity,
+                            leaf_len,
+                        )
+                        && let Some(position) =
+                            layout.position_for_index(caret.saturating_sub(visible_range.start))
+                    {
+                        window.paint_quad(fill(
+                            Bounds {
+                                origin: position,
+                                size: size(px(1.5), layout.line_height().max(px(1.0))),
+                            },
+                            hsla(0.62, 0.75, 0.62, 1.0),
+                        ));
+                    }
+                } else {
+                    editor.update(cx, |editor, _| editor.stop_caret_blink());
+                }
+            }
         }
 
         let input = self.input.clone();
         let begin = self.begin.clone();
+        let editor = self.editor.clone();
+        let visible_text = self.visible_text.clone();
+        let links = self.links.clone();
+        let open_link = self.open_link.clone();
+        let on_link_context_menu = self.on_link_context_menu.clone();
         window.on_mouse_event(move |event: &gpui::MouseDownEvent, phase, window, cx| {
-            if phase != gpui::DispatchPhase::Bubble
-                || event.button != MouseButton::Left
-                || !bounds.contains(&event.position)
-            {
+            if phase != gpui::DispatchPhase::Bubble || !bounds.contains(&event.position) {
+                return;
+            }
+            if event.button == MouseButton::Right {
+                let offset = layout
+                    .index_for_position(event.position)
+                    .unwrap_or_else(|offset| offset);
+                if let (Some((_, destination)), Some(show)) = (
+                    links.iter().find(|(range, _)| range.contains(&offset)),
+                    &on_link_context_menu,
+                ) {
+                    show(destination.clone(), event.position, window, cx);
+                    cx.stop_propagation();
+                }
+                return;
+            }
+            if event.button != MouseButton::Left {
                 return;
             }
             let offset = layout
@@ -427,7 +899,7 @@ impl Element for EditableProse {
                     input.select_offset(offset, event.modifiers.shift, cx)
                 });
                 window.focus(&focus, cx);
-            } else if let Some((block, context, runs, begin)) = &begin {
+            } else if let Some((block, context, runs, inline_source_map, begin)) = &begin {
                 let mut end = 0;
                 let mut run_index = 0;
                 for (index, run) in runs.iter().enumerate() {
@@ -451,6 +923,8 @@ impl Element for EditableProse {
                                 run: run_index,
                                 cursor: offset.clamp(start, end) - start,
                                 text: text.clone(),
+                                visible: start..end,
+                                inline_source_map: inline_source_map.clone(),
                             },
                             window,
                             cx,
@@ -459,14 +933,313 @@ impl Element for EditableProse {
                     }
                     run_index += 1;
                 }
+            } else if let Some((editor, leaf, _revision, visible_range)) = &editor {
+                if event.modifiers.control
+                    && let Some((_, destination)) =
+                        links.iter().find(|(range, _)| range.contains(&offset))
+                    && let Some(open_link) = &open_link
+                {
+                    open_link(destination.clone(), window, cx);
+                    return;
+                }
+                let local = offset.min(visible_range.len());
+                let global = fragment_local_offset(local, visible_range);
+                let caret = Anchor {
+                    leaf: *leaf,
+                    visible_byte: VisibleByte::new(global),
+                    affinity: SourceAffinity::Downstream,
+                };
+                let before = editor.read(cx).selection;
+                let selection_range = match event.click_count {
+                    2 => word_range_at(&visible_text, global),
+                    3.. => 0..visible_text.len(),
+                    _ => global..global,
+                };
+                let (anchor, head) = if selection_range.is_empty() {
+                    (
+                        if event.modifiers.shift {
+                            before.anchor
+                        } else {
+                            caret
+                        },
+                        caret,
+                    )
+                } else {
+                    let start = Anchor {
+                        leaf: *leaf,
+                        visible_byte: VisibleByte::new(selection_range.start),
+                        affinity: SourceAffinity::Downstream,
+                    };
+                    let end = Anchor {
+                        leaf: *leaf,
+                        visible_byte: VisibleByte::new(selection_range.end),
+                        affinity: SourceAffinity::Upstream,
+                    };
+                    if event.modifiers.shift {
+                        let editor_state = editor.read(cx);
+                        let before_order = editor_state
+                            .leaf_index(before.anchor.leaf)
+                            .unwrap_or(usize::MAX);
+                        let start_order = editor_state.leaf_index(start.leaf).unwrap_or(usize::MAX);
+                        let head = if (before_order, before.anchor.visible_byte.get())
+                            <= (start_order, start.visible_byte.get())
+                        {
+                            end
+                        } else {
+                            start
+                        };
+                        (before.anchor, head)
+                    } else {
+                        (start, end)
+                    }
+                };
+                if let Some(focus) = editor.read(cx).focus_handle() {
+                    window.focus(&focus, cx);
+                }
+                editor.update(cx, |editor, cx| {
+                    editor.begin_selection_drag(anchor);
+                    editor.extend_selection_drag(head);
+                    editor.set_input_projection(*leaf, visible_text.clone());
+                    cx.notify();
+                });
             }
         });
+    }
+}
+
+impl Element for InkInputSurface {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        (self.child.request_layout(window, cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _request_layout: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        self.editor.update(cx, |editor, _| {
+            if editor.revision == self.revision {
+                editor.geometry.set_viewport(bounds);
+            }
+        });
+        self.child.prepaint(window, cx);
+    }
+
+    fn paint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _request_layout: &mut Self::RequestLayoutState,
+        _prepaint: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.child.paint(window, cx);
+        let move_editor = self.editor.clone();
+        let revision = self.revision;
+        let list_state = self.list_state.clone();
+        let moved_leaf = move_editor.update(cx, |editor, cx| {
+            let moved = editor.resolve_pending_vertical_move();
+            if moved.is_some() {
+                cx.notify();
+            }
+            moved
+        });
+        if moved_leaf.is_some()
+            && let Some(focus) = move_editor.read(cx).focus_handle()
+        {
+            window.notify_text_selection_changed(&focus);
+            window.notify_text_input_changed(&focus);
+        }
+        window.on_mouse_event(move |event: &gpui::MouseMoveEvent, phase, _window, cx| {
+            if phase != gpui::DispatchPhase::Bubble {
+                return;
+            }
+            let position = event.position;
+            let autoscroll_epoch = move_editor.update(cx, |editor, cx| {
+                if editor.revision != revision || !editor.is_selection_dragging() {
+                    return None;
+                }
+                editor.update_drag_position(position);
+                if let Some((leaf, visible_byte)) =
+                    editor.geometry.nearest_hit_test(position, revision)
+                {
+                    editor.extend_selection_drag(Anchor {
+                        leaf,
+                        visible_byte: VisibleByte::new(visible_byte),
+                        affinity: SourceAffinity::Downstream,
+                    });
+                    cx.notify();
+                }
+                if drag_scroll_delta(position.y, bounds) == px(0.0) {
+                    editor.stop_drag_autoscroll();
+                    None
+                } else {
+                    editor.start_drag_autoscroll()
+                }
+            });
+            if let Some(epoch) = autoscroll_epoch {
+                let scroll_editor = move_editor.clone();
+                let scroll_list = list_state.clone();
+                cx.spawn(async move |cx| {
+                    let executor = cx.background_executor().clone();
+                    loop {
+                        executor.timer(std::time::Duration::from_millis(16)).await;
+                        let delta = scroll_editor.update(cx, |editor, cx| {
+                            if editor.revision != revision {
+                                editor.stop_drag_autoscroll();
+                                return None;
+                            }
+                            let Some(position) = editor.drag_autoscroll_position(epoch) else {
+                                return None;
+                            };
+                            let delta = drag_scroll_delta(position.y, bounds);
+                            if delta == px(0.0) {
+                                editor.stop_drag_autoscroll();
+                                return None;
+                            }
+                            if let Some((leaf, visible_byte)) =
+                                editor.geometry.nearest_hit_test(position, revision)
+                            {
+                                editor.extend_selection_drag(Anchor {
+                                    leaf,
+                                    visible_byte: VisibleByte::new(visible_byte),
+                                    affinity: SourceAffinity::Downstream,
+                                });
+                            }
+                            cx.notify();
+                            Some(delta)
+                        });
+                        let Some(delta) = delta else {
+                            break;
+                        };
+                        scroll_list.scroll_by(delta);
+                    }
+                })
+                .detach();
+            }
+        });
+        let up_editor = self.editor.clone();
+        window.on_mouse_event(move |event: &gpui::MouseUpEvent, phase, _window, cx| {
+            if phase != gpui::DispatchPhase::Bubble || event.button != MouseButton::Left {
+                return;
+            }
+            up_editor.update(cx, |editor, cx| {
+                if editor.is_selection_dragging() {
+                    editor.end_selection_drag();
+                    cx.notify();
+                }
+            });
+        });
+        if let Some(focus) = self.editor.read(cx).focus_handle()
+            && focus.is_focused(window)
+            && self.editor.read(cx).revision == self.revision
+        {
+            window.handle_input(
+                &focus,
+                ElementInputHandler::new(bounds, self.editor.clone()),
+                cx,
+            );
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fragment_local_offsets_map_after_atomic_objects() {
+        assert_eq!(fragment_local_offset(3, &(10..18)), 13);
+        assert_eq!(fragment_local_offset(99, &(10..18)), 18);
+    }
+
+    #[test]
+    fn caret_affinity_selects_one_fragment_at_formatting_boundaries() {
+        assert!(fragment_owns_caret(&(0..2), 2, SourceAffinity::Upstream, 5));
+        assert!(!fragment_owns_caret(
+            &(0..2),
+            2,
+            SourceAffinity::Downstream,
+            5
+        ));
+        assert!(!fragment_owns_caret(
+            &(2..5),
+            2,
+            SourceAffinity::Upstream,
+            5
+        ));
+        assert!(fragment_owns_caret(
+            &(2..5),
+            2,
+            SourceAffinity::Downstream,
+            5
+        ));
+        assert!(fragment_owns_caret(
+            &(2..5),
+            5,
+            SourceAffinity::Downstream,
+            5
+        ));
+    }
+
+    #[test]
+    fn caret_blink_requires_focus_and_collapsed_selection() {
+        let anchor = Anchor {
+            leaf: LeafId(1),
+            visible_byte: VisibleByte::new(2),
+            affinity: SourceAffinity::Downstream,
+        };
+        let collapsed = crate::typeset::editor::Selection {
+            anchor,
+            head: anchor,
+        };
+        assert!(caret_is_blinkable(collapsed, true));
+        assert!(!caret_is_blinkable(collapsed, false));
+
+        let extended = crate::typeset::editor::Selection {
+            anchor,
+            head: Anchor {
+                visible_byte: VisibleByte::new(3),
+                ..anchor
+            },
+        };
+        assert!(!caret_is_blinkable(extended, true));
+    }
+
+    #[test]
+    fn drag_autoscroll_is_bounded_and_uses_list_direction() {
+        let viewport = Bounds {
+            origin: point(px(0.0), px(0.0)),
+            size: size(px(300.0), px(100.0)),
+        };
+        assert_eq!(drag_scroll_delta(px(0.0), viewport), px(-28.0));
+        assert_eq!(drag_scroll_delta(px(100.0), viewport), px(28.0));
+        assert_eq!(drag_scroll_delta(px(50.0), viewport), px(0.0));
+        assert_eq!(drag_scroll_delta(px(-100.0), viewport), px(-32.0));
+    }
 
     #[test]
     fn replaces_heading_text_without_touching_delimiters_or_neighboring_blocks() {
@@ -514,6 +1287,53 @@ mod tests {
         let target = ProseTarget::find(source, 0..end, ProseContext::Block, 1, "bold & ").unwrap();
         let changed = target.rewrite(source, "new & ").unwrap();
         assert_eq!(changed, source.replace("bold &amp; ", "new & "));
+    }
+
+    #[test]
+    fn mapped_target_edits_the_exact_source_run_and_keeps_surrounding_markup() {
+        let source = "A **bold** Z";
+        let mapped = crate::typeset::markdown::parse_markdown_to_document_mapped(source, "t.md");
+        let map = &mapped.inline_source_maps[0];
+        let target = ProseTarget::find_mapped(
+            source,
+            0..source.len(),
+            ProseContext::Block,
+            1,
+            "bold",
+            2..6,
+            map,
+        )
+        .unwrap();
+        assert_eq!(target.text, 4..8);
+        assert_eq!(target.rewrite(source, "fresh").unwrap(), "A **fresh** Z");
+    }
+
+    #[test]
+    fn mapped_target_keeps_entities_atomic_and_preserves_source_encoding() {
+        let source = "A &amp; B";
+        let mapped = crate::typeset::markdown::parse_markdown_to_document_mapped(source, "t.md");
+        let map = &mapped.inline_source_maps[0];
+        let decoded = map
+            .segments
+            .iter()
+            .find(|segment| {
+                segment.kind == crate::typeset::document_model::InlineSourceKind::Decoded
+            })
+            .unwrap();
+        assert_eq!(decoded.visible, 2..3);
+        assert_eq!(decoded.source.start.get()..decoded.source.end.get(), 2..7);
+        let target = ProseTarget::find_mapped(
+            source,
+            0..source.len(),
+            ProseContext::Block,
+            0,
+            "A & B",
+            0..5,
+            map,
+        )
+        .unwrap();
+        assert_eq!(target.text, 0..source.len());
+        assert_eq!(target.rewrite(source, "A and B").unwrap(), "A and B");
     }
 
     #[test]
@@ -663,5 +1483,14 @@ mod tests {
         };
         assert_eq!(rows[0][0].inlines, [Inline::Text("A | B".into())]);
         assert_eq!(rows[0][1].inlines, [Inline::Text("Keep".into())]);
+    }
+
+    #[test]
+    fn resolves_visible_editable_runs_after_source_reparse() {
+        let source = "A **bold** Z";
+        assert_eq!(
+            ProseTarget::visible_run(source, 0..source.len(), ProseContext::Block, 1),
+            Some(("bold".into(), 2..6))
+        );
     }
 }

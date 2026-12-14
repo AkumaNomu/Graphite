@@ -29,7 +29,8 @@
       "kind": "page",
       "name": "Create",
       "purpose": "Create a new event, marketplace listing, or campus post.",
-      "route": "/create"
+      "route": "/create",
+      "states": ["default"]
     },
     {
       "access": "public",
@@ -65,7 +66,8 @@
       "kind": "page",
       "name": "News",
       "purpose": "Campus news, announcements, and directory updates.",
-      "route": "/news"
+      "route": "/news",
+      "states": ["default"]
     }
   ]
 }

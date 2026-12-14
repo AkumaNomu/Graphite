@@ -94,7 +94,7 @@ pub fn main_window_options(saved: &WindowGeometry) -> WindowOptions {
     WindowOptions {
         window_bounds: Some(window_bounds),
         titlebar: Some(gpui::TitlebarOptions {
-            title: Some("Graphite".into()),
+            title: Some("Graffiti".into()),
             appears_transparent: true,
             traffic_light_position: None,
         }),

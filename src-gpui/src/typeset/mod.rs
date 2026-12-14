@@ -1,5 +1,7 @@
 pub mod code;
 pub mod document_model;
+pub mod editor;
+pub mod editor_element;
 pub mod files;
 pub mod frontmatter;
 pub mod images;
@@ -16,6 +18,7 @@ pub mod playback;
 pub mod plot;
 pub mod prose;
 pub mod reader;
+pub(crate) mod reveal;
 pub mod session;
 pub mod smooth_scroll;
 pub mod standalone;

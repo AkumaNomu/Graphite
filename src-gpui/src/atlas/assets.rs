@@ -1,6 +1,17 @@
+use std::sync::{Arc, OnceLock};
+
 use graphite_core::error::AppError;
 
 pub const MAX_RASTER_DIM: u32 = 2048;
+
+fn system_fontdb() -> &'static Arc<resvg::usvg::fontdb::Database> {
+    static FONTDB: OnceLock<Arc<resvg::usvg::fontdb::Database>> = OnceLock::new();
+    FONTDB.get_or_init(|| {
+        let mut db = resvg::usvg::fontdb::Database::new();
+        db.load_system_fonts();
+        Arc::new(db)
+    })
+}
 
 #[derive(Debug, Clone)]
 pub struct RasterizedAsset {
@@ -17,6 +28,11 @@ pub fn rasterize_safe_svg(
 ) -> Result<RasterizedAsset, AppError> {
     let mut opt = resvg::usvg::Options::default();
     opt.resources_dir = None;
+    opt.fontdb = Arc::clone(system_fontdb());
+    #[cfg(target_os = "windows")]
+    {
+        opt.font_family = "Segoe UI".to_string();
+    }
     let tree =
         resvg::usvg::Tree::from_data(svg_bytes, &opt).map_err(|err| AppError::Application {
             code: "INVALID_SVG",

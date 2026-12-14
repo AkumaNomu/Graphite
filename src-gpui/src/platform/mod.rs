@@ -1,5 +1,4 @@
 pub mod clipboard;
-pub mod cursor;
 pub mod dialogs;
 pub mod hotkey;
 pub mod instance;

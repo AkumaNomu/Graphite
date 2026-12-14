@@ -12,6 +12,8 @@ pub struct TraceStep {
     #[serde(default)]
     pub highlights: Vec<usize>,
     #[serde(default)]
+    pub sorted: Vec<usize>,
+    #[serde(default)]
     pub line_index: Option<usize>,
     #[serde(default)]
     pub variables: Vec<(String, String)>,

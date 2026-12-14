@@ -62,3 +62,42 @@ pub fn is_accepted_document_path(path: &Path) -> bool {
 pub fn canonicalize_for_open(path: &Path) -> PathBuf {
     std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ink_repeated_saves_advance_fingerprint_and_reject_external_writes() {
+        let path = std::env::temp_dir().join(format!("ink-save-{}.mdx", std::process::id()));
+        let mut file = std::fs::File::create_new(&path).unwrap();
+        std::io::Write::write_all(&mut file, b"\xef\xbb\xbfStart\r\n").unwrap();
+        drop(file);
+        let opened = open_text_file(&path).unwrap();
+        let mut fingerprint = opened.fingerprint;
+        let save = |text: &str, fp: &str| {
+            save_text_file(
+                &path,
+                text,
+                Some(fp),
+                opened.line_ending,
+                opened.has_bom,
+                false,
+            )
+        };
+        for text in ["Start!\n", "Start\n", "Star\n"] {
+            fingerprint = save(text, &fingerprint).unwrap().fingerprint;
+            let disk = open_text_file(&path).unwrap();
+            assert_eq!(disk.fingerprint, fingerprint);
+            assert_eq!(disk.content, text);
+        }
+        assert_eq!(std::fs::read(&path).unwrap(), b"\xef\xbb\xbfStar\r\n");
+        std::fs::write(&path, "external").unwrap();
+        assert_eq!(
+            save("local", &fingerprint).unwrap_err().code(),
+            "EXTERNAL_CONFLICT"
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "external");
+        std::fs::remove_file(path).unwrap();
+    }
+}

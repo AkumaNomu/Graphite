@@ -23,5 +23,16 @@
   "id": "profile",
   "kind": "page",
   "name": "Profile",
-  "route": "/profile"
+  "route": "/profile",
+  "states": [
+    "default",
+    {
+      "id": "empty",
+      "name": "Empty"
+    },
+    {
+      "id": "hi",
+      "name": "Hi"
+    }
+  ]
 }

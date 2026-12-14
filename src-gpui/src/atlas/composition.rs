@@ -108,3 +108,37 @@ pub fn remove_composition_element(composition: &[Value], element_id: &str) -> Ve
     }
     next
 }
+
+/// Moves a top-level row to the dropped row's position.
+pub fn move_composition_row(composition: &[Value], from: usize, to: usize) -> Option<Vec<Value>> {
+    if from >= composition.len() || to >= composition.len() || from == to {
+        return None;
+    }
+    let mut next = composition.to_vec();
+    let row = next.remove(from);
+    next.insert(to, row);
+    Some(next)
+}
+
+#[cfg(test)]
+mod drag_tests {
+    use super::*;
+    #[test]
+    fn move_rows_preserves_other_fields_and_order() {
+        let rows = vec![
+            json!({"id":"a", "extra":{"x":1}}),
+            json!({"id":"b"}),
+            json!({"id":"c"}),
+        ];
+        assert_eq!(
+            move_composition_row(&rows, 0, 2).unwrap(),
+            vec![rows[1].clone(), rows[2].clone(), rows[0].clone()]
+        );
+        assert_eq!(
+            move_composition_row(&rows, 2, 0).unwrap(),
+            vec![rows[2].clone(), rows[0].clone(), rows[1].clone()]
+        );
+        assert!(move_composition_row(&rows, 1, 1).is_none());
+        assert!(move_composition_row(&rows, 4, 0).is_none());
+    }
+}

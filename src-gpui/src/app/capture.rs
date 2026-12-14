@@ -81,7 +81,7 @@ pub fn capture_foreground_client_rgba() -> Result<(u32, u32, Vec<u8>), AppError>
         if hwnd.0.is_null() {
             return Err(AppError::Infrastructure {
                 code: "SCREENSHOT_CAPTURE_ERROR",
-                message: "no active Graphite window to capture".to_string(),
+                message: "no active Graffiti window to capture".to_string(),
             });
         }
         let mut rect = RECT::default();

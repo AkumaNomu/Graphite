@@ -235,14 +235,14 @@ fn dispatch_to_ui(
         .map_err(|_| {
             (
                 "UI_UNAVAILABLE".to_string(),
-                "Graphite UI thread is unavailable".to_string(),
+                "Graffiti UI thread is unavailable".to_string(),
             )
         })?;
     wake_ui();
     reply_rx.recv().map_err(|_| {
         (
             "UI_TIMEOUT".to_string(),
-            "Graphite UI did not acknowledge the IPC action".to_string(),
+            "Graffiti UI did not acknowledge the IPC action".to_string(),
         )
     })?
 }
@@ -300,7 +300,7 @@ fn execute_ipc_command(
             let diag = collect_runtime_diagnostics(
                 &state.diagnostics,
                 &AppMetadata {
-                    name: "Graphite".to_string(),
+                    name: "Graffiti".to_string(),
                     version: env!("CARGO_PKG_VERSION").to_string(),
                     tauri_version: "not applicable".to_string(),
                 },

@@ -3,7 +3,7 @@
     {
       "action": {
         "target": {
-          "id": "search",
+          "id": "discover",
           "kind": "page"
         },
         "type": "navigate"

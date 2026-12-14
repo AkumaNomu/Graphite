@@ -3,7 +3,7 @@
     {
       "action": {
         "target": {
-          "id": "notifications",
+          "id": "news",
           "kind": "page"
         },
         "type": "navigate"

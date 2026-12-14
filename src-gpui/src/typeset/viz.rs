@@ -490,16 +490,27 @@ fn build_plot_preset(
         let mut labels = Vec::new();
         let mut values = Vec::new();
         let mut xy_pts = Vec::new();
+        let mut x_header = String::new();
         for (idx, line) in raw_csv.lines().enumerate() {
             let parts: Vec<&str> = line.split(',').map(str::trim).collect();
             if parts.len() >= 2 {
                 if idx == 0 && parts[1].parse::<f64>().is_err() {
+                    x_header = parts[0].to_string();
                     continue;
                 }
                 if let Ok(v) = parts[1].parse::<f64>() {
-                    labels.push(parts[0].to_string());
+                    let raw_label = parts[0];
+                    let display_label = if x_header.eq_ignore_ascii_case("quarter")
+                        && raw_label.chars().all(|c| c.is_ascii_digit())
+                        && !raw_label.is_empty()
+                    {
+                        format!("Q{raw_label}")
+                    } else {
+                        raw_label.to_string()
+                    };
+                    labels.push(display_label);
                     values.push(v);
-                    let x_val = parts[0].parse::<f64>().unwrap_or(xy_pts.len() as f64);
+                    let x_val = raw_label.parse::<f64>().unwrap_or(xy_pts.len() as f64);
                     xy_pts.push((x_val, v));
                 }
             }
@@ -523,7 +534,7 @@ fn build_plot_preset(
     Ok(ParsedVizSpec::Summary {
         title: title.to_string(),
         kind: preset_id.to_string(),
-        description: "Graphite chart preset".to_string(),
+        description: "Graffiti chart preset".to_string(),
     })
 }
 
@@ -549,6 +560,7 @@ fn generate_algorithm_trace(
             label,
             array,
             highlights,
+            sorted: Vec::new(),
             line_index,
             variables,
             graph_states,
@@ -1029,6 +1041,8 @@ fn generate_algorithm_trace(
                 vec![],
             );
             let n = arr.len();
+            let mut sorted_by_step: Vec<(usize, Vec<usize>)> = Vec::new();
+            let mut next_step_idx = 1usize;
             for i in 0..n {
                 let mut swapped = false;
                 for j in 0..n.saturating_sub(1 + i) {
@@ -1044,6 +1058,11 @@ fn generate_algorithm_trace(
                             vec![],
                             vec![],
                         );
+                        if i > 0 {
+                            sorted_by_step
+                                .push((next_step_idx, (n.saturating_sub(i)..n).collect()));
+                        }
+                        next_step_idx += 1;
                     }
                 }
                 if !swapped {
@@ -1051,6 +1070,14 @@ fn generate_algorithm_trace(
                 }
             }
             push("Sorted".into(), arr, vec![], None, vec![], vec![], vec![]);
+            for (idx, sorted) in sorted_by_step {
+                if let Some(step) = steps.get_mut(idx) {
+                    step.sorted = sorted;
+                }
+            }
+            if let Some(last) = steps.last_mut() {
+                last.sorted = (0..n).collect();
+            }
             (steps, code)
         }
     }

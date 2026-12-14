@@ -344,8 +344,8 @@ pub struct VaultBoardPreferences {
 #[serde(rename_all = "lowercase")]
 pub enum VaultPageMode {
     #[default]
-    Structural,
-    Schematic,
+    #[serde(alias = "structural", alias = "schematic")]
+    Normal,
     Compact,
 }
 
@@ -603,6 +603,46 @@ impl VaultService {
             .as_object_mut()
             .ok_or_else(|| AppError::validation("vault manifest must be an object"))?;
         object.insert("entry".into(), Value::String(identity.to_owned()));
+        let intended =
+            serde_json::to_vec_pretty(&manifest).map_err(|err| AppError::Infrastructure {
+                code: "VAULT_SERIALIZE_ERROR",
+                message: format!("failed to serialize vault manifest: {err}"),
+            })?;
+        let parsed: VaultManifest = serde_json::from_slice(&intended)
+            .map_err(|err| AppError::validation(format!("vault manifest is invalid: {err}")))?;
+        validate_manifest(&parsed)?;
+        crate::storage::atomic::write_atomic(&path, &intended)?;
+        vault.manifest = parsed;
+        vault
+            .self_writes
+            .insert(MANIFEST_FILE.into(), stable_fingerprint(&intended));
+        vault.revision = vault.revision.saturating_add(1);
+        Ok(snapshot_of(vault))
+    }
+
+    pub fn set_project_name(&self, handle: &str, name: &str) -> Result<VaultSnapshot, AppError> {
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            return Err(AppError::validation("project name must not be empty"));
+        }
+        let mut active = self
+            .active
+            .lock()
+            .map_err(|_| AppError::internal("vault state is unavailable"))?;
+        let vault = active.as_mut().ok_or_else(|| AppError::Application {
+            code: "NO_OPEN_VAULT",
+            message: "Open a blueprint vault first.".into(),
+        })?;
+        validate_handle(vault, handle)?;
+        let path = vault.root.join(MANIFEST_FILE);
+        let bytes = read_optional_spec_file(&vault.root, &path)?
+            .ok_or_else(|| AppError::validation("vault manifest is missing"))?;
+        let mut manifest: Value = serde_json::from_slice(&bytes)
+            .map_err(|err| AppError::validation(format!("vault manifest is invalid: {err}")))?;
+        let object = manifest
+            .as_object_mut()
+            .ok_or_else(|| AppError::validation("vault manifest must be an object"))?;
+        object.insert("name".into(), Value::String(trimmed.to_owned()));
         let intended =
             serde_json::to_vec_pretty(&manifest).map_err(|err| AppError::Infrastructure {
                 code: "VAULT_SERIALIZE_ERROR",
@@ -1577,15 +1617,29 @@ impl VaultService {
                     message: format!("resource '{identity}' already exists"),
                 });
             }
-            let relative = format!("resources/{kind}/{id}.json");
+            let is_skill_doc = kind == "documentation"
+                && (value.get("category").and_then(Value::as_str) == Some("skill")
+                    || id.starts_with("skill-"));
+            let relative = if kind == "documentation" {
+                if is_skill_doc {
+                    format!("skills/{id}.md")
+                } else {
+                    format!("docs/{id}.md")
+                }
+            } else {
+                format!("resources/{kind}/{id}.json")
+            };
             if !is_safe_relative_path(&relative) {
                 return Err(AppError::validation("new resource path is invalid"));
             }
-            let bytes =
+            let bytes = if kind == "documentation" {
+                serialize_markdown_doc(value).into_bytes()
+            } else {
                 serde_json::to_vec_pretty(value).map_err(|err| AppError::Infrastructure {
                     code: "VAULT_SERIALIZE_ERROR",
                     message: format!("failed to serialize new resource: {err}"),
-                })?;
+                })?
+            };
             let resource = VaultResource {
                 identity,
                 kind: kind.into(),
@@ -2198,13 +2252,29 @@ impl VaultService {
     pub fn create_resource(
         &self,
         handle: &str,
-        value: Value,
+        mut value: Value,
     ) -> Result<VaultCreateResourceResult, AppError> {
         let kind = value
             .get("kind")
             .and_then(Value::as_str)
-            .unwrap_or_default();
-        let id = value.get("id").and_then(Value::as_str).unwrap_or_default();
+            .unwrap_or_default()
+            .to_string();
+        let id = value
+            .get("id")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        if kind == "page"
+            && let Some(obj) = value.as_object_mut()
+        {
+            let has_states = obj
+                .get("states")
+                .and_then(Value::as_array)
+                .is_some_and(|states| !states.is_empty());
+            if !has_states {
+                obj.insert("states".to_string(), serde_json::json!(["default"]));
+            }
+        }
         let identity = format!("{kind}:{id}");
         let result = self.apply_resource_changes_with_writer(
             handle,
@@ -3916,11 +3986,134 @@ fn describe_batch_intent(edits: &[(VaultResource, Value, String)]) -> Result<Str
     })
 }
 
+fn is_markdown_doc_relative_path(relative_path: &str) -> bool {
+    let lower = relative_path.to_ascii_lowercase();
+    lower.ends_with(".md")
+        && (lower.starts_with("docs/")
+            || lower.starts_with("skills/")
+            || lower.starts_with("resources/documentation/"))
+}
+
+fn parse_markdown_doc_value(relative_path: &str, raw: &str) -> Value {
+    let stem = Path::new(relative_path)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("doc");
+    let slug: String = stem
+        .to_ascii_lowercase()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect::<String>()
+        .trim_matches('-')
+        .to_string();
+    let id = if slug.is_empty() {
+        "doc".to_string()
+    } else {
+        slug
+    };
+    let heading = raw.lines().find_map(|line| {
+        let trimmed = line.trim();
+        trimmed
+            .strip_prefix("# ")
+            .map(str::trim)
+            .filter(|title| !title.is_empty())
+            .map(str::to_string)
+    });
+    let name = heading.unwrap_or_else(|| {
+        stem.split(['-', '_'])
+            .filter(|part| !part.is_empty())
+            .map(|part| {
+                let mut chars = part.chars();
+                match chars.next() {
+                    Some(first) => format!("{}{}", first.to_uppercase(), chars.as_str()),
+                    None => String::new(),
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
+    });
+    let name = if name.trim().is_empty() {
+        id.clone()
+    } else {
+        name
+    };
+    let mut map = serde_json::Map::new();
+    map.insert("kind".into(), Value::String("documentation".into()));
+    map.insert("id".into(), Value::String(id));
+    map.insert("name".into(), Value::String(name));
+    if relative_path.to_ascii_lowercase().starts_with("skills/") {
+        map.insert("category".into(), Value::String("skill".into()));
+    }
+    map.insert("content".into(), Value::String(raw.to_string()));
+    Value::Object(map)
+}
+
+fn serialize_markdown_doc(value: &Value) -> String {
+    if let Some(content) = value
+        .get("content")
+        .or_else(|| value.get("markdown"))
+        .and_then(Value::as_str)
+        && !content.trim().is_empty()
+    {
+        return content.to_string();
+    }
+    let name = value
+        .get("name")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| value.get("id").and_then(Value::as_str))
+        .unwrap_or("Document");
+    format!("# {name}\n\n")
+}
+
+fn replace_markdown_h1(raw: &str, new_title: &str) -> String {
+    let mut replaced = false;
+    let mut out = String::with_capacity(raw.len() + new_title.len() + 8);
+    for line in raw.split_inclusive('\n') {
+        let trimmed = line.trim();
+        if !replaced && trimmed.starts_with("# ") {
+            out.push_str("# ");
+            out.push_str(new_title.trim());
+            if line.ends_with("\r\n") {
+                out.push_str("\r\n");
+            } else if line.ends_with('\n') {
+                out.push('\n');
+            }
+            replaced = true;
+        } else {
+            out.push_str(line);
+        }
+    }
+    if replaced {
+        out
+    } else if raw.trim().is_empty() {
+        format!("# {}\n\n", new_title.trim())
+    } else {
+        format!("# {}\n\n{}", new_title.trim(), raw)
+    }
+}
+
 fn patch_source_value(
     indexed: &VaultResource,
     raw: &str,
     patch: &Value,
 ) -> Result<String, AppError> {
+    if indexed.relative_path.to_ascii_lowercase().ends_with(".md") {
+        let mut source = parse_markdown_doc_value(&indexed.relative_path, raw);
+        merge_json(&mut source, patch);
+        validate_mutated_resource(&source, &indexed.identity)?;
+        if let Some(content) = patch
+            .get("content")
+            .or_else(|| patch.get("markdown"))
+            .and_then(Value::as_str)
+        {
+            return Ok(content.to_string());
+        }
+        if let Some(new_name) = patch.get("name").and_then(Value::as_str) {
+            return Ok(replace_markdown_h1(raw, new_name));
+        }
+        return Ok(raw.to_string());
+    }
     let mut source: Value = serde_json::from_str(raw).map_err(|err| AppError::Application {
         code: "RESOURCE_JSON_INVALID",
         message: format!("resource source is invalid JSON: {err}"),
@@ -4234,19 +4427,54 @@ fn normalize_page_fields(value: &mut Value) {
     }
 }
 
+fn page_presentation(value: &Value) -> &str {
+    value
+        .get("presentation")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or("page")
+}
+
+fn is_route_free_presentation(presentation: &str) -> bool {
+    matches!(presentation, "overlay" | "loading")
+}
+
+fn allows_wildcard_route(presentation: &str) -> bool {
+    matches!(presentation, "not-found" | "redirect")
+}
+
+fn is_system_page_presentation(presentation: &str) -> bool {
+    matches!(
+        presentation,
+        "not-found" | "error" | "loading" | "unauthorized" | "maintenance" | "redirect"
+    )
+}
+
+fn canonical_route_key(route: &str) -> &str {
+    let trimmed = route.trim();
+    if trimmed == "*" { "/*" } else { trimmed }
+}
+
 fn validate_page_route(
     value: &Value,
     previous: Option<&Value>,
     resources: &BTreeMap<String, VaultResource>,
     identity: &str,
 ) -> Result<(), AppError> {
+    let presentation = page_presentation(value);
     let route = match value.get("route") {
         None | Some(Value::Null) => "",
         Some(Value::String(route)) => route.trim(),
         Some(_) => return Err(AppError::validation("page route must be a string")),
     };
-    if value.get("presentation").and_then(Value::as_str) == Some("overlay") && !route.is_empty() {
-        return Err(AppError::validation("an overlay cannot have a route"));
+    if is_route_free_presentation(presentation) && !route.is_empty() {
+        let label = if presentation == "loading" {
+            "a loading page"
+        } else {
+            "an overlay"
+        };
+        return Err(AppError::validation(format!("{label} cannot have a route")));
     }
     if route.is_empty() {
         return Ok(());
@@ -4256,10 +4484,32 @@ fn validate_page_route(
         .and_then(Value::as_str)
         .unwrap_or_default()
         .trim();
-    if route == old_route {
+    let old_presentation = previous.map(page_presentation).unwrap_or(presentation);
+    if route == old_route && presentation == old_presentation {
         return Ok(());
     }
-    if !route.starts_with('/')
+    let has_wildcard = route.contains('*');
+    if has_wildcard {
+        if !allows_wildcard_route(presentation) {
+            return Err(AppError::validation(
+                "wildcard routes (* or /*) are only allowed on 404 (not-found) or redirect pages",
+            ));
+        }
+        let valid_wildcard = route == "*"
+            || route == "/*"
+            || (route.starts_with('/')
+                && route.ends_with("/*")
+                && !route[..route.len() - 2].contains('*'));
+        if !valid_wildcard
+            || route.len() > 180
+            || route.chars().any(char::is_whitespace)
+            || route.chars().any(char::is_control)
+        {
+            return Err(AppError::validation(
+                "wildcard route must be *, /*, or /prefix/* with no whitespace or control characters",
+            ));
+        }
+    } else if !route.starts_with('/')
         || route.len() > 180
         || route.chars().any(char::is_whitespace)
         || route.chars().any(char::is_control)
@@ -4268,6 +4518,7 @@ fn validate_page_route(
             "page route must start with / and contain no whitespace or control characters",
         ));
     }
+    let route_key = canonical_route_key(route);
     if resources.values().any(|resource| {
         resource.kind == "page"
             && resource.identity != identity
@@ -4275,7 +4526,7 @@ fn validate_page_route(
                 .value
                 .get("route")
                 .and_then(Value::as_str)
-                .is_some_and(|other| other.trim() == route)
+                .is_some_and(|other| canonical_route_key(other) == route_key)
     }) {
         return Err(AppError::Application {
             code: "DUPLICATE_ROUTE",
@@ -5239,10 +5490,11 @@ pub fn inspect_vault(requested_root: &Path) -> Result<VaultInventory, AppError> 
 }
 
 fn read_vault_manifest(root: &Path) -> Result<VaultManifest, AppError> {
-    let raw = fs::read_to_string(root.join(MANIFEST_FILE)).map_err(|err| AppError::Application {
-        code: "VAULT_MANIFEST_MISSING",
-        message: format!("could not read graphite.json: {err}"),
-    })?;
+    let raw =
+        fs::read_to_string(root.join(MANIFEST_FILE)).map_err(|err| AppError::Application {
+            code: "VAULT_MANIFEST_MISSING",
+            message: format!("could not read graphite.json: {err}"),
+        })?;
     let manifest = serde_json::from_str(&raw).map_err(|err| AppError::Application {
         code: "VAULT_MANIFEST_INVALID",
         message: format!("graphite.json is invalid: {err}"),
@@ -5356,16 +5608,20 @@ fn scan_vault(
                 continue;
             }
         };
-        let value: Value = match serde_json::from_str(&raw) {
-            Ok(value) => value,
-            Err(err) => {
-                diagnostics.push(diagnostic(
-                    "INVALID_JSON",
-                    format!("invalid JSON: {err}"),
-                    relative_path,
-                    None,
-                ));
-                continue;
+        let value: Value = if is_markdown_doc_relative_path(&relative_path) {
+            parse_markdown_doc_value(&relative_path, &raw)
+        } else {
+            match serde_json::from_str(&raw) {
+                Ok(value) => value,
+                Err(err) => {
+                    diagnostics.push(diagnostic(
+                        "INVALID_JSON",
+                        format!("invalid JSON: {err}"),
+                        relative_path,
+                        None,
+                    ));
+                    continue;
+                }
             }
         };
         index_value(
@@ -5443,9 +5699,10 @@ fn scan_changed_files(
         .filter(|path| {
             path.as_str() != BOARD_FILE
                 && path.as_str() != MANIFEST_FILE
-                && Path::new(path)
+                && (Path::new(path)
                     .extension()
                     .is_some_and(|extension| extension == "json")
+                    || is_markdown_doc_relative_path(path))
         })
         .cloned()
         .collect::<BTreeSet<_>>();
@@ -5539,17 +5796,26 @@ fn scan_changed_files(
                 continue;
             }
         };
-        let value: Value = match serde_json::from_str(&raw) {
-            Ok(value) => value,
-            Err(err) => {
-                diagnostics.push(diagnostic(
-                    "INVALID_JSON",
-                    format!("invalid JSON: {err}"),
-                    relative.clone(),
-                    None,
-                ));
-                retain_stale_resources(old_from_file, &mut resources, &mut diagnostics, relative);
-                continue;
+        let value: Value = if is_markdown_doc_relative_path(relative) {
+            parse_markdown_doc_value(relative, &raw)
+        } else {
+            match serde_json::from_str(&raw) {
+                Ok(value) => value,
+                Err(err) => {
+                    diagnostics.push(diagnostic(
+                        "INVALID_JSON",
+                        format!("invalid JSON: {err}"),
+                        relative.clone(),
+                        None,
+                    ));
+                    retain_stale_resources(
+                        old_from_file,
+                        &mut resources,
+                        &mut diagnostics,
+                        relative,
+                    );
+                    continue;
+                }
             }
         };
         let mut file_resources = BTreeMap::new();
@@ -5744,11 +6010,22 @@ fn add_semantic_diagnostics(
                     }
                 }
             }
+            for child in resources.values().filter(|r| r.kind == "page") {
+                let is_state_of_current = child
+                    .value
+                    .get("stateOf")
+                    .and_then(|v| v.get("page"))
+                    .and_then(Value::as_str)
+                    == Some(identity.as_str());
+                if is_state_of_current && reachable.insert(child.identity.clone()) {
+                    pending.push(child.identity.clone());
+                }
+            }
         }
-        for page in resources
-            .values()
-            .filter(|resource| resource.kind == "page")
-        {
+        for page in resources.values().filter(|resource| {
+            resource.kind == "page"
+                && !is_system_page_presentation(page_presentation(&resource.value))
+        }) {
             if !reachable.contains(&page.identity) {
                 diagnostics.push(diagnostic(
                     "UNREACHABLE_PAGE",
@@ -5763,7 +6040,15 @@ fn add_semantic_diagnostics(
         }
     }
     for resource in resources.values() {
+        let is_state_of_existing_page = resource.kind == "page"
+            && resource
+                .value
+                .get("stateOf")
+                .and_then(|v| v.get("page"))
+                .and_then(Value::as_str)
+                .is_some_and(|parent| resources.contains_key(parent));
         if manifest_entry.as_deref() != Some(resource.identity.as_str())
+            && !is_state_of_existing_page
             && reverse.get(&resource.identity).copied().unwrap_or_default() == 0
         {
             diagnostics.push(diagnostic(
@@ -7121,7 +7406,7 @@ fn collect_json_files(
             && path != root.join(MANIFEST_FILE)
             && path
                 .extension()
-                .is_some_and(|extension| extension == "json")
+                .is_some_and(|extension| extension == "json" || extension == "md")
         {
             let canonical = path
                 .canonicalize()
@@ -7138,6 +7423,11 @@ fn collect_json_files(
                 .and_then(Path::to_str)
                 .unwrap_or_default()
                 .replace('\\', "/");
+            if path.extension().is_some_and(|extension| extension == "md")
+                && !is_markdown_doc_relative_path(&relative)
+            {
+                continue;
+            }
             output.push((canonical, relative));
         }
     }
@@ -7415,7 +7705,8 @@ mod tests {
 
     #[test]
     fn opens_representative_sample_vault_from_ordinary_files() {
-        let source = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/blueprint-vault");
+        let source =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/blueprint-vault");
         let root = temp_dir("sample_open");
         copy_directory_tree(&source, &root).unwrap();
         let editor_state = root.join(".graphite");
@@ -7447,7 +7738,8 @@ mod tests {
 
     #[test]
     fn copied_vault_rebuilds_resources_and_graph_after_editor_state_is_removed() {
-        let source = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/blueprint-vault");
+        let source =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/blueprint-vault");
         let root = temp_dir("portable_copy");
         copy_directory_tree(&source, &root).unwrap();
         let service = VaultService::default();
@@ -7806,6 +8098,138 @@ mod tests {
                 .iter()
                 .any(|item| item.relative_path == BOARD_FILE)
         );
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn special_page_types_enforce_route_rules_and_exempt_unreachable_diagnostics() {
+        let root = temp_dir("special_page_route_rules");
+        let service = VaultService::default();
+        let opened = service.initialize_vault(&root, manifest()).unwrap();
+        let _home = service
+            .create_resource(
+                &opened.handle,
+                serde_json::json!({
+                    "kind": "page", "id": "home", "name": "Home", "route": "/"
+                }),
+            )
+            .unwrap();
+
+        // Standard pages reject wildcards.
+        assert!(
+            service
+                .create_resource(
+                    &opened.handle,
+                    serde_json::json!({
+                        "kind": "page", "id": "wild-std", "name": "Bad Wild", "route": "/*"
+                    }),
+                )
+                .is_err()
+        );
+
+        // 404 (not-found) accepts wildcard fallback /* and rejects duplicate catch-all (*).
+        let not_found = service
+            .create_resource(
+                &opened.handle,
+                serde_json::json!({
+                    "kind": "page",
+                    "id": "not-found",
+                    "name": "404 Not Found",
+                    "presentation": "not-found",
+                    "route": "/*"
+                }),
+            )
+            .unwrap();
+        assert!(
+            !not_found
+                .snapshot
+                .diagnostics
+                .iter()
+                .any(|d| d.code == "UNREACHABLE_PAGE"
+                    && d.resource_identity.as_deref() == Some("page:not-found"))
+        );
+        assert!(
+            service
+                .create_resource(
+                    &opened.handle,
+                    serde_json::json!({
+                        "kind": "page",
+                        "id": "not-found-2",
+                        "name": "Duplicate Catch-all",
+                        "presentation": "not-found",
+                        "route": "*"
+                    }),
+                )
+                .is_err()
+        );
+
+        // Redirect accepts prefixed wildcard /old/*.
+        assert!(
+            service
+                .create_resource(
+                    &opened.handle,
+                    serde_json::json!({
+                        "kind": "page",
+                        "id": "legacy-redirect",
+                        "name": "Legacy Redirect",
+                        "presentation": "redirect",
+                        "route": "/old/*"
+                    }),
+                )
+                .is_ok()
+        );
+
+        // Loading page is route-free.
+        assert!(
+            service
+                .create_resource(
+                    &opened.handle,
+                    serde_json::json!({
+                        "kind": "page",
+                        "id": "bad-loading",
+                        "name": "Bad Loading",
+                        "presentation": "loading",
+                        "route": "/loading"
+                    }),
+                )
+                .is_err()
+        );
+        let loading = service
+            .create_resource(
+                &opened.handle,
+                serde_json::json!({
+                    "kind": "page",
+                    "id": "loading-shell",
+                    "name": "Loading",
+                    "presentation": "loading"
+                }),
+            )
+            .unwrap();
+        assert!(
+            !loading
+                .snapshot
+                .diagnostics
+                .iter()
+                .any(|d| d.code == "UNREACHABLE_PAGE"
+                    && d.resource_identity.as_deref() == Some("page:loading-shell"))
+        );
+
+        // Error page accepts optional route or route-free.
+        assert!(
+            service
+                .create_resource(
+                    &opened.handle,
+                    serde_json::json!({
+                        "kind": "page",
+                        "id": "server-error",
+                        "name": "Error 500",
+                        "presentation": "error",
+                        "route": "/500"
+                    }),
+                )
+                .is_ok()
+        );
+
         let _ = fs::remove_dir_all(root);
     }
 
@@ -10464,6 +10888,132 @@ mod tests {
             snapshot.diagnostics
         );
         service.close_vault(&snapshot.handle).unwrap();
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn documentation_resources_are_stored_indexed_and_patched_as_markdown_files() {
+        let root = temp_dir("markdown_docs");
+        fs::write(
+            root.join(MANIFEST_FILE),
+            serde_json::to_vec(&manifest()).unwrap(),
+        )
+        .unwrap();
+        let service = VaultService::default();
+        let opened = service.open_vault(&root).unwrap();
+
+        let created_doc = service
+            .create_resource(
+                &opened.handle,
+                serde_json::json!({
+                    "kind": "documentation",
+                    "id": "architecture-guide",
+                    "name": "Architecture Guide",
+                    "content": "# Architecture Guide\n\nSystem notes.\n"
+                }),
+            )
+            .unwrap();
+        let created_doc_res = created_doc
+            .snapshot
+            .resources
+            .iter()
+            .find(|r| r.identity == "documentation:architecture-guide")
+            .unwrap();
+        assert_eq!(created_doc_res.relative_path, "docs/architecture-guide.md");
+        assert!(root.join("docs/architecture-guide.md").exists());
+        assert_eq!(
+            fs::read_to_string(root.join("docs/architecture-guide.md")).unwrap(),
+            "# Architecture Guide\n\nSystem notes.\n"
+        );
+
+        let created_skill = service
+            .create_resource(
+                &opened.handle,
+                serde_json::json!({
+                    "kind": "documentation",
+                    "id": "release-checklist",
+                    "name": "Release Checklist",
+                    "category": "skill",
+                    "content": "# Release Checklist\n\nVerify tests.\n"
+                }),
+            )
+            .unwrap();
+        let created_skill_res = created_skill
+            .snapshot
+            .resources
+            .iter()
+            .find(|r| r.identity == "documentation:release-checklist")
+            .unwrap();
+        assert_eq!(
+            created_skill_res.relative_path,
+            "skills/release-checklist.md"
+        );
+        assert!(root.join("skills/release-checklist.md").exists());
+
+        let doc_res = created_skill
+            .snapshot
+            .resources
+            .iter()
+            .find(|r| r.identity == "documentation:architecture-guide")
+            .unwrap();
+        let renamed = service
+            .apply_resource_patch(
+                &opened.handle,
+                "documentation:architecture-guide",
+                &doc_res.fingerprint,
+                serde_json::json!({ "name": "Core Architecture" }),
+            )
+            .unwrap();
+        assert_eq!(
+            fs::read_to_string(root.join("docs/architecture-guide.md")).unwrap(),
+            "# Core Architecture\n\nSystem notes.\n"
+        );
+
+        let updated_res = renamed
+            .snapshot
+            .resources
+            .iter()
+            .find(|r| r.identity == "documentation:architecture-guide")
+            .unwrap();
+        assert_eq!(updated_res.name, "Core Architecture");
+
+        service
+            .apply_resource_patch(
+                &opened.handle,
+                "documentation:architecture-guide",
+                &updated_res.fingerprint,
+                serde_json::json!({ "content": "# Core Architecture\n\nUpdated body.\n" }),
+            )
+            .unwrap();
+        assert_eq!(
+            fs::read_to_string(root.join("docs/architecture-guide.md")).unwrap(),
+            "# Core Architecture\n\nUpdated body.\n"
+        );
+
+        service.close_vault(&opened.handle).unwrap();
+        let reopened = service.open_vault(&root).unwrap();
+        let indexed_doc = reopened
+            .resources
+            .iter()
+            .find(|r| r.identity == "documentation:architecture-guide")
+            .unwrap();
+        assert_eq!(indexed_doc.relative_path, "docs/architecture-guide.md");
+        assert_eq!(indexed_doc.name, "Core Architecture");
+        assert_eq!(
+            indexed_doc.value.get("content").and_then(Value::as_str),
+            Some("# Core Architecture\n\nUpdated body.\n")
+        );
+        let indexed_skill = reopened
+            .resources
+            .iter()
+            .find(|r| r.identity == "documentation:release-checklist")
+            .unwrap();
+        assert_eq!(indexed_skill.relative_path, "skills/release-checklist.md");
+        assert_eq!(
+            indexed_skill.value.get("category").and_then(Value::as_str),
+            Some("skill")
+        );
+        service.close_vault(&reopened.handle).unwrap();
         let _ = fs::remove_dir_all(root);
     }
 }

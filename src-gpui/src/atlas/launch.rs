@@ -5,13 +5,23 @@ use gpui::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::app::theme::{GraphiteTheme, scale_px};
-use crate::ui::brand::{render_ambient_spotlight, render_graphite_isometric_lockup};
+use crate::app::theme::{GraphiteTheme, display_font_family, scale_px};
+use crate::ui::brand::render_trace_icon;
 use crate::ui::controls::{error_banner, icon_button};
 use crate::ui::icons::{IconKind, render_icon};
-use crate::ui::text_input::{TextInput, render_input_box};
+use crate::ui::text_input::TextInput;
 
 const MAX_RECENT_VAULTS: usize = 10;
+
+fn clean_vault_path(raw: &str) -> String {
+    if let Some(unc) = raw.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{unc}")
+    } else if let Some(stripped) = raw.strip_prefix(r"\\?\") {
+        stripped.to_string()
+    } else {
+        raw.to_string()
+    }
+}
 
 fn display_vault_name(name: &str) -> String {
     if name.eq_ignore_ascii_case("Polebook") {
@@ -87,7 +97,7 @@ pub fn load_recent_vaults(store_path: &std::path::Path) -> Vec<RecentVault> {
         if !path.is_dir() {
             continue;
         }
-        vault.path = path.to_string_lossy().into_owned();
+        vault.path = clean_vault_path(&path.to_string_lossy());
         let manifest_name = std::fs::read_to_string(path.join("graphite.json"))
             .ok()
             .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
@@ -125,7 +135,7 @@ pub fn rename_vault_manifest(path: &str, name: &str) -> Result<String, String> {
     let typed: graphite_core::vault::VaultManifest =
         serde_json::from_value(manifest.clone()).map_err(|error| error.to_string())?;
     if typed.format != "graphite.blueprint" || typed.version != 1 || typed.id.trim().is_empty() {
-        return Err("This folder does not contain a valid Graphite vault manifest.".into());
+        return Err("This folder does not contain a valid Graffiti vault manifest.".into());
     }
     manifest
         .as_object_mut()
@@ -143,9 +153,9 @@ pub fn remember_recent_vault(
     name: &str,
 ) -> Result<Vec<RecentVault>, String> {
     let path = std::fs::canonicalize(path).map_err(|error| error.to_string())?;
-    let path = path.to_string_lossy().into_owned();
+    let path = clean_vault_path(&path.to_string_lossy());
     let mut vaults = load_recent_vaults(store_path);
-    vaults.retain(|vault| vault.path != path);
+    vaults.retain(|vault| clean_vault_path(&vault.path) != path);
     vaults.insert(
         0,
         RecentVault {
@@ -163,7 +173,8 @@ pub fn forget_recent_vault(
     path: &str,
 ) -> Result<Vec<RecentVault>, String> {
     let mut vaults = load_recent_vaults(store_path);
-    vaults.retain(|vault| vault.path != path);
+    let target = clean_vault_path(path);
+    vaults.retain(|vault| clean_vault_path(&vault.path) != target);
     write_recent_vaults(store_path, &vaults)?;
     Ok(vaults)
 }
@@ -215,16 +226,21 @@ pub fn render_launch_screen(
                 .id(format!("recent-name-input-{}", vault.path))
                 .flex_1()
                 .min_w_0()
-                .child(render_input_box(rename_input, theme))
+                .text_color(theme.text_primary)
+                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                    cx.stop_propagation();
+                })
+                .child(rename_input.clone())
                 .into_any_element()
         } else {
             div()
                 .id(format!("recent-name-{}", vault.path))
                 .flex_1()
                 .min_w_0()
-                .text_size(scale_px(15.0, ui_scale))
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
                 .text_color(theme.text_primary)
-                .font_weight(gpui::FontWeight::SEMIBOLD)
                 .child(vault.name.clone())
                 .into_any_element()
         };
@@ -302,7 +318,7 @@ pub fn render_launch_screen(
             .text_ellipsis()
             .text_size(scale_px(10.5, ui_scale))
             .text_color(theme.text_muted)
-            .child(vault.path.clone());
+            .child(clean_vault_path(&vault.path));
         let name_area = if is_renaming {
             div()
                 .flex_1()
@@ -331,14 +347,11 @@ pub fn render_launch_screen(
             .items_center()
             .justify_between()
             .gap(scale_px(8.0, ui_scale))
-            .px(scale_px(10.0, ui_scale))
-            .py(scale_px(8.0, ui_scale))
-            .rounded(px(6.0))
+            .px(scale_px(8.0, ui_scale))
+            .py(scale_px(5.0, ui_scale))
+            .rounded(px(4.0))
             .cursor_pointer()
-            .bg(theme.bg_surface)
-            .border_1()
-            .border_color(theme.border_subtle)
-            .hover(|s| s.border_color(theme.border_strong).bg(theme.bg_elevated))
+            .hover(|s| s.bg(theme.bg_subtle))
             .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                 if !loading && !is_renaming {
                     open_name(name_path.clone(), window, cx);
@@ -395,52 +408,67 @@ pub fn render_launch_screen(
         .relative()
         .bg(theme.bg_canvas)
         .child(crate::ui::background::dotted_background(theme.bg_canvas))
-        .child(render_ambient_spotlight())
-        .flex()
-        .items_center()
-        .justify_center()
-        .p(scale_px(24.0, ui_scale))
         .child(
             div()
-                .w(px(560.0))
+                .size_full()
                 .flex()
                 .flex_col()
-                .gap(scale_px(18.0, ui_scale))
-                .child(div().w_full().flex().justify_center().child(
-                    render_graphite_isometric_lockup(scale_px(108.0, ui_scale), theme.text_primary),
-                ))
+                .items_center()
+                .justify_center()
+                .gap(scale_px(12.0, ui_scale))
+                .child(render_trace_icon(scale_px(56.0, ui_scale)))
+                .child(
+                    div()
+                        .font_family(display_font_family())
+                        .text_size(scale_px(18.0, ui_scale))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(theme.text_primary)
+                        .child("Trace"),
+                )
+                .child(
+                    div()
+                        .text_size(scale_px(13.0, ui_scale))
+                        .text_color(theme.text_secondary)
+                        .child("Open or create a blueprint vault."),
+                )
                 .when_some(error, |el, msg| {
-                    el.child(error_banner("Could not open vault", msg, theme, ui_scale))
+                    el.child(div().w(px(420.0)).child(error_banner(
+                        "Could not open vault",
+                        msg,
+                        theme,
+                        ui_scale,
+                    )))
                 })
                 .when_some(rename_error, |el, msg| {
-                    el.child(error_banner("Could not rename vault", msg, theme, ui_scale))
-                })
-                .when(recent_vaults.is_empty(), |el| {
-                    el.child(
-                        div()
-                            .py(scale_px(12.0, ui_scale))
-                            .text_size(scale_px(12.0, ui_scale))
-                            .text_color(theme.text_muted)
-                            .child("No recent vaults."),
-                    )
+                    el.child(div().w(px(420.0)).child(error_banner(
+                        "Could not rename vault",
+                        msg,
+                        theme,
+                        ui_scale,
+                    )))
                 })
                 .when(!recent_vaults.is_empty(), |el| {
                     el.child(
                         div()
                             .id("recent-vault-list")
+                            .w(px(420.0))
+                            .p(scale_px(10.0, ui_scale))
+                            .rounded(px(6.0))
+                            .border_1()
+                            .border_color(theme.border_subtle)
+                            .bg(theme.bg_surface)
                             .flex()
                             .flex_col()
-                            .gap(scale_px(8.0, ui_scale))
+                            .gap(px(4.0))
                             .children(recent_rows),
                     )
                 })
                 .child(
                     div()
                         .flex()
-                        .w_full()
+                        .items_center()
                         .justify_center()
                         .gap(scale_px(10.0, ui_scale))
-                        .pt(scale_px(14.0, ui_scale))
                         .child(open_button)
                         .child(new_button),
                 ),

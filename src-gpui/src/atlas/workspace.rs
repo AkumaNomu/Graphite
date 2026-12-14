@@ -10,13 +10,14 @@ use graphite_core::vault::{
     VaultStagedOperationReview,
 };
 
-use crate::atlas::arrange::{ArrangementJobResult, compute_grid_arrangement};
+use crate::atlas::arrange::{ArrangementJobResult, compute_board_arrangement};
 use crate::atlas::assets::rasterize_safe_svg;
 use crate::atlas::board::BoardScene;
 use crate::atlas::component_editor::{ComponentEditorTab, validate_component_extraction};
 use crate::atlas::composition::{
     add_composition_element, remove_composition_element, reorder_composition_element,
 };
+use crate::atlas::diagnostics::DiagnosticSeverity;
 use crate::atlas::frames::would_create_frame_cycle;
 use crate::atlas::gestures::ActiveGesture;
 use crate::atlas::launch::{
@@ -27,10 +28,12 @@ use crate::atlas::navigation::RailMode;
 use crate::atlas::page_editor::build_inline_edit_patch;
 use crate::atlas::palette::{PaletteEntry, PaletteEntryKind, build_palette_entries};
 use crate::atlas::presentation::AtlasLens;
-use crate::atlas::projection::{ProjectedGraph, project_graph};
+use crate::atlas::projection::{ProjectedGraph, project_graph_with_viewport};
 use crate::atlas::recovery::merge_resource_values;
 use crate::atlas::service::AtlasVaultService;
-use crate::atlas::session::{AtlasScope, AtlasSessionController, PageDisplayMode};
+use crate::atlas::session::{
+    AtlasScope, AtlasSessionController, PageDisplayMode, TraceViewportMode,
+};
 use crate::atlas::skills::{SkillPreview, is_skill_resource, skill_content, skill_content_field};
 use crate::atlas::viewport::Viewport;
 use crate::platform::dialogs::{DialogOutcome, pick_folder, pick_open_file};
@@ -87,6 +90,8 @@ struct DragScene {
 
 #[derive(Clone)]
 pub struct InlineResourceEdit {
+    pub rail: bool,
+    initial: String,
     pub identity: String,
     pub field: String,
     fingerprint: String,
@@ -152,6 +157,12 @@ mod tests {
     }
 }
 
+#[derive(Debug, Clone)]
+pub enum PendingInkOpen {
+    File(PathBuf),
+    Markdown { title: String, content: String },
+}
+
 pub struct AtlasWorkspace {
     pub state: Arc<AppState>,
     pub service: AtlasVaultService,
@@ -162,6 +173,7 @@ pub struct AtlasWorkspace {
     pub session: AtlasSessionController,
     pub viewport: Viewport,
     pub lens: AtlasLens,
+    pub lens_menu_open: bool,
     pub board_preferences: VaultBoardPreferences,
     pub rail_open: bool,
     pub rail_pinned: bool,
@@ -169,16 +181,20 @@ pub struct AtlasWorkspace {
     pub rail_mode: RailMode,
     pub rail_settings_open: bool,
     pub inspector_open: bool,
+    pub inspector_progress: f32,
+    pub last_inspected_identity: Option<String>,
     pub palette_open: bool,
     pub zoom_presets_open: bool,
     pub palette_index: usize,
     pub selected: HashSet<String>,
     pub hovered_identity: Option<String>,
+    pub component_drop_target: Option<String>,
     pub gesture: ActiveGesture,
     pub pan_tool: bool,
     pub connect_tool: bool,
     temporary_pan_previous: Option<(bool, bool)>,
     pub minimap_layout: Arc<Mutex<Option<crate::atlas::canvas_element::MinimapLayout>>>,
+    pub offscreen_chips: Arc<Mutex<Vec<crate::atlas::canvas_element::OffscreenEdgeChip>>>,
     pub canvas_origin: Arc<Mutex<(f32, f32)>>,
     pub inline_edit: Option<InlineResourceEdit>,
     pub inline_edit_input: Entity<TextInput>,
@@ -196,6 +212,18 @@ pub struct AtlasWorkspace {
     pub rail_search: Entity<TextInput>,
     pub component_picker_open: bool,
     pub component_picker_search: Entity<TextInput>,
+    pub font_picker_open: bool,
+    pub font_picker_search: Entity<TextInput>,
+    pub cached_system_fonts: Vec<String>,
+    pub entry_picker_open: bool,
+    pub entry_picker_search: Entity<TextInput>,
+    pub project_path_copied: bool,
+    pub variant_presets_open: bool,
+    pub parent_page_picker_open: bool,
+    pub trigger_picker_open: bool,
+    pub access_picker_open: bool,
+    pub color_format_mode: u8,
+    pub color_copied: bool,
     pub palette_search: Entity<TextInput>,
     pub component_tab: ComponentEditorTab,
     pub board_revision: u64,
@@ -204,6 +232,7 @@ pub struct AtlasWorkspace {
     pub viewport_height: f32,
     pub scope: AtlasScope,
     pub page_display_mode: PageDisplayMode,
+    pub viewport_mode: TraceViewportMode,
     pub focus_subgraph: bool,
     pub init_preview: Option<VaultInitPreview>,
     pub init_name_input: Entity<TextInput>,
@@ -211,7 +240,12 @@ pub struct AtlasWorkspace {
     pub error_modal_open: bool,
     pub quick_create_open: bool,
     pub quick_create_kind: String,
+    pub quick_create_page_type: String,
+    pub quick_create_board_pos: Option<(f64, f64)>,
+    pub quick_create_token_type: String,
     pub quick_create_name: Entity<TextInput>,
+    pub quick_create_value: Entity<TextInput>,
+    pub quick_create_seed_theme: bool,
     pub quick_create_error: Option<String>,
     pub delete_confirm_identity: Option<String>,
     pub port_picker_source: Option<(String, String)>,
@@ -224,12 +258,16 @@ pub struct AtlasWorkspace {
     pub asset_previews: HashMap<String, CachedAssetPreview>,
     pub rail_kind_filter: Option<String>,
     pub collapsed_rail_groups: HashSet<String>,
+    pub diag_severity_filter: Option<DiagnosticSeverity>,
+    pub collapsed_diag_groups: HashSet<String>,
+    pub dismissed_diagnostics: HashSet<String>,
     pub skill_editor_mode: SkillEditorMode,
     pub skill_editor_input: Entity<TextInput>,
     pub skill_editor_identity: Option<String>,
     pub skill_editor_base: Option<graphite_core::vault::VaultResource>,
     pub skill_preview: SkillPreview,
     pub skill_prose: Option<ProseDraft>,
+    pub pending_open_in_ink: Option<PendingInkOpen>,
     pub settings_manifest_name: Entity<TextInput>,
     pub settings_manifest_entry: Entity<TextInput>,
     pub saved_layout: Option<VaultCanvasLayout>,
@@ -262,6 +300,9 @@ impl AtlasWorkspace {
         });
         let init_name_input = cx.new(|cx| TextInput::new(cx, "Vault name"));
         let quick_create_name = cx.new(|cx| TextInput::new(cx, "Resource name"));
+        let quick_create_value = cx.new(|cx| TextInput::new(cx, "e.g. 200ms, 1.5, 1280px"));
+        let font_picker_search = cx.new(|cx| TextInput::new(cx, "Search fonts…"));
+        let entry_picker_search = cx.new(|cx| TextInput::new(cx, "Search pages…"));
         let port_picker_new_name = cx.new(|cx| TextInput::new(cx, "New page name"));
         let skill_editor_input = cx.new(|cx| {
             let mut input = TextInput::new(cx, "Markdown skill instructions…");
@@ -283,7 +324,8 @@ impl AtlasWorkspace {
             board_busy: false,
             session: AtlasSessionController::default(),
             viewport: Viewport::default(),
-            lens: AtlasLens::Pages,
+            lens: AtlasLens::All,
+            lens_menu_open: false,
             board_preferences: VaultBoardPreferences::default(),
             rail_open: true,
             rail_pinned: true,
@@ -291,16 +333,20 @@ impl AtlasWorkspace {
             rail_mode: RailMode::Resources,
             rail_settings_open: false,
             inspector_open: false,
+            inspector_progress: 0.0,
+            last_inspected_identity: None,
             palette_open: false,
             zoom_presets_open: false,
             palette_index: 0,
             selected: HashSet::new(),
             hovered_identity: None,
+            component_drop_target: None,
             gesture: ActiveGesture::None,
             pan_tool: false,
             connect_tool: false,
             temporary_pan_previous: None,
             minimap_layout: Arc::new(Mutex::new(None)),
+            offscreen_chips: Arc::new(Mutex::new(Vec::new())),
             canvas_origin: Arc::new(Mutex::new((0.0, 0.0))),
             inline_edit: None,
             inline_edit_input,
@@ -318,6 +364,18 @@ impl AtlasWorkspace {
             rail_search,
             component_picker_open: false,
             component_picker_search,
+            font_picker_open: false,
+            font_picker_search,
+            cached_system_fonts: Vec::new(),
+            entry_picker_open: false,
+            entry_picker_search,
+            project_path_copied: false,
+            variant_presets_open: false,
+            parent_page_picker_open: false,
+            trigger_picker_open: false,
+            access_picker_open: false,
+            color_format_mode: 0,
+            color_copied: false,
             palette_search,
             component_tab: ComponentEditorTab::Overview,
             board_revision: 0,
@@ -325,7 +383,8 @@ impl AtlasWorkspace {
             viewport_width: 960.0,
             viewport_height: 640.0,
             scope: AtlasScope::Board,
-            page_display_mode: PageDisplayMode::Structural,
+            page_display_mode: PageDisplayMode::default(),
+            viewport_mode: TraceViewportMode::default(),
             focus_subgraph: false,
             init_preview: None,
             init_name_input,
@@ -333,7 +392,12 @@ impl AtlasWorkspace {
             error_modal_open: false,
             quick_create_open: false,
             quick_create_kind: "page".to_string(),
+            quick_create_page_type: "page".to_string(),
+            quick_create_board_pos: None,
+            quick_create_token_type: "color".to_string(),
             quick_create_name,
+            quick_create_value,
+            quick_create_seed_theme: true,
             quick_create_error: None,
             delete_confirm_identity: None,
             port_picker_source: None,
@@ -346,12 +410,16 @@ impl AtlasWorkspace {
             asset_previews: HashMap::new(),
             rail_kind_filter: None,
             collapsed_rail_groups: HashSet::new(),
+            diag_severity_filter: None,
+            collapsed_diag_groups: HashSet::new(),
+            dismissed_diagnostics: HashSet::new(),
             skill_editor_mode: SkillEditorMode::default(),
             skill_editor_input,
             skill_editor_identity: None,
             skill_editor_base: None,
             skill_preview: SkillPreview::default(),
             skill_prose: None,
+            pending_open_in_ink: None,
             settings_manifest_name,
             settings_manifest_entry,
             saved_layout: None,
@@ -369,9 +437,22 @@ impl AtlasWorkspace {
             cx.notify();
         })
         .detach();
+        cx.observe(&ws.inline_edit_input, |_, _, cx| cx.notify())
+            .detach();
         cx.observe(&ws.component_picker_search, |_, _, cx| cx.notify())
             .detach();
-        cx.observe(&ws.skill_editor_input, |_, _, cx| cx.notify()).detach();
+        cx.observe(&ws.skill_editor_input, |_, _, cx| cx.notify())
+            .detach();
+        cx.observe(&ws.settings_manifest_name, |_, _, cx| cx.notify())
+            .detach();
+        let rename_owner = cx.entity().clone();
+        ws.settings_manifest_name.update(cx, |input, _| {
+            input.on_submit = Some(Box::new(move |_, _, cx| {
+                rename_owner.update(cx, |this, cx| {
+                    this.save_project_name(cx);
+                });
+            }));
+        });
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor()
@@ -530,6 +611,12 @@ impl AtlasWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.inline_edit.is_some() {
+            self.save_resource_edit(cx);
+            if self.inline_edit.is_some() {
+                return;
+            }
+        }
         let Some(resource) = self.snapshot.as_ref().and_then(|snapshot| {
             snapshot
                 .resources
@@ -547,6 +634,8 @@ impl AtlasWorkspace {
             input.set_text(initial, cx);
         });
         self.inline_edit = Some(InlineResourceEdit {
+            rail: false,
+            initial: initial.to_owned(),
             identity: identity.to_string(),
             field: field.to_string(),
             fingerprint: resource.fingerprint.clone(),
@@ -559,10 +648,6 @@ impl AtlasWorkspace {
     }
 
     pub fn save_resource_edit(&mut self, cx: &mut Context<Self>) {
-        if self.scope == AtlasScope::Skills {
-            self.save_skill_content(cx);
-            return;
-        }
         let Some(edit) = self.inline_edit.clone() else {
             return;
         };
@@ -571,6 +656,10 @@ impl AtlasWorkspace {
         };
         let handle = snapshot.handle.clone();
         let text = self.inline_edit_input.read(cx).text().to_string();
+        if text == edit.initial {
+            self.cancel_inline_edit(cx);
+            return;
+        }
         let patch = match build_inline_edit_patch(&edit.base, &edit.field, &text) {
             Ok(patch) => patch,
             Err(error) => {
@@ -610,47 +699,70 @@ impl AtlasWorkspace {
         cx.notify();
     }
     pub fn add_component_to_page(&mut self, component_identity: &str, cx: &mut Context<Self>) {
-        let Some(snapshot) = self.snapshot.as_ref() else {
-            return;
-        };
-        let Some(page_identity) = self
+        let Some(target_identity) = self
             .selected
             .iter()
-            .find(|id| id.starts_with("page:"))
+            .find(|id| id.starts_with("page:") || id.starts_with("component:"))
             .cloned()
         else {
             return;
         };
-        let Some(page) = snapshot
-            .resources
-            .iter()
-            .find(|r| r.identity == page_identity && r.kind == "page")
-        else {
+        if target_identity == component_identity {
             return;
+        }
+        self.add_component_to_specific_page(&target_identity, component_identity, cx);
+    }
+
+    pub fn add_component_to_specific_page(
+        &mut self,
+        page_identity: &str,
+        component_identity: &str,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if page_identity == component_identity {
+            return false;
+        }
+        let Some(snapshot) = self.snapshot.as_ref() else {
+            return false;
+        };
+        let Some(page) = snapshot.resources.iter().find(|r| {
+            r.identity == page_identity && matches!(r.kind.as_str(), "page" | "component")
+        }) else {
+            return false;
         };
         let Some(component) = snapshot
             .resources
             .iter()
             .find(|r| r.identity == component_identity && r.kind == "component")
         else {
-            return;
+            return false;
+        };
+        let key = if page.value.get("children").is_some() {
+            "children"
+        } else if page.value.get("composition").is_some() {
+            "composition"
+        } else {
+            "children"
         };
         let mut children = page
             .value
-            .get("children")
+            .get(key)
             .and_then(serde_json::Value::as_array)
             .cloned()
             .unwrap_or_default();
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or_default();
         children.push(serde_json::json!({
-            "id": format!("instance-{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or_default()),
+            "id": format!("instance-{}-{stamp}", component.id),
+            "type": "component",
+            "name": component.name,
             "component": { "kind": "component", "id": component.id },
             "props": {}
         }));
-        self.patch_resource(
-            &page_identity,
-            serde_json::json!({"children": children}),
-            cx,
-        );
+        self.patch_resource(page_identity, serde_json::json!({ key: children }), cx);
+        true
     }
 
     pub fn patch_resource(
@@ -893,6 +1005,8 @@ impl AtlasWorkspace {
         if let Some(snapshot) = &self.snapshot {
             match self.state.vaults.set_entry_page(&snapshot.handle, identity) {
                 Ok(snapshot) => {
+                    self.settings_manifest_entry
+                        .update(cx, |input, cx| input.set_text(identity, cx));
                     self.snapshot = Some(snapshot);
                     self.invalidate_scene();
                     self.layer_error = None;
@@ -903,7 +1017,124 @@ impl AtlasWorkspace {
         }
     }
 
+    pub fn set_project_name(&mut self, name: &str, cx: &mut Context<Self>) {
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        if let Some(snapshot) = &self.snapshot {
+            match self.service.set_project_name(&snapshot.handle, trimmed) {
+                Ok(snapshot) => {
+                    let updated_name = snapshot.name.clone();
+                    self.settings_manifest_name
+                        .update(cx, |input, cx| input.set_text(&updated_name, cx));
+                    self.snapshot = Some(snapshot);
+                    self.invalidate_scene();
+                    self.layer_error = None;
+                }
+                Err(error) => {
+                    self.layer_error = Some(format!("Could not rename project: {error}"));
+                }
+            }
+            cx.notify();
+        }
+    }
+
+    pub fn save_project_name(&mut self, cx: &mut Context<Self>) {
+        let name = self
+            .settings_manifest_name
+            .read(cx)
+            .text()
+            .trim()
+            .to_string();
+        if !name.is_empty() {
+            self.set_project_name(&name, cx);
+        }
+    }
+
+    pub fn open_page_preview(&mut self, identity: &str, cx: &mut Context<Self>) {
+        if !identity.starts_with("page:") {
+            return;
+        }
+        self.selected.clear();
+        self.selected.insert(identity.to_string());
+        self.inspector_open = true;
+        self.scope = AtlasScope::Resource(identity.to_string());
+        self.gesture = ActiveGesture::None;
+        cx.notify();
+    }
+
+    pub fn close_page_preview(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.scope, AtlasScope::Resource(_)) {
+            self.scope = AtlasScope::Board;
+            self.invalidate_scene();
+            cx.notify();
+        }
+    }
+
     pub fn dismiss_overlays(&mut self, cx: &mut Context<Self>) {
+        if self.init_preview.is_some() {
+            self.cancel_initialize_vault(cx);
+            return;
+        }
+        if self.error_modal_open {
+            self.error_modal_open = false;
+            cx.notify();
+            return;
+        }
+        if self.font_picker_open {
+            self.font_picker_open = false;
+            cx.notify();
+            return;
+        }
+        if self.entry_picker_open {
+            self.entry_picker_open = false;
+            cx.notify();
+            return;
+        }
+        if self.lens_menu_open {
+            self.lens_menu_open = false;
+            cx.notify();
+            return;
+        }
+        if self.parent_page_picker_open {
+            self.parent_page_picker_open = false;
+            cx.notify();
+            return;
+        }
+        if self.trigger_picker_open {
+            self.trigger_picker_open = false;
+            cx.notify();
+            return;
+        }
+        if self.access_picker_open {
+            self.access_picker_open = false;
+            cx.notify();
+            return;
+        }
+        if matches!(self.scope, AtlasScope::Resource(_)) {
+            self.close_page_preview(cx);
+            return;
+        }
+        if self.quick_create_open {
+            self.quick_create_open = false;
+            self.quick_create_board_pos = None;
+            self.quick_create_error = None;
+            cx.notify();
+            return;
+        }
+        if self.delete_confirm_identity.take().is_some()
+            || self.port_picker_source.take().is_some()
+            || self.conflict_review.take().is_some()
+            || self.staged_review.take().is_some()
+        {
+            cx.notify();
+            return;
+        }
+        if self.recent_vault_rename_path.is_some() {
+            self.cancel_recent_vault_rename(cx);
+            return;
+        }
         if self.skill_prose.take().is_some() {
             self.layer_error = None;
             cx.notify();
@@ -914,7 +1145,23 @@ impl AtlasWorkspace {
             cx.notify();
             return;
         }
+        if self.inline_edit.is_some() {
+            self.cancel_inline_edit(cx);
+            return;
+        }
+        if self.component_picker_open {
+            self.component_picker_open = false;
+            cx.notify();
+            return;
+        }
+        if self.zoom_presets_open {
+            self.zoom_presets_open = false;
+            cx.notify();
+            return;
+        }
         self.inspector_open = false;
+        self.inspector_progress = 0.0;
+        self.last_inspected_identity = None;
         self.connect_tool = false;
         self.selected.clear();
         self.gesture = ActiveGesture::None;
@@ -922,16 +1169,20 @@ impl AtlasWorkspace {
         cx.notify();
     }
 
-    pub fn flush_pending_saves(&mut self) {
+    pub fn flush_pending_saves(&mut self) -> Result<(), graphite_core::error::AppError> {
         if let Some(snap) = &self.snapshot {
-            let result = self.service.read_session(&snap.handle).and_then(|base| {
-                let session = self.session.to_vault_session(base);
-                self.service.save_session(&snap.handle, session)
-            });
-            if let Err(err) = result {
-                log::warn!("Could not save Atlas session: {err}");
-            }
+            let live_ids = snap
+                .resources
+                .iter()
+                .map(|resource| resource.identity.clone())
+                .collect();
+            self.session
+                .reconcile_with_snapshot(&snap.root_path, &live_ids, &HashMap::new());
+            let base = self.service.read_session(&snap.handle)?;
+            let session = self.session.to_vault_session(base);
+            self.service.save_session(&snap.handle, session)?;
         }
+        Ok(())
     }
 
     pub fn open_vault_dialog(&mut self, cx: &mut Context<Self>) {
@@ -1142,8 +1393,15 @@ impl AtlasWorkspace {
         if self.loading {
             return;
         }
+        let save_path = path.to_string();
+        let owner = cx.entity().clone();
         self.init_name_input.update(cx, |input, cx| {
             input.set_text(name, cx);
+            input.on_submit = Some(Box::new(move |_, _, cx| {
+                owner.update(cx, |this, cx| {
+                    this.save_recent_vault_rename(&save_path, cx);
+                });
+            }));
         });
         self.recent_vault_rename_path = Some(path.to_string());
         self.recent_vault_error = None;
@@ -1229,9 +1487,8 @@ impl AtlasWorkspace {
             self.board_preferences = sess.board_preferences;
         }
         self.page_display_mode = match self.board_preferences.page_mode {
+            VaultPageMode::Normal => PageDisplayMode::Normal,
             VaultPageMode::Compact => PageDisplayMode::Compact,
-            VaultPageMode::Structural => PageDisplayMode::Structural,
-            VaultPageMode::Schematic => PageDisplayMode::Schematic,
         };
         self.saved_layout = self.service.read_layout(&handle).ok();
         let snap_name = snap.name.clone();
@@ -1255,12 +1512,13 @@ impl AtlasWorkspace {
                 || cached.board_revision != self.board_revision
                 || cached.lens != self.lens
         }) {
-            let projection = project_graph(
+            let projection = project_graph_with_viewport(
                 snap,
                 &self.board,
                 self.lens,
                 &self.board_preferences,
                 &self.selected,
+                self.viewport_mode,
             );
             let scene = Arc::new(BoardScene::from_projection(&projection, &HashMap::new()));
             self.cached_scene = Some(CachedBoardScene {
@@ -1409,6 +1667,7 @@ impl AtlasWorkspace {
             return;
         };
         let origin_fp = self.board_fingerprint.clone();
+        let arrange_snapshot = self.snapshot.as_ref().unwrap().clone();
         let selected: Vec<String> = self.selected.iter().cloned().collect();
         let board_clone = self.board.clone();
         let Some(handle) = self
@@ -1425,7 +1684,19 @@ impl AtlasWorkspace {
             let job: ArrangementJobResult = cx
                 .background_executor()
                 .spawn(async move {
-                    let updated = compute_grid_arrangement(&scene.cards, &selected, board_clone);
+                    let pages: Vec<_> = arrange_snapshot.resources.iter().filter(|r| r.kind == "page").collect();
+                    let components = arrange_snapshot.resources.iter().filter(|r| r.kind == "component")
+                        .map(|r| (r.identity.as_str(), r)).collect();
+                    let navigation = crate::atlas::page_flow::derive_page_flow_wires(
+                        &pages, arrange_snapshot.entry.as_deref(), &components,
+                    ).into_iter().map(|wire| (wire.from_page, wire.to_page)).collect::<Vec<_>>();
+                    let prefs = graphite_core::vault::VaultBoardPreferences { navigation: true, conditions: true, components: true, assets: true, ..Default::default() };
+                    let graph = crate::atlas::projection::project_graph(&arrange_snapshot, &board_clone, crate::atlas::presentation::AtlasLens::All, &prefs, &Default::default());
+                    let mut connections = graph.wires.into_iter().map(|wire| (wire.from_identity, wire.to_identity)).collect::<Vec<_>>();
+                    for resource in &arrange_snapshot.resources {
+                        connections.extend(resource.references.iter().map(|target| (resource.identity.clone(), target.clone())));
+                    }
+                    let updated = compute_board_arrangement(&scene.cards, &selected, board_clone, &navigation, &connections, arrange_snapshot.entry.as_deref());
                     ArrangementJobResult {
                         origin_revision: origin_rev,
                         origin_fingerprint: origin_fp,
@@ -1494,6 +1765,19 @@ impl AtlasWorkspace {
         .detach();
     }
 
+    pub fn finish_pointer_gesture(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.gesture, ActiveGesture::None) {
+            return;
+        }
+        if matches!(self.gesture, ActiveGesture::DragCards { .. }) {
+            self.commit_drag_offsets(cx);
+        }
+        self.gesture = ActiveGesture::None;
+        self.hovered_identity = None;
+        self.component_drop_target = None;
+        cx.notify();
+    }
+
     pub fn commit_drag_offsets(&mut self, cx: &mut Context<Self>) {
         if self.drag_offsets.is_empty() || self.board_busy {
             return;
@@ -1501,6 +1785,9 @@ impl AtlasWorkspace {
         let Some(handle) = self.snapshot.as_ref().map(|snap| snap.handle.clone()) else {
             return;
         };
+        // current_scene projects transient offsets. Read the original positions
+        // before applying the drag once to cards without a saved position.
+        let offsets = std::mem::take(&mut self.drag_offsets);
         let base_positions: HashMap<String, (f32, f32)> = self
             .current_scene()
             .map(|scene| {
@@ -1511,7 +1798,6 @@ impl AtlasWorkspace {
                     .collect()
             })
             .unwrap_or_default();
-        let offsets = std::mem::take(&mut self.drag_offsets);
         let mut next_board = self.board.clone();
         for (identity, (dx, dy)) in offsets {
             if let Some(pos) = next_board.positions.get_mut(&identity) {
@@ -1548,44 +1834,96 @@ impl AtlasWorkspace {
         self.invalidate_scene();
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let result = cx.background_executor().spawn(async move { service.save_board(&handle, next_board, expected) }).await;
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    let committed = service.commit_board_arrangement(&handle, next_board, expected)?;
+                    let board_read = if committed.conflict.is_none() {
+                        service.read_board(&handle).ok()
+                    } else {
+                        None
+                    };
+                    Ok::<_, graphite_core::error::AppError>((committed, board_read))
+                })
+                .await;
             let _ = this.update(cx, |ws, cx| {
                 ws.board_busy = false;
                 match result {
-                    Ok(write) => {
-                        if ws.snapshot.as_ref().is_none_or(|current| current.revision <= write.snapshot.revision) {
-                            ws.snapshot = Some(write.snapshot);
+                    Ok((committed, board_read)) => {
+                        if ws
+                            .snapshot
+                            .as_ref()
+                            .is_none_or(|current| current.revision <= committed.snapshot.revision)
+                        {
+                            ws.snapshot = Some(committed.snapshot);
                         }
-                        if let Some(read) = write.board {
+                        if let Some(read) = board_read {
                             ws.board = read.board;
                             ws.board_fingerprint = read.fingerprint;
-                        } else {
+                        } else if let Some(conflict) = committed.conflict {
                             ws.board = previous_board;
-                            ws.layer_error = Some("Board changed externally. Resolve the saved conflict before editing the board.".into());
+                            ws.layer_error = Some(
+                                "Board changed externally. Resolve the saved conflict before editing the board."
+                                    .into(),
+                            );
+                            ws.open_conflict_review(&conflict.id, cx);
                         }
                     }
-                    Err(err) => { ws.board = previous_board; ws.layer_error = Some(err.to_string()); }
+                    Err(err) => {
+                        ws.board = previous_board;
+                        ws.layer_error = Some(err.to_string());
+                    }
                 }
                 ws.invalidate_scene();
                 cx.notify();
             });
-        }).detach();
+        })
+        .detach();
     }
 
     pub fn undo_edit(&mut self, cx: &mut Context<Self>) {
         if self.board_busy {
             return;
         }
-        if let Some(snap) = &self.snapshot
-            && let Ok(res) = self.service.undo_resource_edit(&snap.handle)
-        {
-            if let Ok(board) = self.service.read_board(&res.snapshot.handle) {
-                self.board = board.board;
-                self.board_fingerprint = board.fingerprint;
+        let Some(handle) = self.snapshot.as_ref().map(|s| s.handle.clone()) else {
+            return;
+        };
+        match self.service.undo_resource_edit(&handle) {
+            Ok(res) => {
+                let conflict_id = res.conflict.as_ref().map(|c| c.id.clone());
+                if let Ok(board) = self.service.read_board(&res.snapshot.handle) {
+                    self.board = board.board;
+                    self.board_fingerprint = board.fingerprint;
+                }
+                self.selected.retain(|id| {
+                    res.snapshot.resources.iter().any(|r| &r.identity == id)
+                        || self.board.frames.iter().any(|f| &f.id == id)
+                });
+                if self
+                    .last_inspected_identity
+                    .as_ref()
+                    .is_some_and(|id| !res.snapshot.resources.iter().any(|r| &r.identity == id))
+                {
+                    self.last_inspected_identity = self.selected.iter().next().cloned();
+                }
+                self.snapshot = Some(res.snapshot);
+                if let Some(cid) = conflict_id {
+                    self.open_conflict_review(&cid, cx);
+                }
+                self.invalidate_scene();
+                cx.notify();
             }
-            self.snapshot = Some(res.snapshot);
-            self.invalidate_scene();
-            cx.notify();
+            Err(graphite_core::error::AppError::Application { code, .. })
+                if code == "UNDO_EMPTY" => {}
+            Err(err) => {
+                self.record_error(
+                    "UNDO_FAILED",
+                    format!("Undo failed: {err}"),
+                    "atlas::undo_edit",
+                    false,
+                    cx,
+                );
+            }
         }
     }
 
@@ -1593,33 +1931,126 @@ impl AtlasWorkspace {
         if self.board_busy {
             return;
         }
-        if let Some(snap) = &self.snapshot
-            && let Ok(res) = self.service.redo_resource_edit(&snap.handle)
-        {
-            if let Ok(board) = self.service.read_board(&res.snapshot.handle) {
-                self.board = board.board;
-                self.board_fingerprint = board.fingerprint;
+        let Some(handle) = self.snapshot.as_ref().map(|s| s.handle.clone()) else {
+            return;
+        };
+        match self.service.redo_resource_edit(&handle) {
+            Ok(res) => {
+                let conflict_id = res.conflict.as_ref().map(|c| c.id.clone());
+                if let Ok(board) = self.service.read_board(&res.snapshot.handle) {
+                    self.board = board.board;
+                    self.board_fingerprint = board.fingerprint;
+                }
+                self.selected.retain(|id| {
+                    res.snapshot.resources.iter().any(|r| &r.identity == id)
+                        || self.board.frames.iter().any(|f| &f.id == id)
+                });
+                if self
+                    .last_inspected_identity
+                    .as_ref()
+                    .is_some_and(|id| !res.snapshot.resources.iter().any(|r| &r.identity == id))
+                {
+                    self.last_inspected_identity = self.selected.iter().next().cloned();
+                }
+                self.snapshot = Some(res.snapshot);
+                if let Some(cid) = conflict_id {
+                    self.open_conflict_review(&cid, cx);
+                }
+                self.invalidate_scene();
+                cx.notify();
             }
-            self.snapshot = Some(res.snapshot);
-            self.invalidate_scene();
-            cx.notify();
+            Err(graphite_core::error::AppError::Application { code, .. })
+                if code == "REDO_EMPTY" => {}
+            Err(err) => {
+                self.record_error(
+                    "REDO_FAILED",
+                    format!("Redo failed: {err}"),
+                    "atlas::redo_edit",
+                    false,
+                    cx,
+                );
+            }
         }
     }
 
     pub fn delete_resource_by_id(&mut self, identity: &str, cx: &mut Context<Self>) {
-        if let Some(snap) = &self.snapshot {
-            let fp = snap
-                .resources
-                .iter()
-                .find(|r| r.identity == identity)
-                .map(|r| r.fingerprint.clone())
-                .unwrap_or_default();
-            if let Ok(next_snap) = self.service.delete_resource(&snap.handle, identity, &fp) {
+        let Some(snap) = self.snapshot.clone() else {
+            return;
+        };
+        if snap.entry.as_deref() == Some(identity) {
+            self.record_error(
+                "ENTRY_PAGE_PROTECTED",
+                "Cannot delete the active entry page. Set another entry page first.",
+                "atlas::delete_resource_by_id",
+                false,
+                cx,
+            );
+            return;
+        }
+        let fp = snap
+            .resources
+            .iter()
+            .find(|r| r.identity == identity)
+            .map(|r| r.fingerprint.clone())
+            .unwrap_or_default();
+        match self.service.delete_resource(&snap.handle, identity, &fp) {
+            Ok(next_snap) => {
                 self.selected.remove(identity);
+                if self.last_inspected_identity.as_deref() == Some(identity) {
+                    self.last_inspected_identity = self.selected.iter().next().cloned();
+                }
                 self.snapshot = Some(next_snap);
                 self.invalidate_scene();
                 cx.notify();
             }
+            Err(err) => {
+                self.record_error(
+                    "DELETE_FAILED",
+                    format!("Could not delete {identity}: {err}"),
+                    "atlas::delete_resource_by_id",
+                    false,
+                    cx,
+                );
+            }
+        }
+    }
+
+    pub fn delete_selected(&mut self, cx: &mut Context<Self>) {
+        if self.inline_edit.is_some()
+            || self.quick_create_open
+            || self.palette_open
+            || self.delete_confirm_identity.is_some()
+            || self.port_picker_source.is_some()
+            || self.conflict_review.is_some()
+            || self.staged_review.is_some()
+            || self.error_modal_open
+            || self.init_preview.is_some()
+            || self.selected.is_empty()
+        {
+            return;
+        }
+        let ids: Vec<String> = self.selected.iter().cloned().collect();
+        let mut skipped_entry = false;
+        for id in ids {
+            if self.board.frames.iter().any(|f| f.id == id) {
+                self.ungroup_frame(&id, cx);
+                self.selected.remove(&id);
+                continue;
+            }
+            if self.snapshot.as_ref().and_then(|s| s.entry.as_deref()) == Some(id.as_str()) {
+                skipped_entry = true;
+                continue;
+            }
+            self.delete_resource_by_id(&id, cx);
+        }
+        if skipped_entry {
+            self.record_error(
+                "ENTRY_PAGE_PROTECTED",
+                "Cannot delete the active entry page. Set another entry page first.",
+                "atlas::delete_selected",
+                false,
+                cx,
+            );
         }
     }
 
@@ -1747,11 +2178,14 @@ impl AtlasWorkspace {
         self.asset_previews.clear();
         self.scope = AtlasScope::Board;
         self.inspector_open = false;
+        self.inspector_progress = 0.0;
+        self.last_inspected_identity = None;
         self.inline_edit = None;
         self.edit_error = None;
         self.error = None;
         self.layer_error = None;
         self.status_notice = None;
+        self.pending_open_in_ink = None;
         cx.notify();
     }
 
@@ -1765,22 +2199,52 @@ impl AtlasWorkspace {
             }
             AtlasScope::Board => {
                 if self.lens == AtlasLens::Design {
-                    self.lens = AtlasLens::Pages;
+                    self.lens = AtlasLens::All;
                     self.invalidate_scene();
-                }
-            }
-            AtlasScope::Settings => {
-                if let Some(snap) = &self.snapshot {
-                    let name = snap.name.clone();
-                    let entry = snap.entry.clone().unwrap_or_default();
-                    self.settings_manifest_name
-                        .update(cx, |input, cx| input.set_text(&name, cx));
-                    self.settings_manifest_entry
-                        .update(cx, |input, cx| input.set_text(&entry, cx));
                 }
             }
             _ => {}
         }
+        cx.notify();
+    }
+
+    pub fn open_resource_in_ink(&mut self, identity: &str, cx: &mut Context<Self>) {
+        let Some(snap) = &self.snapshot else {
+            return;
+        };
+        let Some(res) = snap.resources.iter().find(|r| r.identity == identity) else {
+            return;
+        };
+        let path = PathBuf::from(&snap.root_path).join(&res.relative_path);
+        let is_plain_doc = path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| {
+                matches!(
+                    ext.to_ascii_lowercase().as_str(),
+                    "md" | "mdx" | "markdown" | "mdown" | "mkd" | "txt"
+                )
+            });
+        if is_plain_doc {
+            if path.is_file() {
+                self.pending_open_in_ink = Some(PendingInkOpen::File(path));
+                cx.notify();
+            } else {
+                self.status_notice = Some(format!("File not found: {}", res.relative_path));
+                cx.notify();
+            }
+            return;
+        }
+        let content = skill_content(res);
+        let markdown = if content.trim().is_empty() {
+            format!("# {}\n", res.name)
+        } else {
+            content.to_string()
+        };
+        self.pending_open_in_ink = Some(PendingInkOpen::Markdown {
+            title: res.name.clone(),
+            content: markdown,
+        });
         cx.notify();
     }
 
@@ -1791,12 +2255,169 @@ impl AtlasWorkspace {
         }
     }
 
+    pub fn toggle_entry_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.entry_picker_open = !self.entry_picker_open;
+        if self.entry_picker_open {
+            self.entry_picker_search.update(cx, |input, cx| {
+                input.set_text("", cx);
+                window.focus(&input.focus_handle, cx);
+            });
+        }
+        cx.notify();
+    }
+
+    pub fn copy_project_root_path(&mut self, path: &str, cx: &mut Context<Self>) {
+        if crate::platform::clipboard::write_text(path).is_ok() {
+            self.project_path_copied = true;
+            cx.notify();
+            cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(2))
+                    .await;
+                let _ = this.update(cx, |ws, cx| {
+                    ws.project_path_copied = false;
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+    }
+
+    pub fn copy_color_value(&mut self, value: &str, cx: &mut Context<Self>) {
+        if crate::platform::clipboard::write_text(value).is_ok() {
+            self.color_copied = true;
+            cx.notify();
+            cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(1500))
+                    .await;
+                let _ = this.update(cx, |ws, cx| {
+                    ws.color_copied = false;
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+    }
+
+    pub fn ensure_system_fonts_loaded(&mut self, cx: &mut Context<Self>) {
+        if !self.cached_system_fonts.is_empty() {
+            return;
+        }
+        let mut names: std::collections::BTreeSet<String> = cx
+            .text_system()
+            .all_font_names()
+            .into_iter()
+            .filter(|n| !n.trim().is_empty() && !n.starts_with('.'))
+            .collect();
+        if let Ok(catalog) =
+            crate::settings::fonts::load_font_catalog(&self.state.storage.paths.data_dir)
+        {
+            for custom in catalog.custom {
+                let _ = crate::settings::fonts::register_custom_font_into_gpui(&custom, cx);
+                if !custom.family.trim().is_empty() {
+                    names.insert(custom.family);
+                }
+            }
+        }
+        self.cached_system_fonts = names.into_iter().collect();
+    }
+
+    pub fn toggle_font_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.ensure_system_fonts_loaded(cx);
+        self.font_picker_open = !self.font_picker_open;
+        if self.font_picker_open {
+            self.font_picker_search.update(cx, |input, cx| {
+                input.set_text("", cx);
+                window.focus(&input.focus_handle, cx);
+            });
+        }
+        cx.notify();
+    }
+
+    pub fn import_font_files(&mut self, target_identity: Option<String>, cx: &mut Context<Self>) {
+        use crate::platform::dialogs::{DialogOutcome, FileFilterSpec, pick_open_files};
+        let filters = [FileFilterSpec {
+            name: "Font files".to_string(),
+            pattern: "*.ttf;*.otf;*.woff;*.woff2".to_string(),
+        }];
+        let Ok(DialogOutcome::Selected(paths)) =
+            pick_open_files("Select Font File(s)", None, &filters)
+        else {
+            return;
+        };
+        if paths.is_empty() {
+            return;
+        }
+        self.ensure_system_fonts_loaded(cx);
+        let data_dir = self.state.storage.paths.data_dir.clone();
+        let mut first_family: Option<String> = None;
+        for path in paths {
+            match crate::settings::fonts::import_and_register_font(&path, &data_dir, cx) {
+                Ok(custom) => {
+                    if !self.cached_system_fonts.contains(&custom.family) {
+                        self.cached_system_fonts.push(custom.family.clone());
+                    }
+                    if first_family.is_none() {
+                        first_family = Some(custom.family);
+                    }
+                }
+                Err(err) => {
+                    self.record_error(
+                        "FONT_IMPORT_FAILED",
+                        format!("Could not load font '{}': {err}", path.display()),
+                        "atlas::import_font_files",
+                        false,
+                        cx,
+                    );
+                }
+            }
+        }
+        self.cached_system_fonts.sort();
+        self.cached_system_fonts.dedup();
+        if let Some(family) = first_family {
+            self.font_picker_open = false;
+            if let Some(identity) = target_identity {
+                let is_theme = identity.starts_with("theme:");
+                let patch = if is_theme {
+                    serde_json::json!({ "fontFamily": family })
+                } else {
+                    serde_json::json!({
+                        "type": "typography",
+                        "value": family,
+                        "fontFamily": family
+                    })
+                };
+                self.patch_resource(&identity, patch, cx);
+            } else {
+                self.quick_create_value.update(cx, |input, cx| {
+                    input.set_text(&family, cx);
+                });
+                let empty_name = self.quick_create_name.read(cx).text().trim().is_empty();
+                if empty_name {
+                    self.quick_create_name.update(cx, |input, cx| {
+                        input.set_text(&family, cx);
+                    });
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn set_viewport_mode(&mut self, mode: TraceViewportMode, cx: &mut Context<Self>) {
+        if self.viewport_mode == mode {
+            return;
+        }
+        self.viewport_mode = mode;
+        self.invalidate_scene();
+        cx.notify();
+    }
+
     pub fn set_page_display_mode(&mut self, mode: PageDisplayMode, cx: &mut Context<Self>) {
         self.page_display_mode = mode;
         self.board_preferences.page_mode = match mode {
+            PageDisplayMode::Normal => VaultPageMode::Normal,
             PageDisplayMode::Compact => VaultPageMode::Compact,
-            PageDisplayMode::Structural => VaultPageMode::Structural,
-            PageDisplayMode::Schematic => VaultPageMode::Schematic,
         };
         if let Some(snap) = &self.snapshot
             && let Ok(mut session) = self.service.read_session(&snap.handle)
@@ -1889,9 +2510,238 @@ impl AtlasWorkspace {
         cx.notify();
     }
 
+    pub fn open_design_quick_create(
+        &mut self,
+        kind: &str,
+        token_type: &str,
+        default_value: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.quick_create_kind = kind.to_string();
+        self.quick_create_board_pos = None;
+        self.quick_create_token_type = token_type.to_string();
+        self.quick_create_name
+            .update(cx, |input, cx| input.set_text("", cx));
+        self.quick_create_value
+            .update(cx, |input, cx| input.set_text(default_value, cx));
+        self.quick_create_error = None;
+        self.quick_create_open = true;
+        window.focus(&self.quick_create_name.read(cx).focus_handle.clone(), cx);
+        cx.notify();
+    }
+
+    pub fn create_design_resource(
+        &mut self,
+        kind: &str,
+        raw_name: &str,
+        token_type: &str,
+        raw_value: &str,
+        seed_starter_theme: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let extra = match kind {
+            "token" => {
+                let trimmed = raw_value.trim();
+                let value = if trimmed.is_empty() {
+                    match token_type {
+                        "color" => "#82A8F5",
+                        "typography" => "Inter",
+                        "spacing" => "16px",
+                        "radius" => "8px",
+                        "shadow" => "0 4px 12px rgba(0, 0, 0, 0.35)",
+                        _ => "",
+                    }
+                } else {
+                    trimmed
+                };
+                if token_type == "typography" {
+                    Some(serde_json::json!({
+                        "type": token_type,
+                        "value": value,
+                        "fontFamily": value,
+                    }))
+                } else if token_type == "radius" {
+                    Some(serde_json::json!({
+                        "type": token_type,
+                        "value": value,
+                        "cornerRadius": value,
+                    }))
+                } else {
+                    Some(serde_json::json!({
+                        "type": token_type,
+                        "value": value,
+                    }))
+                }
+            }
+            "theme" => {
+                if seed_starter_theme {
+                    Some(serde_json::json!({
+                        "tokens": {
+                            "bg.canvas": "#0B0C0E",
+                            "bg.surface": "#14161A",
+                            "text.primary": "#F3F4F6",
+                            "text.muted": "#8E95A2",
+                            "accent": "#82A8F5",
+                            "border": "#262A33"
+                        },
+                        "fontFamily": "Inter",
+                        "cornerRadius": "8px"
+                    }))
+                } else {
+                    Some(serde_json::json!({ "tokens": {} }))
+                }
+            }
+            _ => None,
+        };
+        let effective_name = if raw_name.trim().is_empty() && kind == "token" {
+            let trimmed = raw_value.trim();
+            match token_type {
+                "spacing" => {
+                    let digits: String = trimmed.chars().filter(|c| c.is_ascii_digit()).collect();
+                    if digits.is_empty() {
+                        String::new()
+                    } else {
+                        format!("spacing-{digits}")
+                    }
+                }
+                "radius" => {
+                    let digits: String = trimmed.chars().filter(|c| c.is_ascii_digit()).collect();
+                    if digits.is_empty() {
+                        String::new()
+                    } else {
+                        format!("radius-{digits}")
+                    }
+                }
+                "typography" if !trimmed.is_empty() => trimmed.to_string(),
+                "shadow" => {
+                    if trimmed.contains("0 1px 2px") {
+                        "shadow-sm".to_string()
+                    } else if trimmed.contains("0 4px 12px") {
+                        "shadow-md".to_string()
+                    } else if trimmed.contains("0 10px 24px") {
+                        "shadow-lg".to_string()
+                    } else if trimmed.contains("0 18px 36px") {
+                        "shadow-xl".to_string()
+                    } else {
+                        String::new()
+                    }
+                }
+                _ => String::new(),
+            }
+        } else {
+            raw_name.to_string()
+        };
+        self.create_resource_with_extra(kind, &effective_name, extra, cx);
+    }
+
+    pub fn seed_starter_design_system(&mut self, cx: &mut Context<Self>) {
+        self.create_design_resource("theme", "Base Theme", "color", "", true, cx);
+        self.create_design_resource("token", "Accent Primary", "color", "#82A8F5", false, cx);
+        self.create_design_resource("token", "Surface Dark", "color", "#14161A", false, cx);
+        self.create_design_resource("token", "Body Font", "typography", "Inter", false, cx);
+        self.create_design_resource("token", "Base Spacing", "spacing", "16px", false, cx);
+        self.create_design_resource("token", "Card Radius", "radius", "8px", false, cx);
+        self.inspector_open = false;
+        self.selected.clear();
+        self.fit_all_cards(cx);
+    }
+
+    pub fn create_page_of_type(
+        &mut self,
+        presentation: &str,
+        raw_name: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let presentation = presentation.trim();
+        if presentation.is_empty() || presentation == "page" {
+            self.create_resource_of_kind("page", raw_name, cx);
+            return;
+        }
+        let default_name = match presentation {
+            "not-found" => "404 Not Found",
+            "error" => "Error",
+            "loading" => "Loading",
+            "unauthorized" => "Unauthorized",
+            "maintenance" => "Maintenance",
+            "redirect" => "Redirect",
+            "overlay" => "Overlay",
+            _ => "Page",
+        };
+        let effective_name = if raw_name.trim().is_empty() {
+            default_name
+        } else {
+            raw_name.trim()
+        };
+        let mut extra = serde_json::Map::new();
+        extra.insert("presentation".into(), serde_json::json!(presentation));
+        if presentation == "not-found"
+            && let Some(snap) = &self.snapshot
+        {
+            let route_taken = |candidate: &str| {
+                snap.resources.iter().any(|r| {
+                    r.kind == "page"
+                        && r.value
+                            .get("route")
+                            .and_then(|v| v.as_str())
+                            .map(str::trim)
+                            .is_some_and(|existing| {
+                                existing == candidate || (candidate == "/*" && existing == "*")
+                            })
+                })
+            };
+            if !route_taken("/*") {
+                extra.insert("route".into(), serde_json::json!("/*"));
+            } else if !route_taken("/404") {
+                extra.insert("route".into(), serde_json::json!("/404"));
+            }
+        }
+        self.create_resource_with_extra(
+            "page",
+            effective_name,
+            Some(serde_json::Value::Object(extra)),
+            cx,
+        );
+    }
+
     pub fn create_resource_of_kind(&mut self, kind: &str, raw_name: &str, cx: &mut Context<Self>) {
+        let extra = match kind {
+            "documentation" => {
+                let heading = raw_name.trim();
+                if self.lens == AtlasLens::Skills {
+                    let title = if heading.is_empty() { "Skill" } else { heading };
+                    Some(serde_json::json!({
+                        "category": "skill",
+                        "content": format!("# {title}\n\nDescribe instructions here.\n")
+                    }))
+                } else {
+                    let title = if heading.is_empty() {
+                        "Document"
+                    } else {
+                        heading
+                    };
+                    Some(serde_json::json!({
+                        "content": format!("# {title}\n\n")
+                    }))
+                }
+            }
+            "theme" => Some(serde_json::json!({ "tokens": {} })),
+            "token" => Some(serde_json::json!({ "type": "string", "value": "" })),
+            _ => None,
+        };
+        self.create_resource_with_extra(kind, raw_name, extra, cx);
+    }
+
+    fn create_resource_with_extra(
+        &mut self,
+        kind: &str,
+        raw_name: &str,
+        extra: Option<serde_json::Value>,
+        cx: &mut Context<Self>,
+    ) {
         if kind == "documentation" && self.skill_draft_dirty(cx) {
-            self.layer_error = Some("Save or discard the skill draft before creating another.".into());
+            self.layer_error =
+                Some("Save or discard the skill draft before creating another.".into());
             cx.notify();
             return;
         }
@@ -1900,7 +2750,44 @@ impl AtlasWorkspace {
         };
         let label_base = raw_name.trim();
         let display_name = if label_base.is_empty() {
-            format!("New {}", kind)
+            let prefix = if kind == "token" {
+                match extra
+                    .as_ref()
+                    .and_then(|e| e.get("type"))
+                    .and_then(|v| v.as_str())
+                {
+                    Some("color") => "Color",
+                    Some("typography") => "Font",
+                    Some("spacing") => "Spacing",
+                    Some("radius") => "Radius",
+                    Some("shadow") => "Shadow",
+                    _ => "Token",
+                }
+            } else if kind == "theme" {
+                "Theme"
+            } else {
+                match kind {
+                    "page" => "Page",
+                    "component" => "Component",
+                    "endpoint" => "Endpoint",
+                    "data" => "Data",
+                    "flow" => "Flow",
+                    "documentation" => "Doc",
+                    _ => "Resource",
+                }
+            };
+            let mut n = 1usize;
+            loop {
+                let candidate = format!("{prefix} {n}");
+                let exists = snap
+                    .resources
+                    .iter()
+                    .any(|r| r.kind == kind && r.name.eq_ignore_ascii_case(&candidate));
+                if !exists {
+                    break candidate;
+                }
+                n += 1;
+            }
         } else {
             label_base.to_string()
         };
@@ -1926,20 +2813,28 @@ impl AtlasWorkspace {
             id = format!("{base_id}-{suffix}");
             suffix += 1;
         }
-        let extra = match kind {
-            "documentation" => Some(
-                serde_json::json!({ "category": "skill", "content": "# Skill\n\nDescribe instructions here.\n" }),
-            ),
-            "theme" => Some(serde_json::json!({ "tokens": {} })),
-            "token" => Some(serde_json::json!({ "type": "string", "value": "" })),
-            _ => None,
-        };
         match self
             .service
             .create_resource(&snap.handle, kind, &id, Some(&display_name), extra)
         {
             Ok(res) => {
                 self.snapshot = Some(res.snapshot);
+                if self.scope == AtlasScope::Board
+                    && let Some((bx, by)) = self.quick_create_board_pos.take()
+                {
+                    let mut next_board = self.board.clone();
+                    next_board.positions.insert(
+                        res.identity.clone(),
+                        VaultBoardPosition {
+                            x: bx.round(),
+                            y: by.round(),
+                            parent_frame_id: None,
+                            extra: Default::default(),
+                        },
+                    );
+                    self.board = next_board.clone();
+                    self.save_board_layout(next_board, cx);
+                }
                 self.selected.clear();
                 self.selected.insert(res.identity.clone());
                 self.session.open_resource_tab(&res.identity);
@@ -1947,10 +2842,6 @@ impl AtlasWorkspace {
                 self.quick_create_open = false;
                 self.quick_create_error = None;
                 self.invalidate_scene();
-                if kind == "documentation" {
-                    self.scope = AtlasScope::Skills;
-                    self.select_skill(&res.identity, cx);
-                }
             }
             Err(err) => {
                 self.quick_create_error = Some(err.to_string());
@@ -2345,6 +3236,42 @@ impl AtlasWorkspace {
             .unwrap_or_default();
         let next = remove_composition_element(&current, element_id);
         self.patch_resource(resource_identity, serde_json::json!({ (field): next }), cx);
+    }
+
+    pub fn move_inspector_composition_row(
+        &mut self,
+        vault_handle: &str,
+        identity: &str,
+        fingerprint: &str,
+        field: &str,
+        from: usize,
+        to: usize,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(snapshot) = self.snapshot.as_ref() else {
+            return;
+        };
+        if snapshot.handle != vault_handle {
+            return;
+        }
+        let Some(resource) = snapshot.resources.iter().find(|r| r.identity == identity) else {
+            return;
+        };
+        if resource.stale || resource.fingerprint != fingerprint {
+            self.layer_error = Some("Composition changed. Try dragging again.".into());
+            cx.notify();
+            return;
+        }
+        if !matches!(field, "children" | "composition") {
+            return;
+        }
+        let Some(rows) = resource.value.get(field).and_then(|value| value.as_array()) else {
+            return;
+        };
+        let Some(next) = crate::atlas::composition::move_composition_row(rows, from, to) else {
+            return;
+        };
+        self.patch_resource(identity, serde_json::json!({ (field): next }), cx);
     }
 
     pub fn reorder_composition_row(
@@ -2803,7 +3730,6 @@ impl AtlasWorkspace {
         } else {
             let _ = snap;
         }
-        self.status_notice = Some("Vault settings updated".to_string());
         cx.notify();
     }
 

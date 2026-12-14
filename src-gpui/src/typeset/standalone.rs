@@ -19,7 +19,7 @@ pub fn build_and_record_standalone_viewer(
     let record = StandaloneWindowRecord {
         window_id: format!("{VIEWER_WINDOW_PREFIX}{hash:016x}"),
         doc_path: raw,
-        title: format!("Graphite — {title}"),
+        title: format!("Graffiti — {title}"),
         x: None,
         y: None,
         width: 860,

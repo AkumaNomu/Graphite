@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::ops::Range;
 
 use crate::typeset::frontmatter::FrontmatterData;
+pub use graphite_core::document_edits::SourceByte;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Document {
@@ -10,6 +11,210 @@ pub struct Document {
     pub blocks: Vec<Block>,
     pub outline: Vec<OutlineHeading>,
     pub footnotes: HashMap<String, String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InlineSourceMap {
+    /// Stable within a document editing session; reconciled across accepted reparses.
+    pub leaf_id: u64,
+    pub leaf_source: Range<SourceByte>,
+    pub visible_text: String,
+    pub segments: Vec<InlineSourceSegment>,
+    pub syntax: Vec<InlineSyntaxSpan>,
+}
+
+/// UTF-8 byte offset in the visible text projection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct VisibleByte(usize);
+
+impl VisibleByte {
+    pub const fn new(value: usize) -> Self {
+        Self(value)
+    }
+
+    pub const fn get(self) -> usize {
+        self.0
+    }
+}
+
+/// UTF-16 code-unit offset exchanged with the platform text-input API.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct PlatformUtf16(usize);
+
+impl PlatformUtf16 {
+    pub const fn new(value: usize) -> Self {
+        Self(value)
+    }
+
+    pub const fn get(self) -> usize {
+        self.0
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SourceAffinity {
+    Upstream,
+    Downstream,
+}
+
+impl InlineSourceMap {
+    pub fn leaf_source_range(&self) -> Range<usize> {
+        self.leaf_source.start.get()..self.leaf_source.end.get()
+    }
+
+    pub fn is_valid_for(&self, source: &str) -> bool {
+        if source
+            .get(self.leaf_source.start.get()..self.leaf_source.end.get())
+            .is_none()
+        {
+            return false;
+        }
+        if self.syntax.iter().any(|syntax| {
+            [&syntax.opening, &syntax.closing].into_iter().any(|range| {
+                range.start.get() < self.leaf_source.start.get()
+                    || range.end.get() > self.leaf_source.end.get()
+                    || source.get(range.start.get()..range.end.get()).is_none()
+            }) || syntax.destination.as_ref().is_some_and(|range| {
+                range.start.get() < self.leaf_source.start.get()
+                    || range.end.get() > self.leaf_source.end.get()
+                    || source.get(range.start.get()..range.end.get()).is_none()
+            })
+        }) {
+            return false;
+        }
+        let mut visible_at = 0;
+        let mut source_at = self.leaf_source.start.get();
+        for segment in &self.segments {
+            if segment.visible.start != visible_at
+                || segment.visible.start > segment.visible.end
+                || self.visible_text.get(segment.visible.clone()).is_none()
+                || segment.source.start.get() < self.leaf_source.start.get()
+                || segment.source.end.get() > self.leaf_source.end.get()
+                || segment.source.start.get() < source_at
+                || source
+                    .get(segment.source.start.get()..segment.source.end.get())
+                    .is_none()
+            {
+                return false;
+            }
+            let mapped = &self.visible_text[segment.visible.clone()];
+            if segment.kind == InlineSourceKind::Literal
+                && source.get(segment.source.start.get()..segment.source.end.get()) != Some(mapped)
+            {
+                return false;
+            }
+            visible_at = segment.visible.end;
+            source_at = segment.source.end.get();
+        }
+        visible_at == self.visible_text.len()
+    }
+
+    /// Map a visible UTF-8 byte boundary to a safe source byte boundary.
+    pub fn source_at_visible(
+        &self,
+        visible: VisibleByte,
+        affinity: SourceAffinity,
+    ) -> Option<SourceByte> {
+        let visible = visible.get();
+        if visible > self.visible_text.len() || !self.visible_text.is_char_boundary(visible) {
+            return None;
+        }
+        let mut before = None;
+        let mut after = None;
+        for segment in &self.segments {
+            if visible > segment.visible.start && visible < segment.visible.end {
+                if segment.kind != InlineSourceKind::Literal
+                    || segment.source.end.get() - segment.source.start.get()
+                        != segment.visible.len()
+                {
+                    return None;
+                }
+                return Some(SourceByte::new(
+                    segment.source.start.get() + visible - segment.visible.start,
+                ));
+            }
+            if visible == segment.visible.end {
+                before = Some(segment.source.end.get());
+            }
+            if visible == segment.visible.start && after.is_none() {
+                after = Some(segment.source.start.get());
+            }
+        }
+        match affinity {
+            SourceAffinity::Upstream => before.or(after),
+            SourceAffinity::Downstream => after.or(before),
+        }
+        .map(SourceByte::new)
+    }
+}
+
+#[cfg(test)]
+mod source_map_tests {
+    use super::{InlineSourceKind, InlineSourceMap, InlineSourceSegment, SourceByte};
+
+    #[test]
+    fn rejects_segments_outside_their_leaf_source_range() {
+        let map = InlineSourceMap {
+            leaf_id: 1,
+            leaf_source: SourceByte::new(0)..SourceByte::new(3),
+            visible_text: "x".into(),
+            segments: vec![InlineSourceSegment {
+                visible: 0..1,
+                source: SourceByte::new(2)..SourceByte::new(4),
+                kind: InlineSourceKind::Decoded,
+                marks: Vec::new(),
+            }],
+            syntax: Vec::new(),
+        };
+
+        assert!(!map.is_valid_for("abcd"));
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InlineSourceSegment {
+    pub visible: Range<usize>,
+    pub source: Range<SourceByte>,
+    pub kind: InlineSourceKind,
+    pub marks: Vec<InlineMarkId>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct InlineMarkId(pub u64);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InlineSourceKind {
+    Literal,
+    Decoded,
+    SoftBreak,
+    HardBreak,
+    Math,
+    Object,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InlineMark {
+    Emphasis,
+    Strong,
+    Strikethrough,
+    Code,
+    Link,
+    Image,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InlineSyntaxSpan {
+    pub id: InlineMarkId,
+    pub mark: InlineMark,
+    pub opening: Range<SourceByte>,
+    pub closing: Range<SourceByte>,
+    pub destination: Option<Range<SourceByte>>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct MappedDocument {
+    pub document: Document,
+    pub inline_source_maps: Vec<InlineSourceMap>,
 }
 
 #[derive(Debug, Clone, PartialEq)]

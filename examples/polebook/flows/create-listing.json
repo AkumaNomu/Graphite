@@ -9,8 +9,7 @@
     {
       "id": "fill-listing",
       "label": "Fill Listing Form",
-      "page": { "kind": "page", "id": "listing-new" },
-      "rowId": "listing-form"
+      "page": { "kind": "page", "id": "create" }
     },
     {
       "id": "post-listing",
@@ -21,13 +20,13 @@
     {
       "id": "listing-created",
       "label": "200 Created -> /posts/[id]",
-      "page": { "kind": "page", "id": "listing-detail" },
+      "page": { "kind": "page", "id": "discover" },
       "outcome": "success"
     },
     {
       "id": "listing-failed",
       "label": "400 Validation / 403",
-      "page": { "kind": "page", "id": "listing-new" },
+      "page": { "kind": "page", "id": "create" },
       "outcome": "failure"
     }
   ],

@@ -1,0 +1,8 @@
+{
+  "type": "radius",
+  "value": "8px",
+  "cornerRadius": "8px",
+  "kind": "token",
+  "id": "new-token-5",
+  "name": "New token"
+}
