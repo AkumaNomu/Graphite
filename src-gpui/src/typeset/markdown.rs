@@ -963,10 +963,13 @@ pub fn mapped_list_indent_splice(
     map: &InlineSourceMap,
     indent: bool,
 ) -> Result<Splice, MappedEditError> {
-    if !map.is_valid_for(source) || map.segments.is_empty() {
+    if !map.is_valid_for(source) {
         return Err(MappedEditError::InvalidMap);
     }
-    let first_source = map.segments[0].source.start.get();
+    let first_source = map.segments.first().map_or_else(
+        || map.leaf_source.end.get(),
+        |segment| segment.source.start.get(),
+    );
     let line_start = source[..first_source]
         .rfind('\n')
         .map_or(0, |newline| newline + 1);
@@ -1655,14 +1658,23 @@ pub fn mapped_source_splices(
                         .iter()
                         .find(|next| next.visible.start == segment.visible.end)
                         .ok_or(MappedEditError::StructuralBreak)?;
-                    let gap = segment.source.end.get()..next.source.start.get();
+                    let next_token_start = next
+                        .marks
+                        .iter()
+                        .filter_map(|id| map.syntax.iter().find(|syntax| syntax.id == *id))
+                        .map(|syntax| syntax.opening.start.get())
+                        .filter(|start| *start >= segment.source.end.get())
+                        .min()
+                        .unwrap_or(next.source.start.get())
+                        .min(next.source.start.get());
+                    let gap = segment.source.end.get()..next_token_start;
                     if !source
                         .get(gap)
                         .is_some_and(|text| text.bytes().all(|b| matches!(b, b' ' | b'\t' | b'>')))
                     {
                         return Err(MappedEditError::StructuralBreak);
                     }
-                    segment.source.start.get()..next.source.start.get()
+                    segment.source.start.get()..next_token_start
                 }
             };
             edits.push(Splice {
@@ -2197,8 +2209,9 @@ pub fn mapped_toggle_mark_splices(
         return Err(MappedEditError::ObjectIsAtomic);
     }
     let source_start = map
-        .source_at_visible(VisibleByte::new(visible.start), affinity)
+        .source_at_visible(VisibleByte::new(visible.start), SourceAffinity::Downstream)
         .ok_or(MappedEditError::InvalidSelection)?;
+    let _ = affinity;
     let source_end = map
         .source_at_visible(VisibleByte::new(visible.end), SourceAffinity::Upstream)
         .ok_or(MappedEditError::InvalidSelection)?;
@@ -2437,9 +2450,13 @@ pub fn mapped_replacement_matches(
     insert: &str,
     affinity: crate::typeset::document_model::SourceAffinity,
 ) -> bool {
+    let same_leaf_start = before.leaf_source.start == after.leaf_source.start
+        || ((before.visible_text.is_empty() || after.visible_text.is_empty())
+            && after.leaf_source.start.get() <= before.leaf_source.end.get().saturating_add(1)
+            && before.leaf_source.start.get() <= after.leaf_source.end.get().saturating_add(1));
     if !before.is_valid_for(source)
         || !after.is_valid_for(updated_source)
-        || before.leaf_source.start != after.leaf_source.start
+        || !same_leaf_start
         || visible.start > visible.end
         || visible.end > before.visible_text.len()
     {
@@ -3362,7 +3379,8 @@ pub fn parse_markdown_to_document_mapped(source: &str, fallback_title: &str) -> 
                         .map(|a| match a {
                             Alignment::Right => TableAlignment::Right,
                             Alignment::Center => TableAlignment::Center,
-                            Alignment::Left | Alignment::None => TableAlignment::Left,
+                            Alignment::Left => TableAlignment::Left,
+                            Alignment::None => TableAlignment::None,
                         })
                         .collect();
                     table_headers.clear();

@@ -55,7 +55,10 @@ use crate::typeset::pdf::{PDF_BASE_RASTER_WIDTH, PdfViewerState};
 use crate::typeset::pdf_worker::{PdfWorkerHandle, PdfWorkerRequest, PdfWorkerResponse};
 use crate::typeset::playback::TracePlayer;
 use crate::typeset::prose::ink_input_surface;
-use crate::typeset::reader::{ReaderCallbacks, TableEditAction, TraceAction, TypesetDocumentCache};
+use crate::typeset::reader::{
+    ReaderCallbacks, TableDragPreview, TableEditAction, TableSliceAxis, TableSliceSelection,
+    TraceAction, TypesetDocumentCache,
+};
 use crate::typeset::session::{load_persisted_tabs, persist_tabs, recent_document_paths};
 use crate::typeset::smooth_scroll::{
     SmoothScrollController, SmoothScrollTarget, smooth_scroll_container, vertical_scrollbar,
@@ -404,6 +407,18 @@ fn append_virtual_editor_block(
     inject_virtual_blank_blocks(source, document);
 }
 
+fn parse_editor_mapped(content: &str, title: &str) -> MappedDocument {
+    let mut mapped = parse_markdown_to_document_mapped(content, title);
+    inject_virtual_blank_leaves(
+        content,
+        &mapped.document.blocks,
+        &mut mapped.inline_source_maps,
+    );
+    append_virtual_editor_leaf(content, &mut mapped.inline_source_maps);
+    append_virtual_editor_block(content, &mut mapped.document);
+    mapped
+}
+
 enum RecoveryRequest {
     Save {
         path: Option<String>,
@@ -543,6 +558,8 @@ pub struct TypesetWorkspace {
     pub link_context_menu: Option<(String, f32, f32)>,
     pub dragging_tab_id: Option<String>,
     pub metadata_popover_open: bool,
+    pub table_selection: Option<TableSliceSelection>,
+    pub table_drag: Option<(TableDragPreview, gpui::Point<gpui::Pixels>)>,
     pub status_notice: Option<String>,
     pub status_notice_gen: u64,
     pub palette_search: Entity<TextInput>,
@@ -657,6 +674,8 @@ impl TypesetWorkspace {
             link_context_menu: None,
             dragging_tab_id: None,
             metadata_popover_open: false,
+            table_selection: None,
+            table_drag: None,
             status_notice: None,
             status_notice_gen: 0,
             palette_search,
@@ -732,6 +751,7 @@ impl TypesetWorkspace {
         let Some(editor) = self.ink_editors.get(tab_id).cloned() else {
             return;
         };
+        let revision_before = editor.read(cx).revision;
         editor.update(cx, |editor, cx| {
             editor.set_selection(pending.selection);
             cx.notify();
@@ -739,7 +759,7 @@ impl TypesetWorkspace {
         if pending.selection.anchor.leaf != pending.selection.head.leaf
             && let Some(tab) = self.tabs.iter().find(|tab| tab.id == tab_id)
         {
-            let mut mapped = parse_markdown_to_document_mapped(&tab.content, &tab.title);
+            let mut mapped = parse_editor_mapped(&tab.content, &tab.title);
             Self::reconcile_editor_maps(
                 &editor,
                 &mut mapped.inline_source_maps,
@@ -756,6 +776,27 @@ impl TypesetWorkspace {
             }
         }
         self.replace_editor_selection(pending.leaf, pending.text, pending.kind, cx);
+        if editor.read(cx).revision == revision_before {
+            let tab_content = self
+                .tabs
+                .iter()
+                .find(|tab| tab.id == tab_id)
+                .map(|tab| tab.content.clone());
+            let maps = self.render_cache.as_ref().and_then(|shared| {
+                let cache = lock_document_cache(shared);
+                (cache.tab_id == tab_id).then(|| cache.inline_source_maps.clone())
+            });
+            editor.update(cx, |editor, cx| {
+                let head_leaf = editor.selection.head.leaf;
+                if let Some(text) = editor.visible_text_for_leaf(head_leaf).map(str::to_owned) {
+                    editor.set_input_projection(head_leaf, text);
+                }
+                if let (Some(content), Some(maps)) = (tab_content.as_deref(), maps.as_deref()) {
+                    editor.sync_reveal(content, maps, true, None);
+                }
+                cx.notify();
+            });
+        }
     }
 
     fn begin_edit_link(&mut self, leaf: LeafId, window: &mut Window, cx: &mut Context<Self>) {
@@ -769,7 +810,8 @@ impl TypesetWorkspace {
         let Some(editor) = self.ink_editors.get(&tab.id).cloned() else {
             return;
         };
-        let mut mapped = parse_markdown_to_document_mapped(&tab.content, &tab.title);
+        editor.update(cx, |editor, _| editor.conceal());
+        let mut mapped = parse_editor_mapped(&tab.content, &tab.title);
         Self::reconcile_editor_maps(
             &editor,
             &mut mapped.inline_source_maps,
@@ -883,6 +925,7 @@ impl TypesetWorkspace {
         let Some(editor) = self.ink_editors.get(&tab.id).cloned() else {
             return;
         };
+        editor.update(cx, |editor, _| editor.conceal());
         let before = editor.read(cx).selection;
         let splice = Splice {
             range: graphite_core::document_edits::source_range(
@@ -914,7 +957,7 @@ impl TypesetWorkspace {
             self.set_status_notice("This link edit changes rendered text and was rejected.", cx);
             return;
         }
-        let mut reparsed = parse_markdown_to_document_mapped(&applied.content, &tab.title);
+        let mut reparsed = parse_editor_mapped(&applied.content, &tab.title);
         let valid = reparsed.inline_source_maps.iter().any(|map| {
             map.syntax.iter().any(|span| {
                 span.id == target.syntax_id
@@ -3835,7 +3878,7 @@ impl TypesetWorkspace {
         else {
             return false;
         };
-        let mut next = parse_markdown_to_document_mapped(&applied.content, &tab.title);
+        let mut next = parse_editor_mapped(&applied.content, &tab.title);
         if next.document.blocks.len()
             != mapped.document.blocks.len() - (last_block_index - first_block_index)
             || next.inline_source_maps.len() + (last_map_index - first_map_index)
@@ -3979,7 +4022,7 @@ impl TypesetWorkspace {
         else {
             return false;
         };
-        let mut next = parse_markdown_to_document_mapped(&applied.content, &tab.title);
+        let mut next = parse_editor_mapped(&applied.content, &tab.title);
         let Some(prefix) = map.visible_text.get(..visible.start) else {
             return false;
         };
@@ -4158,7 +4201,7 @@ impl TypesetWorkspace {
         else {
             return false;
         };
-        let mut current = parse_markdown_to_document_mapped(&content, &tab.title);
+        let mut current = parse_editor_mapped(&content, &tab.title);
         let Some(prefix) = map.visible_text.get(..visible.start) else {
             return false;
         };
@@ -4206,7 +4249,7 @@ impl TypesetWorkspace {
                 return false;
             };
             content = applied.content;
-            current = parse_markdown_to_document_mapped(&content, &tab.title);
+            current = parse_editor_mapped(&content, &tab.title);
             if current
                 .inline_source_maps
                 .get(current_map_index)
@@ -4235,7 +4278,7 @@ impl TypesetWorkspace {
                 return false;
             };
             content = applied.content;
-            current = parse_markdown_to_document_mapped(&content, &tab.title);
+            current = parse_editor_mapped(&content, &tab.title);
             if current
                 .inline_source_maps
                 .get(current_map_index + 1)
@@ -4396,12 +4439,13 @@ impl TypesetWorkspace {
                     inline_source_maps: cache.inline_source_maps.clone(),
                 })
             })
-            .unwrap_or_else(|| parse_markdown_to_document_mapped(&tab.content, &tab.title));
+            .unwrap_or_else(|| parse_editor_mapped(&tab.content, &tab.title));
         inject_virtual_blank_leaves(
             &tab.content,
             &mapped.document.blocks,
             &mut mapped.inline_source_maps,
         );
+        append_virtual_editor_block(&tab.content, &mut mapped.document);
         if selection.anchor.leaf != selection.head.leaf {
             Self::reconcile_editor_maps(
                 &editor,
@@ -4462,12 +4506,13 @@ impl TypesetWorkspace {
                         selection.head.affinity,
                     )
                 };
+            let normalized_code_insert = insert.replace("\r\n", "\n").replace('\r', "\n");
             let mut updated_code = map.visible_text.clone();
             if updated_code.get(visible.clone()).is_none() {
                 self.set_status_notice("The code selection is stale. Click the text again.", cx);
                 return;
             }
-            updated_code.replace_range(visible.clone(), &insert);
+            updated_code.replace_range(visible.clone(), &normalized_code_insert);
             let Some(block_source) = tab
                 .content
                 .get(mapped.document.blocks[block_index].source_range().clone())
@@ -4475,7 +4520,7 @@ impl TypesetWorkspace {
                 self.set_status_notice("The code fence no longer maps to source.", cx);
                 return;
             };
-            if insert.contains(['\n', '\r'])
+            if normalized_code_insert.contains('\n')
                 || code_contains_closing_fence(&updated_code, block_source)
             {
                 self.edit_fenced_code(
@@ -4486,7 +4531,7 @@ impl TypesetWorkspace {
                         block_index,
                         leaf,
                         caret_start: visible.start,
-                        insert: &insert,
+                        insert: &normalized_code_insert,
                         updated_code: &updated_code,
                     },
                     cx,
@@ -4527,7 +4572,15 @@ impl TypesetWorkspace {
             let hard_break = insert == "\r";
             let selection = editor.read(cx).selection;
             if selection.anchor != selection.head {
-                self.set_status_notice("Place the caret to split this paragraph or heading.", cx);
+                let revision_before = editor.read(cx).revision;
+                self.replace_editor_selection(leaf, String::new(), EditKind::Typing, cx);
+                let after_delete = editor.read(cx);
+                if after_delete.revision != revision_before
+                    && after_delete.selection.anchor == after_delete.selection.head
+                {
+                    let next_leaf = after_delete.selection.head.leaf;
+                    self.replace_editor_selection(next_leaf, insert, kind, cx);
+                }
                 return;
             }
             let Some(block_index) = mapped
@@ -4540,6 +4593,19 @@ impl TypesetWorkspace {
                 return;
             };
             let block = mapped.document.blocks.get(block_index);
+            if matches!(block, Some(Block::Table { .. })) {
+                if hard_break {
+                    self.insert_table_cell_line_break(
+                        &tab,
+                        &editor,
+                        &mapped,
+                        block_index,
+                        leaf,
+                        cx,
+                    );
+                }
+                return;
+            }
             let caret = selection.head.visible_byte.get();
             let Some((prefix, _)) = map.visible_text.split_at_checked(caret) else {
                 self.set_status_notice("Caret position is stale. Click the text again.", cx);
@@ -4626,13 +4692,7 @@ impl TypesetWorkspace {
                 self.set_status_notice("The document changed. Click the text again.", cx);
                 return;
             };
-            let mut next_mapped = parse_markdown_to_document_mapped(&applied.content, &tab.title);
-            inject_virtual_blank_leaves(
-                &applied.content,
-                &next_mapped.document.blocks,
-                &mut next_mapped.inline_source_maps,
-            );
-            append_virtual_editor_block(&applied.content, &mut next_mapped.document);
+            let mut next_mapped = parse_editor_mapped(&applied.content, &tab.title);
             let Some(left_map_index) = editor.read(cx).leaf_index(leaf) else {
                 return;
             };
@@ -4646,10 +4706,11 @@ impl TypesetWorkspace {
                 Some(Block::List { .. })
             );
             let prefix_trimmed = prefix.trim_end_matches([' ', '\t']);
-            let same_block_count =
-                next_mapped.document.blocks.len() == mapped.document.blocks.len();
-            let added_one_block =
-                next_mapped.document.blocks.len() == mapped.document.blocks.len() + 1;
+            let old_block_len = mapped.document.blocks.len();
+            let new_block_len = next_mapped.document.blocks.len();
+            let same_block_count = new_block_len == old_block_len;
+            let added_one_block = new_block_len == old_block_len + 1;
+            let added_blocks = new_block_len.saturating_sub(old_block_len);
             let split_is_valid = if hard_break {
                 same_block_count
                     && next_mapped.inline_source_maps.len() == mapped.inline_source_maps.len()
@@ -4677,15 +4738,21 @@ impl TypesetWorkspace {
                         .get(left_map_index + 1)
                         .is_some_and(|right_map| right_map.visible_text == suffix)
             } else if suffix.is_empty() {
-                (same_block_count || added_one_block)
+                (same_block_count || added_one_block || added_blocks == 2)
                     && std::mem::discriminant(&next_mapped.document.blocks[block_index])
                         == expected_left_kind
                     && left_map.visible_text == prefix_trimmed
             } else if prefix_trimmed.is_empty() {
-                same_block_count
+                (same_block_count
                     && std::mem::discriminant(&next_mapped.document.blocks[block_index])
                         == expected_left_kind
-                    && left_map.visible_text == suffix
+                    && left_map.visible_text == suffix)
+                    || (added_blocks >= 1
+                        && added_blocks <= 2
+                        && next_mapped
+                            .inline_source_maps
+                            .get(left_map_index + added_blocks)
+                            .is_some_and(|right_map| right_map.visible_text == suffix))
             } else {
                 added_one_block
                     && std::mem::discriminant(&next_mapped.document.blocks[block_index])
@@ -4721,7 +4788,20 @@ impl TypesetWorkspace {
                     prefix_trimmed.len() + 1,
                 )
             } else if !list_split && prefix_trimmed.is_empty() && !suffix.is_empty() {
-                (LeafId(left_map.leaf_id), left_map.visible_text.clone(), 0)
+                let target_index = if same_block_count {
+                    left_map_index
+                } else {
+                    left_map_index + added_blocks
+                };
+                if let Some(target_map) = next_mapped.inline_source_maps.get(target_index) {
+                    (
+                        LeafId(target_map.leaf_id),
+                        target_map.visible_text.clone(),
+                        0,
+                    )
+                } else {
+                    (LeafId(left_map.leaf_id), left_map.visible_text.clone(), 0)
+                }
             } else if let Some(right_map) = next_mapped.inline_source_maps.get(left_map_index + 1) {
                 (LeafId(right_map.leaf_id), right_map.visible_text.clone(), 0)
             } else {
@@ -4917,8 +4997,8 @@ impl TypesetWorkspace {
         } else {
             None
         };
-        let mut next_mapped = local_parse
-            .unwrap_or_else(|| parse_markdown_to_document_mapped(&applied.content, &tab.title));
+        let mut next_mapped =
+            local_parse.unwrap_or_else(|| parse_editor_mapped(&applied.content, &tab.title));
         let matches_edit = |parsed: &MappedDocument, content: &str| {
             parsed
                 .inline_source_maps
@@ -4936,13 +5016,20 @@ impl TypesetWorkspace {
                 })
         };
         let mut valid = matches_edit(&next_mapped, &applied.content);
+        let emptied_to_virtual_blank = insert.is_empty()
+            && expected_visible.is_empty()
+            && next_mapped
+                .inline_source_maps
+                .get(map_index)
+                .is_some_and(|next| {
+                    next.visible_text.is_empty() && next.leaf_source.start == next.leaf_source.end
+                });
+        if emptied_to_virtual_blank {
+            valid = true;
+        }
         if let Some(raw_caret) = raw_caret {
-            inject_virtual_blank_leaves(
-                &applied.content,
-                &next_mapped.document.blocks,
-                &mut next_mapped.inline_source_maps,
-            );
-            valid = next_mapped.inline_source_maps.len() == old_leaf_count
+            valid = (next_mapped.inline_source_maps.len() == old_leaf_count
+                || emptied_to_virtual_blank)
                 && next_mapped
                     .inline_source_maps
                     .get(map_index)
@@ -4957,17 +5044,8 @@ impl TypesetWorkspace {
                                 .is_some_and(|br| raw_caret >= br.start && raw_caret <= br.end);
                         next.is_valid_for(&applied.content)
                             && caret_in_bounds
-                            && next
-                                .segments
-                                .iter()
-                                .filter(|s| {
-                                    matches!(
-                                        s.kind,
-                                        InlineSourceKind::Math | InlineSourceKind::Object
-                                    )
-                                })
-                                .map(|s| s.kind)
-                                .eq(map_snapshot
+                            && (emptied_to_virtual_blank
+                                || next
                                     .segments
                                     .iter()
                                     .filter(|s| {
@@ -4976,7 +5054,17 @@ impl TypesetWorkspace {
                                             InlineSourceKind::Math | InlineSourceKind::Object
                                         )
                                     })
-                                    .map(|s| s.kind))
+                                    .map(|s| s.kind)
+                                    .eq(map_snapshot
+                                        .segments
+                                        .iter()
+                                        .filter(|s| {
+                                            matches!(
+                                                s.kind,
+                                                InlineSourceKind::Math | InlineSourceKind::Object
+                                            )
+                                        })
+                                        .map(|s| s.kind)))
                     });
         }
         if !valid
@@ -4990,7 +5078,7 @@ impl TypesetWorkspace {
             && let Ok(candidate) =
                 graphite_core::document_edits::apply_splices(&tab.content, &retry)
         {
-            let parsed = parse_markdown_to_document_mapped(&candidate.content, &tab.title);
+            let parsed = parse_editor_mapped(&candidate.content, &tab.title);
             if matches_edit(&parsed, &candidate.content) {
                 valid = true;
                 next_mapped = parsed;
@@ -4998,7 +5086,6 @@ impl TypesetWorkspace {
                 applied = candidate;
             }
         }
-        append_virtual_editor_block(&applied.content, &mut next_mapped.document);
         let Some(next_map) = next_mapped.inline_source_maps.get(map_index) else {
             self.set_status_notice("This edit changes unsupported Markdown structure.", cx);
             return;
@@ -5018,7 +5105,7 @@ impl TypesetWorkspace {
                 .map_or(0, |s| s.visible.end)
         });
         let next_visible_text = next_map.visible_text.clone();
-        if old_block_count != next_mapped.document.blocks.len() {
+        if old_block_count != next_mapped.document.blocks.len() && !emptied_to_virtual_blank {
             self.set_status_notice(
                 "This edit would add or remove a Markdown block. Use Enter for block changes.",
                 cx,
@@ -5061,11 +5148,22 @@ impl TypesetWorkspace {
                 )
             });
         let list_change = raw_caret.is_some()
-            && was_prose
             && block_index.is_some_and(|i| {
-                matches!(next_mapped.document.blocks.get(i), Some(Block::List { .. }))
+                matches!(
+                    (old_block.as_ref(), next_mapped.document.blocks.get(i)),
+                    (
+                        Some(Block::Heading { .. } | Block::Paragraph { .. }),
+                        Some(Block::List { .. })
+                    ) | (Some(Block::List { .. }), Some(Block::Paragraph { .. }))
+                )
             });
-        if !same_block_kind && !heading_change && !callout_change && !quote_change && !list_change {
+        if !same_block_kind
+            && !heading_change
+            && !callout_change
+            && !quote_change
+            && !list_change
+            && !emptied_to_virtual_blank
+        {
             self.set_status_notice("This edit would change the containing Markdown block.", cx);
             return;
         }
@@ -5160,11 +5258,17 @@ impl TypesetWorkspace {
             {
                 cache.refresh_block_assets(&next_mapped.document.blocks[block_index]);
             }
+            let old_len = cache.doc.blocks.len();
             cache.doc = next_mapped.document;
+            let new_len = cache.doc.blocks.len();
             cache.replace_inline_source_maps(next_mapped.inline_source_maps);
             self.outline.headings = cache.doc.outline.clone();
-            self.list_state
-                .remeasure_items(block_index..block_index + 1);
+            if old_len != new_len {
+                self.list_state.reset(new_len);
+            } else {
+                self.list_state
+                    .remeasure_items(block_index..block_index + 1);
+            }
         }
         self.schedule_autosave(&tab.id, std::time::Duration::from_millis(750), cx);
         self.schedule_recovery_draft(&tab.id, std::time::Duration::from_millis(300), cx);
@@ -5698,7 +5802,7 @@ impl TypesetWorkspace {
             self.set_status_notice("The empty list item changed. Click it again.", cx);
             return;
         };
-        let mut next_mapped = parse_markdown_to_document_mapped(&applied.content, &tab.title);
+        let mut next_mapped = parse_editor_mapped(&applied.content, &tab.title);
         Self::reconcile_editor_maps(
             editor,
             &mut next_mapped.inline_source_maps,
@@ -5815,7 +5919,9 @@ impl TypesetWorkspace {
             return;
         };
         let pos = virtual_map.leaf_source.start.get().min(tab.content.len());
-        let is_line_break = insert.contains(['\n', '\r']);
+        let is_line_break =
+            kind == EditKind::Structural && matches!(insert.as_str(), "\n" | "\r" | "\r\n");
+        let is_multiline_paste = !is_line_break && insert.contains(['\n', '\r']);
         let (splice, applied, mut next_mapped) = if is_line_break {
             let needs_double = pos == tab.content.len()
                 && !tab.content.is_empty()
@@ -5837,13 +5943,32 @@ impl TypesetWorkspace {
                 self.set_status_notice("Could not insert a blank line here.", cx);
                 return;
             };
-            let mut next_mapped = parse_markdown_to_document_mapped(&applied.content, &tab.title);
-            inject_virtual_blank_leaves(
-                &applied.content,
-                &next_mapped.document.blocks,
-                &mut next_mapped.inline_source_maps,
-            );
-            append_virtual_editor_block(&applied.content, &mut next_mapped.document);
+            let next_mapped = parse_editor_mapped(&applied.content, &tab.title);
+            (splice, applied, next_mapped)
+        } else if is_multiline_paste {
+            let normalized = insert.replace("\r\n", "\n").replace('\r', "\n");
+            let needs_trailing_nl = pos < tab.content.len()
+                && tab.content.as_bytes()[pos] == b'\n'
+                && tab.content.as_bytes().get(pos + 1) != Some(&b'\n')
+                && !normalized.ends_with('\n');
+            let source_insert = if needs_trailing_nl {
+                format!("{normalized}\n")
+            } else {
+                normalized
+            };
+            let splice = Splice {
+                range: graphite_core::document_edits::source_range(pos..pos),
+                expected: String::new(),
+                insert: source_insert,
+            };
+            let Ok(applied) = graphite_core::document_edits::apply_splices(
+                &tab.content,
+                std::slice::from_ref(&splice),
+            ) else {
+                self.set_status_notice("Could not paste text here.", cx);
+                return;
+            };
+            let next_mapped = parse_editor_mapped(&applied.content, &tab.title);
             (splice, applied, next_mapped)
         } else {
             let needs_trailing_nl = pos < tab.content.len()
@@ -5870,14 +5995,7 @@ impl TypesetWorkspace {
                     std::slice::from_ref(&splice),
                 )
                 .ok()?;
-                let mut next_mapped =
-                    parse_markdown_to_document_mapped(&applied.content, &tab.title);
-                inject_virtual_blank_leaves(
-                    &applied.content,
-                    &next_mapped.document.blocks,
-                    &mut next_mapped.inline_source_maps,
-                );
-                append_virtual_editor_block(&applied.content, &mut next_mapped.document);
+                let next_mapped = parse_editor_mapped(&applied.content, &tab.title);
                 let visible_ok = next_mapped
                     .inline_source_maps
                     .get(leaf_index)
@@ -5891,6 +6009,7 @@ impl TypesetWorkspace {
             };
             result
         };
+        let inserted_end = pos + splice.insert.len();
         Self::reconcile_editor_maps(
             editor,
             &mut next_mapped.inline_source_maps,
@@ -5905,6 +6024,17 @@ impl TypesetWorkspace {
                 return;
             };
             (LeafId(target_map.leaf_id), 0)
+        } else if is_multiline_paste {
+            let target_map = next_mapped
+                .inline_source_maps
+                .iter()
+                .rev()
+                .find(|map| map.leaf_source.start.get() <= inserted_end)
+                .or_else(|| next_mapped.inline_source_maps.get(leaf_index));
+            let Some(target_map) = target_map else {
+                return;
+            };
+            (LeafId(target_map.leaf_id), target_map.visible_text.len())
         } else if let Some(map) = next_mapped.inline_source_maps.get(leaf_index) {
             (LeafId(map.leaf_id), map.visible_text.len())
         } else {
@@ -5998,7 +6128,7 @@ impl TypesetWorkspace {
             self.set_status_notice("The document changed. Click the code and try again.", cx);
             return;
         };
-        let mut next_mapped = parse_markdown_to_document_mapped(&applied.content, &tab.title);
+        let mut next_mapped = parse_editor_mapped(&applied.content, &tab.title);
         if mapped.document.blocks.len() != next_mapped.document.blocks.len()
             || !matches!(
                 next_mapped.document.blocks.get(block_index),
@@ -6154,7 +6284,16 @@ impl TypesetWorkspace {
         let start_row = start_position / width;
         let start_col = start_position % width;
         if start_row + matrix.len() > height || start_col + columns > width {
-            self.set_status_notice("Pasted rectangle exceeds table dimensions.", cx);
+            self.paste_table_rectangle_expanding(
+                tab,
+                editor,
+                mapped,
+                block_index,
+                start_row,
+                start_col,
+                &matrix,
+                cx,
+            );
             return;
         }
         let mut edits = Vec::new();
@@ -6187,7 +6326,7 @@ impl TypesetWorkspace {
             self.set_status_notice("Table paste overlaps unsupported Markdown syntax.", cx);
             return;
         };
-        let mut next_mapped = parse_markdown_to_document_mapped(&applied.content, &tab.title);
+        let mut next_mapped = parse_editor_mapped(&applied.content, &tab.title);
         let Some(Block::Table {
             headers: next_headers,
             rows: next_rows,
@@ -6322,7 +6461,7 @@ impl TypesetWorkspace {
             self.set_status_notice("Select text to apply formatting.", cx);
             return;
         }
-        let mut mapped = parse_markdown_to_document_mapped(&tab.content, &tab.title);
+        let mut mapped = parse_editor_mapped(&tab.content, &tab.title);
         Self::reconcile_editor_maps(
             &editor,
             &mut mapped.inline_source_maps,
@@ -6336,6 +6475,21 @@ impl TypesetWorkspace {
                 cx,
             );
             return;
+        };
+        let visible = if mark != InlineMark::Code
+            && let Some(selected_slice) = map.visible_text.get(visible.clone())
+        {
+            let lead = selected_slice.len() - selected_slice.trim_start_matches([' ', '\t']).len();
+            let trail = selected_slice.len() - selected_slice.trim_end_matches([' ', '\t']).len();
+            let start = visible.start + lead;
+            let end = visible.end.saturating_sub(trail);
+            if start >= end {
+                self.set_status_notice("Select text to apply formatting.", cx);
+                return;
+            }
+            start..end
+        } else {
+            visible
         };
         let before_marked = mapped_range_has_mark(map, visible.clone(), mark);
         let edits = match mapped_toggle_mark_splices(
@@ -6358,7 +6512,7 @@ impl TypesetWorkspace {
             self.set_status_notice("The document changed. Select the text again.", cx);
             return;
         };
-        let mut next = parse_markdown_to_document_mapped(&applied.content, &tab.title);
+        let mut next = parse_editor_mapped(&applied.content, &tab.title);
         let Some(map_index) = editor.read(cx).leaf_index(leaf) else {
             return;
         };
@@ -6484,6 +6638,109 @@ impl TypesetWorkspace {
         ) else {
             return;
         };
+        if left.visible_text.is_empty() && left.leaf_source.start == left.leaf_source.end {
+            let pos = left.leaf_source.start.get();
+            let mut candidates = Vec::new();
+            if pos < tab.content.len() && tab.content.as_bytes()[pos] == b'\n' {
+                candidates.push(pos..pos + 1);
+            }
+            if pos + 1 < tab.content.len()
+                && tab.content.as_bytes()[pos] == b'\r'
+                && tab.content.as_bytes()[pos + 1] == b'\n'
+            {
+                candidates.push(pos..pos + 2);
+            }
+            if pos > 0 && tab.content.as_bytes()[pos - 1] == b'\n' {
+                let start = if pos >= 2 && tab.content.as_bytes()[pos - 2] == b'\r' {
+                    pos - 2
+                } else {
+                    pos - 1
+                };
+                candidates.push(start..pos);
+            }
+            let old_leaf_count = mapped.inline_source_maps.len();
+            for range in candidates {
+                let Some(expected) = tab.content.get(range.clone()) else {
+                    continue;
+                };
+                let splice = Splice {
+                    range: graphite_core::document_edits::source_range(range),
+                    expected: expected.to_owned(),
+                    insert: String::new(),
+                };
+                let Ok(applied) = graphite_core::document_edits::apply_splices(
+                    &tab.content,
+                    std::slice::from_ref(&splice),
+                ) else {
+                    continue;
+                };
+                let mut next_mapped = parse_editor_mapped(&applied.content, &tab.title);
+                if next_mapped.inline_source_maps.len() + 1 != old_leaf_count {
+                    continue;
+                }
+                Self::reconcile_editor_maps(
+                    &editor,
+                    &mut next_mapped.inline_source_maps,
+                    std::slice::from_ref(&splice),
+                    &applied.content,
+                    cx,
+                );
+                let Some(next_map) = next_mapped.inline_source_maps.get(left_index) else {
+                    return;
+                };
+                let joined_leaf = LeafId(next_map.leaf_id);
+                let after_anchor = Anchor {
+                    leaf: joined_leaf,
+                    visible_byte: VisibleByte::new(0),
+                    affinity: crate::typeset::document_model::SourceAffinity::Downstream,
+                };
+                let transaction = EditorTransaction {
+                    base_revision: editor.read(cx).revision,
+                    edits: vec![splice],
+                    before: selection,
+                    after: Selection {
+                        anchor: after_anchor,
+                        head: after_anchor,
+                    },
+                    kind: EditKind::Structural,
+                    style_key: Vec::new(),
+                };
+                let mut content = tab.content.clone();
+                let result = editor.update(cx, |editor, cx| {
+                    let timestamp_ms = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|duration| duration.as_millis().min(u64::MAX as u128) as u64)
+                        .unwrap_or_default();
+                    let result = editor.apply(&mut content, transaction, timestamp_ms);
+                    if matches!(result, Ok(true)) {
+                        editor.set_input_projection(joined_leaf, next_map.visible_text.clone());
+                        editor.sync_reveal(&content, &next_mapped.inline_source_maps, true, None);
+                    }
+                    cx.notify();
+                    result
+                });
+                if !matches!(result, Ok(true)) || content != applied.content {
+                    return;
+                }
+                if let Some(current) = self.tabs.iter_mut().find(|current| current.id == tab.id) {
+                    current.content.clone_from(&content);
+                    current.dirty = current.content != current.saved_content;
+                }
+                if let Some(cache) = self.render_cache.as_ref() {
+                    let mut cache = lock_document_cache(cache);
+                    cache.doc = next_mapped.document;
+                    let new_len = cache.doc.blocks.len();
+                    cache.replace_inline_source_maps(next_mapped.inline_source_maps);
+                    self.outline.headings = cache.doc.outline.clone();
+                    self.list_state.reset(new_len);
+                }
+                self.schedule_autosave(&tab.id, std::time::Duration::from_millis(750), cx);
+                self.schedule_recovery_draft(&tab.id, std::time::Duration::from_millis(300), cx);
+                cx.notify();
+                return;
+            }
+            return;
+        }
         if right.visible_text.is_empty() && right.leaf_source.start == right.leaf_source.end {
             let pos = right.leaf_source.start.get();
             let mut candidates = Vec::new();
@@ -6739,6 +6996,417 @@ impl TypesetWorkspace {
         cx.notify();
     }
 
+    fn insert_table_cell_line_break(
+        &mut self,
+        tab: &TypesetTab,
+        editor: &Entity<InkEditor>,
+        mapped: &MappedDocument,
+        block_index: usize,
+        leaf: LeafId,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(map) = source_map_for_leaf(&mapped.inline_source_maps, leaf) else {
+            return;
+        };
+        let selection = editor.read(cx).selection;
+        let caret = selection
+            .head
+            .visible_byte
+            .get()
+            .min(map.visible_text.len());
+        let Ok(edits) = mapped_source_splices(
+            &tab.content,
+            map,
+            caret..caret,
+            "<br>",
+            selection.head.affinity,
+        ) else {
+            self.set_status_notice("Could not insert a line break here.", cx);
+            return;
+        };
+        let Ok(applied) = graphite_core::document_edits::apply_splices(&tab.content, &edits) else {
+            self.set_status_notice("The document changed. Click the cell again.", cx);
+            return;
+        };
+        let mut next_mapped = parse_markdown_to_document_mapped(&applied.content, &tab.title);
+        inject_virtual_blank_leaves(
+            &applied.content,
+            &next_mapped.document.blocks,
+            &mut next_mapped.inline_source_maps,
+        );
+        append_virtual_editor_block(&applied.content, &mut next_mapped.document);
+        Self::reconcile_editor_maps(
+            editor,
+            &mut next_mapped.inline_source_maps,
+            &edits,
+            &applied.content,
+            cx,
+        );
+        let after_anchor = Anchor {
+            leaf,
+            visible_byte: VisibleByte::new(caret + 1),
+            affinity: crate::typeset::document_model::SourceAffinity::Downstream,
+        };
+        let transaction = EditorTransaction {
+            base_revision: editor.read(cx).revision,
+            edits,
+            before: selection,
+            after: Selection {
+                anchor: after_anchor,
+                head: after_anchor,
+            },
+            kind: EditKind::Structural,
+            style_key: Vec::new(),
+        };
+        let mut content = tab.content.clone();
+        let result = editor.update(cx, |editor, cx| {
+            let timestamp_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|duration| duration.as_millis().min(u64::MAX as u128) as u64)
+                .unwrap_or_default();
+            let result = editor.apply(&mut content, transaction, timestamp_ms);
+            if matches!(result, Ok(true))
+                && let Some(next_map) = source_map_for_leaf(&next_mapped.inline_source_maps, leaf)
+            {
+                editor.set_input_projection(leaf, next_map.visible_text.clone());
+            }
+            cx.notify();
+            result
+        });
+        if !matches!(result, Ok(true)) || content != applied.content {
+            self.set_status_notice("The document changed. Click the cell again.", cx);
+            return;
+        }
+        if let Some(current) = self.tabs.iter_mut().find(|current| current.id == tab.id) {
+            current.content.clone_from(&content);
+            current.dirty = current.content != current.saved_content;
+        }
+        if let Some(cache) = self.render_cache.as_ref() {
+            let mut cache = lock_document_cache(cache);
+            cache.doc = next_mapped.document;
+            cache.replace_inline_source_maps(next_mapped.inline_source_maps);
+            self.list_state
+                .remeasure_items(block_index..block_index + 1);
+        }
+        self.schedule_autosave(&tab.id, std::time::Duration::from_millis(750), cx);
+        self.schedule_recovery_draft(&tab.id, std::time::Duration::from_millis(300), cx);
+        cx.notify();
+    }
+
+    fn try_remove_table_row_on_backspace(
+        &mut self,
+        leaf: LeafId,
+        force_ctrl: bool,
+        cell_text: &str,
+        selection: Selection,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(tab) = self
+            .active_tab()
+            .filter(|tab| self.editing && tab.is_markdown() && !tab.external_conflict)
+            .cloned()
+        else {
+            return false;
+        };
+        let Some(shared_cache) = self.render_cache.as_ref() else {
+            return false;
+        };
+        let (table_start, body_row_idx, is_trailing, row_becomes_empty) = {
+            let cache = lock_document_cache(shared_cache);
+            if cache.tab_id != tab.id {
+                return false;
+            }
+            let Some(current_map) = source_map_for_leaf(&cache.inline_source_maps, leaf) else {
+                return false;
+            };
+            let pos = current_map.leaf_source.start.get();
+            let Some(Block::Table {
+                rows, source_range, ..
+            }) = cache
+                .doc
+                .blocks
+                .iter()
+                .find(|block| block.source_range().contains(&pos))
+            else {
+                return false;
+            };
+            if rows.len() <= 1 {
+                return false;
+            }
+            let mut found = None;
+            for (r_idx, row) in rows.iter().enumerate() {
+                for (c_idx, cell) in row.iter().enumerate() {
+                    if cell.source_range.contains(&pos) || cell.source_range.start == pos {
+                        found = Some((r_idx, c_idx));
+                        break;
+                    }
+                }
+                if found.is_some() {
+                    break;
+                }
+            }
+            let Some((r_idx, c_idx)) = found else {
+                return false;
+            };
+            let is_trailing = r_idx + 1 == rows.len();
+            let others_empty = rows[r_idx].iter().enumerate().all(|(ci, cell)| {
+                ci == c_idx
+                    || crate::typeset::markdown::inlines_plain_text(&cell.inlines)
+                        .trim()
+                        .is_empty()
+            });
+            let sel_lo = selection
+                .anchor
+                .visible_byte
+                .get()
+                .min(selection.head.visible_byte.get());
+            let sel_hi = selection
+                .anchor
+                .visible_byte
+                .get()
+                .max(selection.head.visible_byte.get());
+            let at_start_empty = cell_text.is_empty() && sel_lo == 0 && sel_hi == 0;
+            let deleting_last_char = !cell_text.is_empty()
+                && ((sel_lo == 0 && sel_hi == cell_text.len())
+                    || (sel_lo == sel_hi
+                        && sel_lo == cell_text.len()
+                        && cell_text.chars().count() == 1));
+            (
+                source_range.start,
+                r_idx,
+                is_trailing,
+                others_empty && (at_start_empty || deleting_last_char),
+            )
+        };
+        if force_ctrl || (is_trailing && row_becomes_empty) {
+            self.apply_table_edit_action(
+                table_start,
+                TableEditAction::RemoveRow(Some(body_row_idx)),
+                cx,
+            );
+            return true;
+        }
+        false
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn paste_table_rectangle_expanding(
+        &mut self,
+        tab: &TypesetTab,
+        editor: &Entity<InkEditor>,
+        mapped: &crate::typeset::document_model::MappedDocument,
+        block_index: usize,
+        start_row: usize,
+        start_col: usize,
+        matrix: &[Vec<String>],
+        cx: &mut Context<Self>,
+    ) {
+        let Some(Block::Table {
+            alignments,
+            headers,
+            rows,
+            source_range,
+        }) = mapped.document.blocks.get(block_index)
+        else {
+            return;
+        };
+        let raw_cell = |range: &std::ops::Range<usize>| -> String {
+            tab.content
+                .get(range.clone())
+                .unwrap_or_default()
+                .trim()
+                .trim_matches('|')
+                .trim()
+                .replace(['\r', '\n'], " ")
+        };
+        let old_cols = headers.len();
+        let paste_cols = matrix.first().map_or(0, Vec::len);
+        let new_cols = old_cols.max(start_col + paste_cols);
+        let new_total_rows = (rows.len() + 1).max(start_row + matrix.len());
+        let new_body_rows = new_total_rows.saturating_sub(1);
+
+        let mut header_cells: Vec<String> =
+            headers.iter().map(|c| raw_cell(&c.source_range)).collect();
+        while header_cells.len() < new_cols {
+            header_cells.push(format!("Column {}", header_cells.len() + 1));
+        }
+        let mut next_alignments = alignments.clone();
+        next_alignments.resize(new_cols, TableAlignment::None);
+
+        let mut body_rows: Vec<Vec<String>> = rows
+            .iter()
+            .map(|row| {
+                let mut cells: Vec<String> =
+                    row.iter().map(|c| raw_cell(&c.source_range)).collect();
+                cells.resize(new_cols, String::new());
+                cells
+            })
+            .collect();
+        while body_rows.len() < new_body_rows {
+            body_rows.push(vec![String::new(); new_cols]);
+        }
+
+        let mut last_target = (start_row, start_col);
+        for (r_off, values) in matrix.iter().enumerate() {
+            for (c_off, value) in values.iter().enumerate() {
+                let r = start_row + r_off;
+                let c = start_col + c_off;
+                let sanitized = value
+                    .replace('|', "&#124;")
+                    .replace("\r\n", "<br>")
+                    .replace(['\r', '\n'], "<br>");
+                if r == 0 {
+                    if let Some(slot) = header_cells.get_mut(c) {
+                        *slot = sanitized;
+                    }
+                } else if let Some(slot) = body_rows.get_mut(r - 1).and_then(|row| row.get_mut(c)) {
+                    *slot = sanitized;
+                }
+                last_target = (r, c);
+            }
+        }
+
+        let format_row = |cells: &[String]| -> String {
+            let mut line = String::from("|");
+            for cell in cells {
+                line.push(' ');
+                if cell.is_empty() {
+                    line.push(' ');
+                } else {
+                    line.push_str(cell);
+                }
+                line.push_str(" |");
+            }
+            line
+        };
+        let mut lines = Vec::with_capacity(body_rows.len() + 2);
+        lines.push(format_row(&header_cells));
+        let sep: Vec<String> = next_alignments
+            .iter()
+            .map(|align| match align {
+                TableAlignment::None => "---".to_string(),
+                TableAlignment::Left => ":---".to_string(),
+                TableAlignment::Center => ":---:".to_string(),
+                TableAlignment::Right => "---:".to_string(),
+            })
+            .collect();
+        lines.push(format_row(&sep));
+        for row in &body_rows {
+            lines.push(format_row(row));
+        }
+        let Some(expected) = tab.content.get(source_range.clone()) else {
+            return;
+        };
+        let mut replacement = lines.join("\n");
+        if expected.ends_with("\r\n") {
+            replacement = replacement.replace('\n', "\r\n");
+            replacement.push_str("\r\n");
+        } else if expected.ends_with('\n') {
+            replacement.push('\n');
+        }
+        let splice = Splice {
+            range: graphite_core::document_edits::source_range(source_range.clone()),
+            expected: expected.to_owned(),
+            insert: replacement,
+        };
+        let Ok(applied) = graphite_core::document_edits::apply_splices(
+            &tab.content,
+            std::slice::from_ref(&splice),
+        ) else {
+            self.set_status_notice("Table paste overlaps unsupported Markdown syntax.", cx);
+            return;
+        };
+        let mut next_mapped = parse_markdown_to_document_mapped(&applied.content, &tab.title);
+        inject_virtual_blank_leaves(
+            &applied.content,
+            &next_mapped.document.blocks,
+            &mut next_mapped.inline_source_maps,
+        );
+        append_virtual_editor_block(&applied.content, &mut next_mapped.document);
+        Self::reconcile_editor_maps(
+            editor,
+            &mut next_mapped.inline_source_maps,
+            std::slice::from_ref(&splice),
+            &applied.content,
+            cx,
+        );
+        let selection = editor.read(cx).selection;
+        let target_leaf = next_mapped
+            .document
+            .blocks
+            .get(block_index)
+            .and_then(|block| match block {
+                Block::Table { headers, rows, .. } => {
+                    let (tr, tc) = last_target;
+                    let cell = if tr == 0 {
+                        headers.get(tc).or_else(|| headers.first())
+                    } else {
+                        rows.get(tr - 1)
+                            .and_then(|row| row.get(tc).or_else(|| row.first()))
+                            .or_else(|| headers.first())
+                    };
+                    cell.and_then(|c| {
+                        leaf_id_for_source_range(&next_mapped.inline_source_maps, &c.source_range)
+                    })
+                }
+                _ => None,
+            })
+            .unwrap_or(selection.head.leaf);
+        let target_caret = source_map_for_leaf(&next_mapped.inline_source_maps, target_leaf)
+            .map_or(0, |m| m.visible_text.len());
+        let after_anchor = Anchor {
+            leaf: target_leaf,
+            visible_byte: VisibleByte::new(target_caret),
+            affinity: crate::typeset::document_model::SourceAffinity::Downstream,
+        };
+        let transaction = EditorTransaction {
+            base_revision: editor.read(cx).revision,
+            edits: vec![splice],
+            before: selection,
+            after: Selection {
+                anchor: after_anchor,
+                head: after_anchor,
+            },
+            kind: EditKind::Paste,
+            style_key: Vec::new(),
+        };
+        let mut content = tab.content.clone();
+        let result = editor.update(cx, |editor, cx| {
+            let timestamp_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|duration| duration.as_millis().min(u64::MAX as u128) as u64)
+                .unwrap_or_default();
+            let result = editor.apply(&mut content, transaction, timestamp_ms);
+            if matches!(result, Ok(true))
+                && let Some(target_map) =
+                    source_map_for_leaf(&next_mapped.inline_source_maps, target_leaf)
+            {
+                editor.set_input_projection(target_leaf, target_map.visible_text.clone());
+            }
+            cx.notify();
+            result
+        });
+        if !matches!(result, Ok(true)) || content != applied.content {
+            self.set_status_notice("The document changed. Click the table and paste again.", cx);
+            return;
+        }
+        if let Some(current) = self.tabs.iter_mut().find(|current| current.id == tab.id) {
+            current.content.clone_from(&content);
+            current.dirty = current.content != current.saved_content;
+        }
+        if let Some(cache) = self.render_cache.as_ref() {
+            let mut cache = lock_document_cache(cache);
+            cache.doc = next_mapped.document.clone();
+            cache.replace_inline_source_maps(next_mapped.inline_source_maps.clone());
+            self.outline.headings = cache.doc.outline.clone();
+            self.list_state
+                .remeasure_items(block_index..block_index + 1);
+        }
+        self.schedule_autosave(&tab.id, std::time::Duration::from_millis(750), cx);
+        self.schedule_recovery_draft(&tab.id, std::time::Duration::from_millis(300), cx);
+        cx.notify();
+    }
+
     fn apply_table_edit_action(
         &mut self,
         table_start: usize,
@@ -6848,43 +7516,110 @@ impl TypesetWorkspace {
             })
             .collect();
         let mut next_alignments = alignments;
-        next_alignments.resize(col_count, TableAlignment::Left);
+        next_alignments.resize(col_count, TableAlignment::None);
+        let mut target_cell: (usize, usize) = (active_row.unwrap_or(0), active_col);
 
         match action {
-            TableEditAction::AddRow => {
-                let insert_at = match active_row {
-                    Some(0) => 0,
-                    Some(r) => r.min(body_rows.len()),
-                    None => body_rows.len(),
-                };
-                body_rows.insert(insert_at, vec![String::new(); col_count]);
+            TableEditAction::AppendRow => {
+                let insert_at = body_rows.len();
+                body_rows.push(vec![String::new(); col_count]);
+                target_cell = (insert_at + 1, 0);
             }
-            TableEditAction::RemoveRow => {
+            TableEditAction::InsertRowBefore(row_idx) => {
+                let insert_at = row_idx.min(body_rows.len());
+                body_rows.insert(insert_at, vec![String::new(); col_count]);
+                target_cell = (insert_at + 1, 0);
+            }
+            TableEditAction::InsertRowAfter(row_idx) => {
+                let insert_at = (row_idx + 1).min(body_rows.len());
+                body_rows.insert(insert_at, vec![String::new(); col_count]);
+                target_cell = (insert_at + 1, 0);
+            }
+            TableEditAction::DuplicateRow(row_idx) => {
+                if let Some(row) = body_rows.get(row_idx).cloned() {
+                    let insert_at = (row_idx + 1).min(body_rows.len());
+                    body_rows.insert(insert_at, row);
+                    target_cell = (insert_at + 1, 0);
+                }
+            }
+            TableEditAction::RemoveRow(row_opt) => {
                 if body_rows.len() <= 1 {
                     self.set_status_notice("A table needs at least one data row.", cx);
                     return;
                 }
-                let remove_at = match active_row {
-                    Some(r) if r > 0 && r - 1 < body_rows.len() => r - 1,
-                    _ => body_rows.len() - 1,
+                let remove_at = match row_opt {
+                    Some(r) if r < body_rows.len() => r,
+                    _ => match active_row {
+                        Some(r) if r > 0 && r - 1 < body_rows.len() => r - 1,
+                        _ => body_rows.len() - 1,
+                    },
                 };
                 body_rows.remove(remove_at);
+                let next_body = remove_at.min(body_rows.len().saturating_sub(1));
+                target_cell = (next_body + 1, active_col.min(col_count.saturating_sub(1)));
             }
-            TableEditAction::AddColumn => {
-                let insert_at = (active_col + 1).min(header_cells.len());
+            TableEditAction::MoveRow { from, to } => {
+                if from < body_rows.len() && to < body_rows.len() && from != to {
+                    let row = body_rows.remove(from);
+                    body_rows.insert(to, row);
+                    target_cell = (to + 1, active_col.min(col_count.saturating_sub(1)));
+                } else {
+                    return;
+                }
+            }
+            TableEditAction::AppendColumn => {
+                let insert_at = header_cells.len();
+                let new_label = format!("Column {}", header_cells.len() + 1);
+                header_cells.push(new_label);
+                next_alignments.push(TableAlignment::None);
+                for row in &mut body_rows {
+                    row.push(String::new());
+                }
+                target_cell = (0, insert_at);
+            }
+            TableEditAction::InsertColumnBefore(col_idx) => {
+                let insert_at = col_idx.min(header_cells.len());
                 let new_label = format!("Column {}", header_cells.len() + 1);
                 header_cells.insert(insert_at, new_label);
-                next_alignments.insert(insert_at, TableAlignment::Left);
+                next_alignments.insert(insert_at, TableAlignment::None);
                 for row in &mut body_rows {
                     row.insert(insert_at, String::new());
                 }
+                target_cell = (0, insert_at);
             }
-            TableEditAction::RemoveColumn => {
+            TableEditAction::InsertColumnAfter(col_idx) => {
+                let insert_at = (col_idx + 1).min(header_cells.len());
+                let new_label = format!("Column {}", header_cells.len() + 1);
+                header_cells.insert(insert_at, new_label);
+                next_alignments.insert(insert_at, TableAlignment::None);
+                for row in &mut body_rows {
+                    row.insert(insert_at, String::new());
+                }
+                target_cell = (0, insert_at);
+            }
+            TableEditAction::DuplicateColumn(col_idx) => {
+                if col_idx < header_cells.len() {
+                    let insert_at = (col_idx + 1).min(header_cells.len());
+                    let dup_header = header_cells[col_idx].clone();
+                    let dup_align = next_alignments
+                        .get(col_idx)
+                        .copied()
+                        .unwrap_or(TableAlignment::None);
+                    header_cells.insert(insert_at, dup_header);
+                    next_alignments.insert(insert_at, dup_align);
+                    for row in &mut body_rows {
+                        let cell = row.get(col_idx).cloned().unwrap_or_default();
+                        row.insert(insert_at, cell);
+                    }
+                    target_cell = (0, insert_at);
+                }
+            }
+            TableEditAction::RemoveColumn(col_opt) => {
                 if header_cells.len() <= 1 {
                     self.set_status_notice("A table needs at least one column.", cx);
                     return;
                 }
-                let remove_at = active_col.min(header_cells.len() - 1);
+                let remove_at = col_opt.unwrap_or(active_col).min(header_cells.len() - 1);
                 header_cells.remove(remove_at);
                 next_alignments.remove(remove_at);
                 for row in &mut body_rows {
@@ -6892,23 +7627,37 @@ impl TypesetWorkspace {
                         row.remove(remove_at);
                     }
                 }
+                target_cell = (
+                    active_row.unwrap_or(0),
+                    remove_at.min(header_cells.len().saturating_sub(1)),
+                );
             }
-            TableEditAction::AlignLeft => {
-                if let Some(slot) = next_alignments.get_mut(active_col) {
-                    *slot = TableAlignment::Left;
+            TableEditAction::MoveColumn { from, to } => {
+                if from < header_cells.len() && to < header_cells.len() && from != to {
+                    let h = header_cells.remove(from);
+                    header_cells.insert(to, h);
+                    let a = next_alignments.remove(from);
+                    next_alignments.insert(to, a);
+                    for row in &mut body_rows {
+                        if from < row.len() {
+                            let c = row.remove(from);
+                            let idx = to.min(row.len());
+                            row.insert(idx, c);
+                        }
+                    }
+                    target_cell = (active_row.unwrap_or(0), to);
+                } else {
+                    return;
                 }
             }
-            TableEditAction::AlignCenter => {
-                if let Some(slot) = next_alignments.get_mut(active_col) {
-                    *slot = TableAlignment::Center;
+            TableEditAction::AlignColumn(col_idx, align) => {
+                if let Some(slot) = next_alignments.get_mut(col_idx) {
+                    *slot = align;
                 }
-            }
-            TableEditAction::AlignRight => {
-                if let Some(slot) = next_alignments.get_mut(active_col) {
-                    *slot = TableAlignment::Right;
-                }
+                target_cell = (active_row.unwrap_or(0), col_idx.min(col_count - 1));
             }
         }
+        self.table_selection = None;
 
         let format_row = |cells: &[String]| -> String {
             let mut line = String::from("|");
@@ -6928,7 +7677,8 @@ impl TypesetWorkspace {
         let sep: Vec<String> = next_alignments
             .iter()
             .map(|align| match align {
-                TableAlignment::Left => "---".to_string(),
+                TableAlignment::None => "---".to_string(),
+                TableAlignment::Left => ":---".to_string(),
                 TableAlignment::Center => ":---:".to_string(),
                 TableAlignment::Right => "---:".to_string(),
             })
@@ -6978,9 +7728,19 @@ impl TypesetWorkspace {
             .blocks
             .get(block_index)
             .and_then(|block| match block {
-                Block::Table { headers, .. } => headers.first().and_then(|cell| {
-                    leaf_id_for_source_range(&next_mapped.inline_source_maps, &cell.source_range)
-                }),
+                Block::Table { headers, rows, .. } => {
+                    let (tr, tc) = target_cell;
+                    let cell = if tr == 0 {
+                        headers.get(tc).or_else(|| headers.first())
+                    } else {
+                        rows.get(tr - 1)
+                            .and_then(|row| row.get(tc).or_else(|| row.first()))
+                            .or_else(|| headers.first())
+                    };
+                    cell.and_then(|c| {
+                        leaf_id_for_source_range(&next_mapped.inline_source_maps, &c.source_range)
+                    })
+                }
                 _ => None,
             })
             .unwrap_or(active_leaf);
@@ -7044,7 +7804,7 @@ impl TypesetWorkspace {
         reverse: bool,
         vertical: bool,
         window: &mut Window,
-        cx: &mut gpui::App,
+        cx: &mut Context<Self>,
     ) -> bool {
         let Some(tab) = self.active_tab().filter(|tab| tab.is_markdown()).cloned() else {
             return false;
@@ -7052,60 +7812,99 @@ impl TypesetWorkspace {
         let Some(editor) = self.ink_editors.get(&tab.id).cloned() else {
             return false;
         };
+        let (table_start, target_range_opt, append_row_on_tab) = {
+            let Some(shared_cache) = self.render_cache.as_ref() else {
+                return false;
+            };
+            let cache = lock_document_cache(shared_cache);
+            if cache.tab_id != tab.id {
+                return false;
+            }
+            let Some(current_map) = source_map_for_leaf(&cache.inline_source_maps, leaf) else {
+                return false;
+            };
+            let Some(Block::Table {
+                headers,
+                rows,
+                source_range,
+                ..
+            }) = cache.doc.blocks.iter().find(|block| {
+                block
+                    .source_range()
+                    .contains(&current_map.leaf_source.start.get())
+            })
+            else {
+                return false;
+            };
+
+            let mut cells: Vec<(usize, usize, std::ops::Range<usize>)> = Vec::new();
+            for (column, cell) in headers.iter().enumerate() {
+                cells.push((0, column, cell.source_range.clone()));
+            }
+            for (row_index, row) in rows.iter().enumerate() {
+                for (column, cell) in row.iter().enumerate() {
+                    cells.push((row_index + 1, column, cell.source_range.clone()));
+                }
+            }
+            let Some((current_row, current_column, _)) = cells
+                .iter()
+                .find(|(_, _, range)| *range == current_map.leaf_source_range())
+            else {
+                return false;
+            };
+            if vertical {
+                let target_row = if reverse {
+                    current_row.checked_sub(1)
+                } else {
+                    Some(current_row + 1)
+                };
+                let target = target_row.and_then(|tr| {
+                    cells
+                        .iter()
+                        .find(|(row, column, _)| *row == tr && *column == *current_column)
+                        .map(|(_, _, r)| r.clone())
+                });
+                (source_range.start, target, false)
+            } else {
+                let Some(index) = cells
+                    .iter()
+                    .position(|(_, _, range)| *range == current_map.leaf_source_range())
+                else {
+                    return false;
+                };
+                if reverse {
+                    let target = index
+                        .checked_sub(1)
+                        .and_then(|i| cells.get(i))
+                        .map(|(_, _, r)| r.clone());
+                    (source_range.start, target, false)
+                } else if index + 1 >= cells.len() {
+                    (source_range.start, None, true)
+                } else {
+                    (
+                        source_range.start,
+                        cells.get(index + 1).map(|(_, _, r)| r.clone()),
+                        false,
+                    )
+                }
+            }
+        };
+        if append_row_on_tab {
+            self.apply_table_edit_action(table_start, TableEditAction::AppendRow, cx);
+            if let Some(focus) = editor.read(cx).focus_handle() {
+                window.notify_text_selection_changed(&focus);
+                window.notify_text_input_changed(&focus);
+            }
+            return true;
+        }
+        let Some(target_range) = target_range_opt else {
+            return !vertical;
+        };
         let Some(shared_cache) = self.render_cache.as_ref() else {
             return false;
         };
         let cache = lock_document_cache(shared_cache);
-        if cache.tab_id != tab.id {
-            return false;
-        }
-        let Some(current_map) = source_map_for_leaf(&cache.inline_source_maps, leaf) else {
-            return false;
-        };
-        let Some(Block::Table { headers, rows, .. }) = cache.doc.blocks.iter().find(|block| {
-            block
-                .source_range()
-                .contains(&current_map.leaf_source.start.get())
-        }) else {
-            return false;
-        };
-
-        let mut cells: Vec<(usize, usize, std::ops::Range<usize>)> = Vec::new();
-        for (column, cell) in headers.iter().enumerate() {
-            cells.push((0, column, cell.source_range.clone()));
-        }
-        for (row_index, row) in rows.iter().enumerate() {
-            for (column, cell) in row.iter().enumerate() {
-                cells.push((row_index + 1, column, cell.source_range.clone()));
-            }
-        }
-        let Some((current_row, current_column, _)) = cells
-            .iter()
-            .find(|(_, _, range)| *range == current_map.leaf_source_range())
-        else {
-            return false;
-        };
-        let target = if vertical {
-            cells
-                .iter()
-                .find(|(row, column, _)| *row == current_row + 1 && *column == *current_column)
-        } else {
-            let Some(index) = cells
-                .iter()
-                .position(|(_, _, range)| *range == current_map.leaf_source_range())
-            else {
-                return false;
-            };
-            if reverse {
-                index.checked_sub(1).and_then(|index| cells.get(index))
-            } else {
-                cells.get(index + 1)
-            }
-        };
-        let Some((_, _, target_range)) = target else {
-            return true;
-        };
-        let Some(target_leaf) = leaf_id_for_source_range(&cache.inline_source_maps, target_range)
+        let Some(target_leaf) = leaf_id_for_source_range(&cache.inline_source_maps, &target_range)
         else {
             return true;
         };
@@ -7113,7 +7912,12 @@ impl TypesetWorkspace {
             return true;
         };
         let visible_text = target_map.visible_text.clone();
-        let offset = if reverse { visible_text.len() } else { 0 };
+        drop(cache);
+        let offset = if reverse && !vertical {
+            visible_text.len()
+        } else {
+            0
+        };
         let anchor = Anchor {
             leaf: target_leaf,
             visible_byte: VisibleByte::new(offset),
@@ -7151,7 +7955,7 @@ impl TypesetWorkspace {
             self.set_status_notice("List indentation cannot cross this document boundary.", cx);
             return;
         }
-        let mut mapped = parse_markdown_to_document_mapped(&tab.content, &tab.title);
+        let mut mapped = parse_editor_mapped(&tab.content, &tab.title);
         Self::reconcile_editor_maps(
             &editor,
             &mut mapped.inline_source_maps,
@@ -7191,7 +7995,7 @@ impl TypesetWorkspace {
             self.set_status_notice("This item is already at the outer list level.", cx);
             return;
         }
-        if !outdent && (item_index == 0 || items[item_index - 1].depth > item.depth) {
+        if !outdent && (item_index == 0 || items[item_index - 1].depth < item.depth) {
             self.set_status_notice("Nest an item under a preceding list item.", cx);
             return;
         }
@@ -7212,7 +8016,7 @@ impl TypesetWorkspace {
             self.set_status_notice("The document changed. Select the list item again.", cx);
             return;
         };
-        let mut next = parse_markdown_to_document_mapped(&applied.content, &tab.title);
+        let mut next = parse_editor_mapped(&applied.content, &tab.title);
         if !reconcile_inline_source_maps(
             &mapped.inline_source_maps,
             &mut next.inline_source_maps,
@@ -8420,6 +9224,9 @@ impl Render for TypesetWorkspace {
                 let ws_jump = cx.entity().clone();
                 let ws_trace = cx.entity().clone();
                 let ws_table = cx.entity().clone();
+                let ws_table_sel = cx.entity().clone();
+                let ws_table_down = cx.entity().clone();
+                let ws_table_target = cx.entity().clone();
                 let ws_checkbox = cx.entity().clone();
                 let prose_owner = cx.entity().downgrade();
                 let editor_owner = prose_owner.clone();
@@ -8465,8 +9272,13 @@ impl Render for TypesetWorkspace {
                 let source_reveal = ink_editor
                     .as_ref()
                     .and_then(|(editor, _)| editor.read(cx).reveal.clone());
+                let active_editor_leaf = ink_editor
+                    .as_ref()
+                    .map(|(editor, _)| editor.read(cx).selection.head.leaf)
+                    .filter(|leaf| leaf.0 != 0);
                 let callbacks = ReaderCallbacks {
                     ink_editor,
+                    active_editor_leaf,
                     source_reveal,
                     viewport_width,
                     copied_code_start: self.copied_code_start,
@@ -8578,6 +9390,56 @@ impl Render for TypesetWorkspace {
                                 },
                             ) as _
                         }),
+                    table_selection: self.table_selection,
+                    table_drag: self.table_drag.map(|(preview, _)| preview),
+                    on_table_select: Some(Arc::new(move |selection, _window, cx| {
+                        ws_table_sel.update(cx, |ws, cx| {
+                            ws.table_selection = selection;
+                            cx.notify();
+                        });
+                    })),
+                    on_table_handle_mouse_down: Some(Arc::new(
+                        move |table_start, axis, pos, _window, cx| {
+                            ws_table_down.update(cx, |ws, cx| {
+                                let target_index = match axis {
+                                    TableSliceAxis::Row(r) => r,
+                                    TableSliceAxis::Column(c) => c,
+                                };
+                                ws.table_drag = Some((
+                                    TableDragPreview {
+                                        table_start,
+                                        axis,
+                                        target_index,
+                                        dragging: false,
+                                    },
+                                    pos,
+                                ));
+                                cx.notify();
+                            });
+                        },
+                    )),
+                    on_table_drag_target: Some(Arc::new(move |table_start, axis, _window, cx| {
+                        ws_table_target.update(cx, |ws, cx| {
+                            if let Some((ref mut drag, _)) = ws.table_drag
+                                && drag.table_start == table_start
+                                && drag.dragging
+                            {
+                                let next_target = match (drag.axis, axis) {
+                                    (TableSliceAxis::Row(_), TableSliceAxis::Row(r)) => Some(r),
+                                    (TableSliceAxis::Column(_), TableSliceAxis::Column(c)) => {
+                                        Some(c)
+                                    }
+                                    _ => None,
+                                };
+                                if let Some(target) = next_target
+                                    && drag.target_index != target
+                                {
+                                    drag.target_index = target;
+                                    cx.notify();
+                                }
+                            }
+                        });
+                    })),
                     on_toggle_checkbox: checkbox_tab.map(|id| {
                         Arc::new(move |task_ix, _window: &mut Window, cx: &mut gpui::App| {
                             ws_checkbox.update(cx, |ws, cx| {
@@ -8702,7 +9564,79 @@ impl Render for TypesetWorkspace {
                     target.clone(),
                     list_el,
                 );
-                let mut body = editor_body.size_full().relative().child(scroll_view);
+                let mut body = editor_body
+                    .size_full()
+                    .relative()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|ws, _, _, cx| {
+                            if ws.table_selection.is_some() {
+                                ws.table_selection = None;
+                                cx.notify();
+                            }
+                        }),
+                    )
+                    .on_mouse_move(cx.listener(|ws, event: &gpui::MouseMoveEvent, _, cx| {
+                        if let Some((ref mut drag, start_pos)) = ws.table_drag
+                            && !drag.dragging
+                            && ((event.position.x - start_pos.x).abs() > px(4.0)
+                                || (event.position.y - start_pos.y).abs() > px(4.0))
+                        {
+                            drag.dragging = true;
+                            ws.table_selection = None;
+                            cx.notify();
+                        }
+                    }))
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(|ws, _, _, cx| {
+                            let Some((drag, _)) = ws.table_drag.take() else {
+                                return;
+                            };
+                            if drag.dragging {
+                                match drag.axis {
+                                    TableSliceAxis::Row(from) if from != drag.target_index => {
+                                        ws.apply_table_edit_action(
+                                            drag.table_start,
+                                            TableEditAction::MoveRow {
+                                                from,
+                                                to: drag.target_index,
+                                            },
+                                            cx,
+                                        );
+                                    }
+                                    TableSliceAxis::Column(from) if from != drag.target_index => {
+                                        ws.apply_table_edit_action(
+                                            drag.table_start,
+                                            TableEditAction::MoveColumn {
+                                                from,
+                                                to: drag.target_index,
+                                            },
+                                            cx,
+                                        );
+                                    }
+                                    _ => cx.notify(),
+                                }
+                            } else {
+                                let already_open = ws.table_selection.is_some_and(|sel| {
+                                    sel.table_start == drag.table_start
+                                        && sel.axis == drag.axis
+                                        && sel.popover_open
+                                });
+                                ws.table_selection = if already_open {
+                                    None
+                                } else {
+                                    Some(TableSliceSelection {
+                                        table_start: drag.table_start,
+                                        axis: drag.axis,
+                                        popover_open: true,
+                                    })
+                                };
+                                cx.notify();
+                            }
+                        }),
+                    )
+                    .child(scroll_view);
                 let show_insert_toolbar = input_surface.is_some();
                 if let Some((editor, revision)) = input_surface {
                     // The platform input surface and virtual rows are siblings. Handle
@@ -8743,6 +9677,19 @@ impl Render for TypesetWorkspace {
                                 else {
                                     return;
                                 };
+                                if !forward
+                                    && ws.try_remove_table_row_on_backspace(
+                                        leaf,
+                                        modifiers.control || modifiers.platform,
+                                        &text,
+                                        selection,
+                                        cx,
+                                    )
+                                {
+                                    window.notify_text_selection_changed(&focus);
+                                    window.notify_text_input_changed(&focus);
+                                    return;
+                                }
                                 let at_revealed_ordered_start = !forward
                                     && !modifiers.control
                                     && selection.anchor == selection.head

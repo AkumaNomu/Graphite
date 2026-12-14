@@ -2506,4 +2506,189 @@ mod tests {
             Some("Markdown files can contain inline footnotes [with brackets].")
         );
     }
+
+    #[test]
+    fn typing_into_and_emptying_list_heading_and_quote_leaves_match_validation() {
+        use crate::typeset::markdown::mapped_replacement_matches;
+        for (empty_src, filled_src) in [("- ", "- x"), ("# ", "# x"), ("> ", "> x")] {
+            let before = parse_markdown_to_document_mapped(empty_src, "t.md");
+            let edits = mapped_source_splices(
+                empty_src,
+                &before.inline_source_maps[0],
+                0..0,
+                "x",
+                SourceAffinity::Downstream,
+            )
+            .expect("insert into empty leaf");
+            let applied = graphite_core::document_edits::apply_splices(empty_src, &edits).unwrap();
+            assert_eq!(applied.content, filled_src);
+            let after = parse_markdown_to_document_mapped(&applied.content, "t.md");
+            assert!(
+                mapped_replacement_matches(
+                    empty_src,
+                    &applied.content,
+                    &before.inline_source_maps[0],
+                    &after.inline_source_maps[0],
+                    0..0,
+                    "x",
+                    SourceAffinity::Downstream,
+                ),
+                "typing into {empty_src:?} should validate"
+            );
+
+            let del_edits = mapped_source_splices(
+                &applied.content,
+                &after.inline_source_maps[0],
+                0..1,
+                "",
+                SourceAffinity::Downstream,
+            )
+            .expect("delete last char");
+            let emptied =
+                graphite_core::document_edits::apply_splices(&applied.content, &del_edits).unwrap();
+            assert_eq!(emptied.content, empty_src);
+            let re_empty = parse_markdown_to_document_mapped(&emptied.content, "t.md");
+            assert!(
+                mapped_replacement_matches(
+                    &applied.content,
+                    &emptied.content,
+                    &after.inline_source_maps[0],
+                    &re_empty.inline_source_maps[0],
+                    0..1,
+                    "",
+                    SourceAffinity::Downstream,
+                ),
+                "emptying {filled_src:?} should validate"
+            );
+        }
+    }
+
+    #[test]
+    fn deleting_across_soft_break_before_formatted_text_preserves_formatting() {
+        let source = "line one\n**line two**";
+        let before = parse_markdown_to_document_mapped(source, "t.md");
+        let map = &before.inline_source_maps[0];
+        let br = map
+            .segments
+            .iter()
+            .find(|s| s.kind == InlineSourceKind::SoftBreak)
+            .expect("soft break segment");
+        let edits = mapped_source_splices(
+            source,
+            map,
+            br.visible.clone(),
+            " ",
+            SourceAffinity::Downstream,
+        )
+        .expect("replace soft break before bold");
+        let applied = graphite_core::document_edits::apply_splices(source, &edits).unwrap();
+        assert_eq!(applied.content, "line one **line two**");
+    }
+
+    #[test]
+    fn empty_list_item_indents_and_outdents_cleanly() {
+        use crate::typeset::markdown::mapped_list_indent_splice;
+        let source = "- one\n- ";
+        let before = parse_markdown_to_document_mapped(source, "t.md");
+        let empty_map = &before.inline_source_maps[1];
+        let indent_splice =
+            mapped_list_indent_splice(source, empty_map, true).expect("indent empty list item");
+        let indented = graphite_core::document_edits::apply_splices(
+            source,
+            std::slice::from_ref(&indent_splice),
+        )
+        .unwrap();
+        assert_eq!(indented.content, "- one\n  - ");
+
+        let after = parse_markdown_to_document_mapped(&indented.content, "t.md");
+        let outdent_splice =
+            mapped_list_indent_splice(&indented.content, &after.inline_source_maps[1], false)
+                .expect("outdent empty list item");
+        let outdented = graphite_core::document_edits::apply_splices(
+            &indented.content,
+            std::slice::from_ref(&outdent_splice),
+        )
+        .unwrap();
+        assert_eq!(outdented.content, source);
+    }
+
+    #[test]
+    fn toggle_mark_after_preceding_bold_uses_downstream_start_affinity() {
+        use crate::typeset::markdown::{mapped_format_matches, mapped_toggle_mark_splices};
+        let source = "**a**b";
+        let before = parse_markdown_to_document_mapped(source, "t.md");
+        let map = &before.inline_source_maps[0];
+        let edits = mapped_toggle_mark_splices(
+            source,
+            map,
+            1..2,
+            InlineMark::Emphasis,
+            SourceAffinity::Upstream,
+        )
+        .expect("italicize b after bold a");
+        let applied = graphite_core::document_edits::apply_splices(source, &edits).unwrap();
+        assert_eq!(applied.content, "**a***b*");
+        let after = parse_markdown_to_document_mapped(&applied.content, "t.md");
+        assert!(mapped_format_matches(
+            source,
+            &applied.content,
+            map,
+            &after.inline_source_maps[0],
+            1..2,
+            InlineMark::Emphasis,
+            true,
+        ));
+    }
+
+    #[test]
+    fn auto_aligns_numeric_currency_and_percentage_columns_unless_overridden() {
+        use crate::typeset::document_model::{
+            TableAlignment, effective_table_alignment, is_numeric_table_value,
+        };
+        assert!(is_numeric_table_value("1,280"));
+        assert!(is_numeric_table_value("74%"));
+        assert!(is_numeric_table_value("$42.50"));
+        assert!(is_numeric_table_value("-19.5"));
+        assert!(!is_numeric_table_value("Alpha"));
+        assert!(!is_numeric_table_value("1,280 units"));
+        assert!(!is_numeric_table_value(""));
+
+        let nums = ["1,280", "74%", "$12.00"];
+        assert_eq!(
+            effective_table_alignment(TableAlignment::None, nums.iter().copied()),
+            TableAlignment::Right
+        );
+        assert_eq!(
+            effective_table_alignment(TableAlignment::Left, nums.iter().copied()),
+            TableAlignment::Left
+        );
+
+        let mixed = ["1,280", "N/A"];
+        assert_eq!(
+            effective_table_alignment(TableAlignment::None, mixed.iter().copied()),
+            TableAlignment::Left
+        );
+
+        let source = "| Name | Score | Manual |\n| --- | --- | :--- |\n| A | 1,280 | 10 |\n| B | 74% | 20 |\n";
+        let doc = parse_markdown_to_document(source, "t.md");
+        let [Block::Table { alignments, .. }] = doc.blocks.as_slice() else {
+            panic!("expected table");
+        };
+        assert_eq!(
+            alignments,
+            &[
+                TableAlignment::None,
+                TableAlignment::None,
+                TableAlignment::Left
+            ]
+        );
+    }
+
+    #[test]
+    fn table_cell_br_maps_to_hard_break_newline() {
+        let source = "| A | B |\n| --- | --- |\n| one<br>two | three |\n";
+        let mapped = parse_markdown_to_document_mapped(source, "t.md");
+        let cell_map = &mapped.inline_source_maps[2];
+        assert_eq!(cell_map.visible_text, "one\ntwo");
+    }
 }

@@ -39,6 +39,11 @@ pub enum IconKind {
     Pause,
     SkipBack,
     SkipForward,
+    GripVertical,
+    GripHorizontal,
+    AlignLeft,
+    AlignCenter,
+    AlignRight,
 }
 
 pub(crate) fn lucide_svg(kind: IconKind) -> &'static str {
@@ -80,6 +85,11 @@ pub(crate) fn lucide_svg(kind: IconKind) -> &'static str {
         IconKind::Pause => include_str!("../../assets/lucide/pause.svg"),
         IconKind::SkipBack => include_str!("../../assets/lucide/skip-back.svg"),
         IconKind::SkipForward => include_str!("../../assets/lucide/skip-forward.svg"),
+        IconKind::GripVertical => include_str!("../../assets/lucide/grip-vertical.svg"),
+        IconKind::GripHorizontal => include_str!("../../assets/lucide/grip-horizontal.svg"),
+        IconKind::AlignLeft => include_str!("../../assets/lucide/align-left.svg"),
+        IconKind::AlignCenter => include_str!("../../assets/lucide/align-center.svg"),
+        IconKind::AlignRight => include_str!("../../assets/lucide/align-right.svg"),
     }
 }
 

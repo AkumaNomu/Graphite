@@ -251,9 +251,88 @@ pub enum CalloutKind {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TableAlignment {
+    None,
     Left,
     Center,
     Right,
+}
+
+/// Returns `true` when a trimmed cell string represents a number, currency amount, or percentage
+/// (e.g. `1,280`, `$42.50`, `-19.5`, `74%`).
+pub fn is_numeric_table_value(raw: &str) -> bool {
+    let mut s = raw.trim();
+    if s.is_empty() {
+        return false;
+    }
+    if let Some(rest) = s.strip_prefix(['+', '-']) {
+        s = rest.trim_start();
+    }
+    if let Some(rest) = s.strip_prefix(['$', '€', '£', '¥']) {
+        s = rest.trim_start();
+        if let Some(after_sign) = s.strip_prefix(['+', '-']) {
+            s = after_sign.trim_start();
+        }
+    }
+    if let Some(rest) = s.strip_suffix('%') {
+        s = rest.trim_end();
+    }
+    if s.is_empty() {
+        return false;
+    }
+    let mut saw_digit = false;
+    let mut saw_dot = false;
+    let mut prev_sep = false;
+    for (idx, ch) in s.char_indices() {
+        if ch.is_ascii_digit() {
+            saw_digit = true;
+            prev_sep = false;
+        } else if ch == ',' {
+            if !saw_digit || saw_dot || prev_sep {
+                return false;
+            }
+            prev_sep = true;
+        } else if ch == '.' {
+            if saw_dot || prev_sep {
+                return false;
+            }
+            saw_dot = true;
+            prev_sep = false;
+        } else if idx == 0 {
+            return false;
+        } else {
+            return false;
+        }
+    }
+    saw_digit && !prev_sep
+}
+
+/// Resolves the effective display alignment for a column: explicit alignments are preserved,
+/// while `TableAlignment::None` auto-aligns right when all non-empty body cells are numeric.
+pub fn effective_table_alignment<'a>(
+    explicit: TableAlignment,
+    body_cells: impl Iterator<Item = &'a str>,
+) -> TableAlignment {
+    match explicit {
+        TableAlignment::Left | TableAlignment::Center | TableAlignment::Right => explicit,
+        TableAlignment::None => {
+            let mut has_value = false;
+            for cell in body_cells {
+                let trimmed = cell.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                has_value = true;
+                if !is_numeric_table_value(trimmed) {
+                    return TableAlignment::Left;
+                }
+            }
+            if has_value {
+                TableAlignment::Right
+            } else {
+                TableAlignment::Left
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]

@@ -17,7 +17,7 @@ use crate::atlas::assets::{RasterizedAsset, rasterize_safe_svg};
 use crate::typeset::code::{HighlightedLine, highlight_code};
 use crate::typeset::document_model::{
     Block, CalloutKind, Document, Inline, InlineMark, InlineSourceMap, SourceAffinity,
-    TableAlignment, VisibleByte,
+    TableAlignment, VisibleByte, effective_table_alignment,
 };
 use crate::typeset::editor::{
     Anchor, EditKind, InkEditor, LeafId, Selection, leaf_id_for_source_range,
@@ -208,13 +208,40 @@ pub enum TraceAction {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TableEditAction {
-    AddRow,
-    RemoveRow,
-    AddColumn,
-    RemoveColumn,
-    AlignLeft,
-    AlignCenter,
-    AlignRight,
+    AppendRow,
+    AppendColumn,
+    InsertRowBefore(usize),
+    InsertRowAfter(usize),
+    DuplicateRow(usize),
+    RemoveRow(Option<usize>),
+    MoveRow { from: usize, to: usize },
+    InsertColumnBefore(usize),
+    InsertColumnAfter(usize),
+    DuplicateColumn(usize),
+    RemoveColumn(Option<usize>),
+    MoveColumn { from: usize, to: usize },
+    AlignColumn(usize, TableAlignment),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TableSliceAxis {
+    Row(usize),
+    Column(usize),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TableSliceSelection {
+    pub table_start: usize,
+    pub axis: TableSliceAxis,
+    pub popover_open: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TableDragPreview {
+    pub table_start: usize,
+    pub axis: TableSliceAxis,
+    pub target_index: usize,
+    pub dragging: bool,
 }
 
 #[derive(Clone)]
@@ -255,6 +282,25 @@ pub struct ReaderCallbacks {
     pub on_table_action: Option<
         Arc<dyn Fn(usize, TableEditAction, &mut gpui::Window, &mut gpui::App) + Send + Sync>,
     >,
+    pub table_selection: Option<TableSliceSelection>,
+    pub table_drag: Option<TableDragPreview>,
+    pub on_table_select: Option<
+        Arc<dyn Fn(Option<TableSliceSelection>, &mut gpui::Window, &mut gpui::App) + Send + Sync>,
+    >,
+    pub on_table_handle_mouse_down: Option<
+        Arc<
+            dyn Fn(
+                    usize,
+                    TableSliceAxis,
+                    gpui::Point<gpui::Pixels>,
+                    &mut gpui::Window,
+                    &mut gpui::App,
+                ) + Send
+                + Sync,
+        >,
+    >,
+    pub on_table_drag_target:
+        Option<Arc<dyn Fn(usize, TableSliceAxis, &mut gpui::Window, &mut gpui::App) + Send + Sync>>,
     pub on_toggle_checkbox:
         Option<Arc<dyn Fn(usize, &mut gpui::Window, &mut gpui::App) + Send + Sync>>,
     pub prose_input: Option<(Range<usize>, ProseContext, usize, gpui::Entity<TextInput>)>,
@@ -267,6 +313,7 @@ pub struct ReaderCallbacks {
     pub on_editor_link_edit: Option<Arc<EditorLinkEdit>>,
     pub on_link_context_menu: Option<Arc<LinkContextMenu>>,
     pub ink_editor: Option<(gpui::Entity<InkEditor>, u64)>,
+    pub active_editor_leaf: Option<LeafId>,
     pub(crate) source_reveal: Option<super::reveal::SourceLine>,
 }
 
@@ -293,6 +340,11 @@ impl Default for ReaderCallbacks {
             on_jump_block: None,
             on_trace_action: None,
             on_table_action: None,
+            table_selection: None,
+            table_drag: None,
+            on_table_select: None,
+            on_table_handle_mouse_down: None,
+            on_table_drag_target: None,
             on_toggle_checkbox: None,
             prose_input: None,
             on_begin_prose_edit: None,
@@ -304,6 +356,7 @@ impl Default for ReaderCallbacks {
             on_editor_link_edit: None,
             on_link_context_menu: None,
             ink_editor: None,
+            active_editor_leaf: None,
             source_reveal: None,
         }
     }
@@ -2893,189 +2946,885 @@ fn render_block(
                     (longest as f32 * 7.5 + 32.0).clamp(88.0, 320.0)
                 })
                 .collect();
+            let effective_alignments: Vec<TableAlignment> = (0..headers.len())
+                .map(|col_idx| {
+                    let explicit = alignments
+                        .get(col_idx)
+                        .copied()
+                        .unwrap_or(TableAlignment::None);
+                    let col_texts: Vec<String> = rows
+                        .iter()
+                        .filter_map(|row| row.get(col_idx))
+                        .map(|cell| crate::typeset::markdown::inlines_plain_text(&cell.inlines))
+                        .collect();
+                    effective_table_alignment(explicit, col_texts.iter().map(String::as_str))
+                })
+                .collect();
             let align_cell = |col_idx: usize, el: gpui::Div| -> gpui::Div {
-                match alignments
+                match effective_alignments
                     .get(col_idx)
                     .copied()
                     .unwrap_or(TableAlignment::Left)
                 {
                     TableAlignment::Right => el.flex().justify_end(),
                     TableAlignment::Center => el.flex().justify_center(),
-                    TableAlignment::Left => el.flex().justify_start(),
+                    TableAlignment::Left | TableAlignment::None => el.flex().justify_start(),
                 }
             };
             let table_start = source_range.start;
+            let editable = callbacks.on_table_action.is_some();
             let can_remove_row = rows.len() > 1;
             let can_remove_col = headers.len() > 1;
-            let toolbar = callbacks.on_table_action.as_ref().map(|cb| {
-                let make_btn = |id_suffix: &str,
-                                label: &'static str,
-                                action: TableEditAction,
-                                enabled: bool| {
+
+            // Determine active cell (row: 0 = header, 1.. = body row + 1; col: 0..headers.len())
+            let mut active_cell: Option<(usize, usize)> = None;
+            if editable
+                && let Some(active_leaf) = callbacks.active_editor_leaf
+                && let Some(active_map) = cache
+                    .inline_source_maps
+                    .iter()
+                    .find(|m| m.leaf_id == active_leaf.0)
+            {
+                let pos = active_map.leaf_source.start.get();
+                for (c, cell) in headers.iter().enumerate() {
+                    if cell.source_range.contains(&pos) || cell.source_range.start == pos {
+                        active_cell = Some((0, c));
+                        break;
+                    }
+                }
+                if active_cell.is_none() {
+                    for (r, row) in rows.iter().enumerate() {
+                        for (c, cell) in row.iter().enumerate() {
+                            if cell.source_range.contains(&pos) || cell.source_range.start == pos {
+                                active_cell = Some((r + 1, c));
+                                break;
+                            }
+                        }
+                        if active_cell.is_some() {
+                            break;
+                        }
+                    }
+                }
+            }
+            let active_row = active_cell.map(|(r, _)| r);
+            let active_col = active_cell.map(|(_, c)| c);
+
+            let selected_slice = callbacks
+                .table_selection
+                .filter(|sel| sel.table_start == table_start);
+            let selected_axis = selected_slice.map(|sel| sel.axis);
+            let popover_open = selected_slice.is_some_and(|sel| sel.popover_open);
+            let drag_preview = callbacks
+                .table_drag
+                .filter(|drag| drag.table_start == table_start && drag.dragging);
+
+            let gutter_w = if editable {
+                scale_px(18.0, ui_scale)
+            } else {
+                px(0.0)
+            };
+            let col_handle_h = if editable {
+                scale_px(18.0, ui_scale)
+            } else {
+                px(0.0)
+            };
+            let slice_tint_bg = hsla(theme.accent.h, theme.accent.s, theme.accent.l, 0.12);
+            let active_header_bg = hsla(theme.accent.h, theme.accent.s, theme.accent.l, 0.08);
+
+            // Compact popover for the selected row or column handle
+            let popover = if editable && popover_open {
+                selected_axis.and_then(|axis| {
+                    let cb = callbacks.on_table_action.as_ref()?;
+                    let make_item = |id_suffix: &str,
+                                     label: &'static str,
+                                     action: TableEditAction,
+                                     enabled: bool,
+                                     danger: bool| {
+                        let cb = Arc::clone(cb);
+                        div()
+                            .id(SharedString::from(format!(
+                                "ts-tbl-pop-{table_start}-{id_suffix}"
+                            )))
+                            .px(scale_px(8.0, ui_scale))
+                            .py(scale_px(4.0, ui_scale))
+                            .rounded(px(4.0))
+                            .text_size(scale_px(11.5, ui_scale))
+                            .text_color(if !enabled {
+                                theme.text_muted
+                            } else if danger {
+                                theme.status_error
+                            } else {
+                                theme.text_secondary
+                            })
+                            .when(enabled, |el| {
+                                el.cursor_pointer()
+                                    .hover(|s| {
+                                        s.bg(theme.bg_subtle).text_color(if danger {
+                                            theme.status_error
+                                        } else {
+                                            theme.text_primary
+                                        })
+                                    })
+                                    .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                                        cx.stop_propagation();
+                                        cb(table_start, action, window, cx);
+                                    })
+                            })
+                            .child(label)
+                    };
+
+                    let mut card = div()
+                        .id(SharedString::from(format!("ts-tbl-popover-{table_start}")))
+                        .occlude()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .p(px(4.0))
+                        .rounded(px(6.0))
+                        .bg(theme.bg_elevated)
+                        .border_1()
+                        .border_color(theme.border_strong)
+                        .shadow_md()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.0))
+                        .min_w(scale_px(144.0, ui_scale));
+
+                    match axis {
+                        TableSliceAxis::Row(r) => {
+                            card = card
+                                .child(make_item(
+                                    "ins-above",
+                                    "Insert row above",
+                                    TableEditAction::InsertRowBefore(r),
+                                    true,
+                                    false,
+                                ))
+                                .child(make_item(
+                                    "ins-below",
+                                    "Insert row below",
+                                    TableEditAction::InsertRowAfter(r),
+                                    true,
+                                    false,
+                                ))
+                                .child(make_item(
+                                    "dup-row",
+                                    "Duplicate row",
+                                    TableEditAction::DuplicateRow(r),
+                                    true,
+                                    false,
+                                ))
+                                .child(div().h(px(1.0)).my(px(2.0)).bg(theme.border_subtle))
+                                .child(make_item(
+                                    "del-row",
+                                    "Delete row",
+                                    TableEditAction::RemoveRow(Some(r)),
+                                    can_remove_row,
+                                    true,
+                                ));
+                        }
+                        TableSliceAxis::Column(c) => {
+                            let cur_align = effective_alignments
+                                .get(c)
+                                .copied()
+                                .unwrap_or(TableAlignment::Left);
+                            let align_btn =
+                                |id_suffix: &str, icon: IconKind, align: TableAlignment| {
+                                    let cb = Arc::clone(cb);
+                                    let is_active = cur_align == align;
+                                    div()
+                                        .id(SharedString::from(format!(
+                                            "ts-tbl-pop-align-{table_start}-{id_suffix}"
+                                        )))
+                                        .flex_1()
+                                        .py(px(4.0))
+                                        .rounded(px(4.0))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .cursor_pointer()
+                                        .bg(if is_active {
+                                            theme.accent_subtle
+                                        } else {
+                                            theme.bg_surface
+                                        })
+                                        .hover(|s| s.bg(theme.bg_subtle))
+                                        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                                            cx.stop_propagation();
+                                            cb(
+                                                table_start,
+                                                TableEditAction::AlignColumn(c, align),
+                                                window,
+                                                cx,
+                                            );
+                                        })
+                                        .child(render_icon(
+                                            icon,
+                                            scale_px(12.0, ui_scale),
+                                            if is_active {
+                                                theme.accent
+                                            } else {
+                                                theme.text_secondary
+                                            },
+                                        ))
+                                };
+                            card = card
+                                .child(make_item(
+                                    "ins-left",
+                                    "Insert column left",
+                                    TableEditAction::InsertColumnBefore(c),
+                                    true,
+                                    false,
+                                ))
+                                .child(make_item(
+                                    "ins-right",
+                                    "Insert column right",
+                                    TableEditAction::InsertColumnAfter(c),
+                                    true,
+                                    false,
+                                ))
+                                .child(
+                                    div()
+                                        .px(scale_px(4.0, ui_scale))
+                                        .py(px(2.0))
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(3.0))
+                                        .child(align_btn(
+                                            "l",
+                                            IconKind::AlignLeft,
+                                            TableAlignment::Left,
+                                        ))
+                                        .child(align_btn(
+                                            "c",
+                                            IconKind::AlignCenter,
+                                            TableAlignment::Center,
+                                        ))
+                                        .child(align_btn(
+                                            "r",
+                                            IconKind::AlignRight,
+                                            TableAlignment::Right,
+                                        )),
+                                )
+                                .child(make_item(
+                                    "dup-col",
+                                    "Duplicate column",
+                                    TableEditAction::DuplicateColumn(c),
+                                    true,
+                                    false,
+                                ))
+                                .child(div().h(px(1.0)).my(px(2.0)).bg(theme.border_subtle))
+                                .child(make_item(
+                                    "del-col",
+                                    "Delete column",
+                                    TableEditAction::RemoveColumn(Some(c)),
+                                    can_remove_col,
+                                    true,
+                                ));
+                        }
+                    }
+
+                    let left_offset = match axis {
+                        TableSliceAxis::Row(_) => gutter_w + px(4.0),
+                        TableSliceAxis::Column(c) => {
+                            let prior: f32 = widths.iter().take(c).sum();
+                            gutter_w + scale_px(prior, ui_scale)
+                        }
+                    };
+                    let top_offset = match axis {
+                        TableSliceAxis::Row(r) => {
+                            col_handle_h + scale_px(36.0 * (r as f32 + 1.0), ui_scale)
+                        }
+                        TableSliceAxis::Column(_) => col_handle_h + px(2.0),
+                    };
+
+                    Some(
+                        div()
+                            .absolute()
+                            .left(left_offset)
+                            .top(top_offset)
+                            .child(card),
+                    )
+                })
+            } else {
+                None
+            };
+
+            let col_handle_strip = if editable {
+                let handle_down = callbacks.on_table_handle_mouse_down.as_ref();
+                let on_action = callbacks.on_table_action.as_ref();
+                Some(
+                    div()
+                        .pl(gutter_w)
+                        .h(col_handle_h)
+                        .flex()
+                        .items_center()
+                        .children((0..headers.len()).map(|col_idx| {
+                            let col_w =
+                                scale_px(widths.get(col_idx).copied().unwrap_or(88.0), ui_scale);
+                            let is_active_col = active_col == Some(col_idx);
+                            let is_selected_col =
+                                selected_axis == Some(TableSliceAxis::Column(col_idx));
+                            let show_handle = is_active_col || is_selected_col;
+                            let show_align_pill = is_active_col && !popover_open;
+                            let cur_align = effective_alignments
+                                .get(col_idx)
+                                .copied()
+                                .unwrap_or(TableAlignment::Left);
+                            let col_group =
+                                SharedString::from(format!("ts-tbl-colh-{table_start}-{col_idx}"));
+
+                            div()
+                                .w(col_w)
+                                .h_full()
+                                .group(col_group.clone())
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .gap(px(4.0))
+                                .child(
+                                    div()
+                                        .id(SharedString::from(format!(
+                                            "ts-tbl-col-grip-{table_start}-{col_idx}"
+                                        )))
+                                        .px(px(4.0))
+                                        .py(px(1.0))
+                                        .rounded(px(3.0))
+                                        .cursor_grab()
+                                        .opacity(if show_handle { 1.0 } else { 0.0 })
+                                        .group_hover(col_group.clone(), |s| s.opacity(1.0))
+                                        .bg(if is_selected_col {
+                                            theme.accent_subtle
+                                        } else {
+                                            hsla(0.0, 0.0, 0.0, 0.0)
+                                        })
+                                        .hover(|s| s.bg(theme.bg_subtle))
+                                        .when_some(handle_down.cloned(), |el, down_cb| {
+                                            el.on_mouse_down(
+                                                MouseButton::Left,
+                                                move |event, window, cx| {
+                                                    cx.stop_propagation();
+                                                    down_cb(
+                                                        table_start,
+                                                        TableSliceAxis::Column(col_idx),
+                                                        event.position,
+                                                        window,
+                                                        cx,
+                                                    );
+                                                },
+                                            )
+                                        })
+                                        .child(render_icon(
+                                            IconKind::GripHorizontal,
+                                            scale_px(11.0, ui_scale),
+                                            if is_selected_col {
+                                                theme.accent
+                                            } else {
+                                                theme.text_muted
+                                            },
+                                        )),
+                                )
+                                .when(show_align_pill, |el| {
+                                    el.when_some(on_action.cloned(), |el, cb| {
+                                        let pill_btn = |suffix: &str,
+                                                        icon: IconKind,
+                                                        align: TableAlignment| {
+                                            let cb = Arc::clone(&cb);
+                                            let active = cur_align == align;
+                                            div()
+                                                .id(SharedString::from(format!(
+                                                    "ts-tbl-pill-{table_start}-{col_idx}-{suffix}"
+                                                )))
+                                                .px(px(3.0))
+                                                .py(px(2.0))
+                                                .rounded(px(3.0))
+                                                .cursor_pointer()
+                                                .bg(if active {
+                                                    theme.accent_subtle
+                                                } else {
+                                                    hsla(0.0, 0.0, 0.0, 0.0)
+                                                })
+                                                .hover(|s| s.bg(theme.bg_subtle))
+                                                .on_mouse_down(
+                                                    MouseButton::Left,
+                                                    move |_, window, cx| {
+                                                        cx.stop_propagation();
+                                                        cb(
+                                                            table_start,
+                                                            TableEditAction::AlignColumn(
+                                                                col_idx, align,
+                                                            ),
+                                                            window,
+                                                            cx,
+                                                        );
+                                                    },
+                                                )
+                                                .child(render_icon(
+                                                    icon,
+                                                    scale_px(10.0, ui_scale),
+                                                    if active {
+                                                        theme.accent
+                                                    } else {
+                                                        theme.text_muted
+                                                    },
+                                                ))
+                                        };
+                                        el.child(
+                                            div()
+                                                .px(px(2.0))
+                                                .py(px(1.0))
+                                                .rounded(px(4.0))
+                                                .bg(theme.bg_surface)
+                                                .border_1()
+                                                .border_color(theme.border_subtle)
+                                                .flex()
+                                                .items_center()
+                                                .gap(px(1.0))
+                                                .child(pill_btn(
+                                                    "l",
+                                                    IconKind::AlignLeft,
+                                                    TableAlignment::Left,
+                                                ))
+                                                .child(pill_btn(
+                                                    "c",
+                                                    IconKind::AlignCenter,
+                                                    TableAlignment::Center,
+                                                ))
+                                                .child(pill_btn(
+                                                    "r",
+                                                    IconKind::AlignRight,
+                                                    TableAlignment::Right,
+                                                )),
+                                        )
+                                    })
+                                })
+                        })),
+                )
+            } else {
+                None
+            };
+
+            let right_add_rail = if editable {
+                callbacks.on_table_action.as_ref().map(|cb| {
                     let cb = Arc::clone(cb);
                     div()
                         .id(SharedString::from(format!(
-                            "ts-tbl-{table_start}-{id_suffix}"
+                            "ts-tbl-add-col-rail-{table_start}"
                         )))
-                        .px(scale_px(7.0, ui_scale))
-                        .py(scale_px(3.0, ui_scale))
+                        .w(scale_px(16.0, ui_scale))
+                        .ml(px(2.0))
                         .rounded(px(4.0))
-                        .bg(theme.bg_surface)
-                        .border_1()
-                        .border_color(theme.border_subtle)
-                        .text_size(scale_px(10.5, ui_scale))
-                        .text_color(if enabled {
-                            theme.text_secondary
-                        } else {
-                            theme.text_muted
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .opacity(0.0)
+                        .hover(|s| {
+                            s.opacity(1.0)
+                                .bg(theme.bg_subtle)
+                                .text_color(theme.text_primary)
                         })
-                        .when(enabled, |el| {
-                            el.cursor_pointer()
-                                .hover(|s| {
-                                    s.bg(theme.bg_subtle)
-                                        .border_color(theme.border_strong)
-                                        .text_color(theme.text_primary)
-                                })
-                                .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                                    cx.stop_propagation();
-                                    cb(table_start, action, window, cx);
-                                })
+                        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                            cx.stop_propagation();
+                            cb(table_start, TableEditAction::AppendColumn, window, cx);
                         })
-                        .child(label)
-                };
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap(px(4.0))
-                    .child(make_btn("add-row", "+ Row", TableEditAction::AddRow, true))
-                    .child(make_btn(
-                        "rem-row",
-                        "− Row",
-                        TableEditAction::RemoveRow,
-                        can_remove_row,
-                    ))
-                    .child(div().w(px(1.0)).h(px(12.0)).bg(theme.border_subtle))
-                    .child(make_btn(
-                        "add-col",
-                        "+ Col",
-                        TableEditAction::AddColumn,
-                        true,
-                    ))
-                    .child(make_btn(
-                        "rem-col",
-                        "− Col",
-                        TableEditAction::RemoveColumn,
-                        can_remove_col,
-                    ))
-                    .child(div().w(px(1.0)).h(px(12.0)).bg(theme.border_subtle))
-                    .child(make_btn(
-                        "align-l",
-                        "Left",
-                        TableEditAction::AlignLeft,
-                        true,
-                    ))
-                    .child(make_btn(
-                        "align-c",
-                        "Center",
-                        TableEditAction::AlignCenter,
-                        true,
-                    ))
-                    .child(make_btn(
-                        "align-r",
-                        "Right",
-                        TableEditAction::AlignRight,
-                        true,
-                    ))
-            });
+                        .child(render_icon(
+                            IconKind::Plus,
+                            scale_px(11.0, ui_scale),
+                            theme.text_muted,
+                        ))
+                })
+            } else {
+                None
+            };
+
+            let bottom_add_rail = if editable {
+                callbacks.on_table_action.as_ref().map(|cb| {
+                    let cb = Arc::clone(cb);
+                    div()
+                        .id(SharedString::from(format!(
+                            "ts-tbl-add-row-rail-{table_start}"
+                        )))
+                        .ml(gutter_w)
+                        .mt(px(2.0))
+                        .h(scale_px(14.0, ui_scale))
+                        .rounded(px(4.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .opacity(0.0)
+                        .hover(|s| {
+                            s.opacity(1.0)
+                                .bg(theme.bg_subtle)
+                                .text_color(theme.text_primary)
+                        })
+                        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                            cx.stop_propagation();
+                            cb(table_start, TableEditAction::AppendRow, window, cx);
+                        })
+                        .child(render_icon(
+                            IconKind::Plus,
+                            scale_px(11.0, ui_scale),
+                            theme.text_muted,
+                        ))
+                })
+            } else {
+                None
+            };
+
             div()
+                .relative()
                 .max_w_full()
                 .flex()
                 .flex_col()
-                .gap(px(5.0))
-                .children(toolbar)
+                .children(col_handle_strip)
                 .child(
                     div()
-                        .id(SharedString::from(format!(
-                            "ts-tbl-scroll-{}",
-                            source_range.start
-                        )))
                         .max_w_full()
-                        .overflow_x_scroll()
-                        .rounded(px(6.0))
-                        .border_1()
-                        .border_color(rgb(READER_BORDER))
-                        .bg(rgb(READER_CARD_BG))
-                        .self_start()
                         .flex()
-                        .flex_col()
+                        .items_stretch()
                         .child(
                             div()
-                                .bg(rgb(READER_TABLE_HEADER_BG))
-                                .border_b_1()
-                                .border_color(rgb(READER_BORDER))
+                                .id(SharedString::from(format!(
+                                    "ts-tbl-scroll-{}",
+                                    source_range.start
+                                )))
+                                .max_w_full()
+                                .overflow_x_scroll()
+                                .self_start()
                                 .flex()
-                                .children(headers.iter().enumerate().map(|(col_idx, cell)| {
-                                    align_cell(
-                                        col_idx,
-                                        div()
-                                            .w(scale_px(
-                                                widths.get(col_idx).copied().unwrap_or(88.0),
-                                                ui_scale,
-                                            ))
-                                            .px(scale_px(16.0, ui_scale))
-                                            .py(scale_px(8.0, ui_scale))
-                                            .text_size(scale_px(12.5, ui_scale))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(rgb(READER_TEXT)),
-                                    )
-                                    .child(render_prose(
-                                        &cell.inlines,
-                                        &cell.source_range,
-                                        ProseContext::TableCell,
-                                        cache,
-                                        rgb(READER_TEXT).into(),
-                                        FontWeight::SEMIBOLD,
-                                        font_fam,
-                                        theme,
-                                        callbacks,
-                                    ))
+                                .flex_col()
+                                // Header row (with empty left gutter)
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_stretch()
+                                        .when(editable, |el| el.child(div().w(gutter_w).flex_shrink_0()))
+                                        .child(
+                                            div()
+                                                .bg(rgb(READER_TABLE_HEADER_BG))
+                                                .rounded_t(px(6.0))
+                                                .border_t_1()
+                                                .border_l_1()
+                                                .border_r_1()
+                                                .border_b_1()
+                                                .border_color(rgb(READER_BORDER))
+                                                .flex()
+                                                .children(headers.iter().enumerate().map(|(col_idx, cell)| {
+                                                    let is_focused = active_cell == Some((0, col_idx));
+                                                    let is_active_col = active_col == Some(col_idx);
+                                                    let is_selected_col = selected_axis
+                                                        == Some(TableSliceAxis::Column(col_idx));
+                                                    let drag_col_target = drag_preview.and_then(|d| {
+                                                        if let TableSliceAxis::Column(from) = d.axis {
+                                                            Some((from, d.target_index))
+                                                        } else {
+                                                            None
+                                                        }
+                                                    });
+                                                    let is_drag_src = drag_col_target
+                                                        .is_some_and(|(from, _)| from == col_idx);
+                                                    let drag_insert_left = drag_col_target
+                                                        .is_some_and(|(from, to)| {
+                                                            to == col_idx && to < from
+                                                        });
+                                                    let drag_insert_right = drag_col_target
+                                                        .is_some_and(|(from, to)| {
+                                                            to == col_idx && to > from
+                                                        });
+                                                    let drag_target_cb =
+                                                        callbacks.on_table_drag_target.clone();
+
+                                                    align_cell(
+                                                        col_idx,
+                                                        div()
+                                                            .relative()
+                                                            .w(scale_px(
+                                                                widths
+                                                                    .get(col_idx)
+                                                                    .copied()
+                                                                    .unwrap_or(88.0),
+                                                                ui_scale,
+                                                            ))
+                                                            .px(scale_px(16.0, ui_scale))
+                                                            .py(scale_px(8.0, ui_scale))
+                                                            .text_size(scale_px(12.5, ui_scale))
+                                                            .font_weight(FontWeight::SEMIBOLD)
+                                                            .text_color(rgb(READER_TEXT))
+                                                            .when(is_selected_col, |el| {
+                                                                el.bg(slice_tint_bg)
+                                                            })
+                                                            .when(
+                                                                !is_selected_col && is_active_col,
+                                                                |el| el.bg(active_header_bg),
+                                                            )
+                                                            .when(is_drag_src, |el| el.opacity(0.45))
+                                                            .when_some(drag_target_cb, |el, cb| {
+                                                                el.on_mouse_move(move |_, window, cx| {
+                                                                    cb(
+                                                                        table_start,
+                                                                        TableSliceAxis::Column(col_idx),
+                                                                        window,
+                                                                        cx,
+                                                                    );
+                                                                })
+                                                            }),
+                                                    )
+                                                    .when(is_focused, |el| {
+                                                        el.child(
+                                                            div()
+                                                                .absolute()
+                                                                .inset_0()
+                                                                .border(px(1.5))
+                                                                .border_color(theme.accent),
+                                                        )
+                                                    })
+                                                    .when(drag_insert_left, |el| {
+                                                        el.child(
+                                                            div()
+                                                                .absolute()
+                                                                .left_0()
+                                                                .top_0()
+                                                                .bottom_0()
+                                                                .w(px(2.0))
+                                                                .bg(theme.accent),
+                                                        )
+                                                    })
+                                                    .when(drag_insert_right, |el| {
+                                                        el.child(
+                                                            div()
+                                                                .absolute()
+                                                                .right_0()
+                                                                .top_0()
+                                                                .bottom_0()
+                                                                .w(px(2.0))
+                                                                .bg(theme.accent),
+                                                        )
+                                                    })
+                                                    .child(render_prose(
+                                                        &cell.inlines,
+                                                        &cell.source_range,
+                                                        ProseContext::TableCell,
+                                                        cache,
+                                                        rgb(READER_TEXT).into(),
+                                                        FontWeight::SEMIBOLD,
+                                                        font_fam,
+                                                        theme,
+                                                        callbacks,
+                                                    ))
+                                                })),
+                                        ),
+                                )
+                                // Body rows (each with left-edge grip handle)
+                                .children(rows.iter().enumerate().map(|(row_idx, row)| {
+                                    let is_last_row = row_idx + 1 == rows.len();
+                                    let is_active_row = active_row == Some(row_idx + 1);
+                                    let is_selected_row =
+                                        selected_axis == Some(TableSliceAxis::Row(row_idx));
+                                    let drag_row_target = drag_preview.and_then(|d| {
+                                        if let TableSliceAxis::Row(from) = d.axis {
+                                            Some((from, d.target_index))
+                                        } else {
+                                            None
+                                        }
+                                    });
+                                    let is_drag_src =
+                                        drag_row_target.is_some_and(|(from, _)| from == row_idx);
+                                    let drag_insert_top = drag_row_target
+                                        .is_some_and(|(from, to)| to == row_idx && to < from);
+                                    let drag_insert_bottom = drag_row_target
+                                        .is_some_and(|(from, to)| to == row_idx && to > from);
+                                    let row_group = SharedString::from(format!(
+                                        "ts-tbl-rowg-{table_start}-{row_idx}"
+                                    ));
+                                    let handle_down = callbacks.on_table_handle_mouse_down.clone();
+                                    let drag_target_cb = callbacks.on_table_drag_target.clone();
+
+                                    div()
+                                        .group(row_group.clone())
+                                        .flex()
+                                        .items_stretch()
+                                        .when(is_drag_src, |el| el.opacity(0.45))
+                                        .when(editable, |el| {
+                                            el.child(
+                                                div()
+                                                    .w(gutter_w)
+                                                    .flex_shrink_0()
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_center()
+                                                    .child(
+                                                        div()
+                                                            .id(SharedString::from(format!(
+                                                                "ts-tbl-row-grip-{table_start}-{row_idx}"
+                                                            )))
+                                                            .p(px(2.0))
+                                                            .rounded(px(3.0))
+                                                            .cursor_grab()
+                                                            .opacity(
+                                                                if is_active_row || is_selected_row {
+                                                                    1.0
+                                                                } else {
+                                                                    0.0
+                                                                },
+                                                            )
+                                                            .group_hover(row_group.clone(), |s| {
+                                                                s.opacity(1.0)
+                                                            })
+                                                            .bg(if is_selected_row {
+                                                                theme.accent_subtle
+                                                            } else {
+                                                                hsla(0.0, 0.0, 0.0, 0.0)
+                                                            })
+                                                            .hover(|s| s.bg(theme.bg_subtle))
+                                                            .when_some(handle_down, |el, down_cb| {
+                                                                el.on_mouse_down(
+                                                                    MouseButton::Left,
+                                                                    move |event, window, cx| {
+                                                                        cx.stop_propagation();
+                                                                        down_cb(
+                                                                            table_start,
+                                                                            TableSliceAxis::Row(
+                                                                                row_idx,
+                                                                            ),
+                                                                            event.position,
+                                                                            window,
+                                                                            cx,
+                                                                        );
+                                                                    },
+                                                                )
+                                                            })
+                                                            .child(render_icon(
+                                                                IconKind::GripVertical,
+                                                                scale_px(11.0, ui_scale),
+                                                                if is_selected_row {
+                                                                    theme.accent
+                                                                } else {
+                                                                    theme.text_muted
+                                                                },
+                                                            )),
+                                                    ),
+                                            )
+                                        })
+                                        .child(
+                                            div()
+                                                .relative()
+                                                .bg(rgb(READER_CARD_BG))
+                                                .border_l_1()
+                                                .border_r_1()
+                                                .border_b_1()
+                                                .border_color(rgb(READER_BORDER))
+                                                .when(is_last_row, |el| el.rounded_b(px(6.0)))
+                                                .when(is_selected_row, |el| el.bg(slice_tint_bg))
+                                                .when(!is_selected_row, |el| {
+                                                    el.hover(|s| s.bg(hsla(0.0, 0.0, 1.0, 0.03)))
+                                                })
+                                                .when_some(drag_target_cb, |el, cb| {
+                                                    el.on_mouse_move(move |_, window, cx| {
+                                                        cb(
+                                                            table_start,
+                                                            TableSliceAxis::Row(row_idx),
+                                                            window,
+                                                            cx,
+                                                        );
+                                                    })
+                                                })
+                                                .when(drag_insert_top, |el| {
+                                                    el.child(
+                                                        div()
+                                                            .absolute()
+                                                            .left_0()
+                                                            .right_0()
+                                                            .top_0()
+                                                            .h(px(2.0))
+                                                            .bg(theme.accent),
+                                                    )
+                                                })
+                                                .when(drag_insert_bottom, |el| {
+                                                    el.child(
+                                                        div()
+                                                            .absolute()
+                                                            .left_0()
+                                                            .right_0()
+                                                            .bottom_0()
+                                                            .h(px(2.0))
+                                                            .bg(theme.accent),
+                                                    )
+                                                })
+                                                .flex()
+                                                .children(row.iter().enumerate().map(
+                                                    |(col_idx, cell)| {
+                                                        let is_focused = active_cell
+                                                            == Some((row_idx + 1, col_idx));
+                                                        let is_selected_col = selected_axis
+                                                            == Some(TableSliceAxis::Column(col_idx));
+                                                        let drag_target_col_cb =
+                                                            callbacks.on_table_drag_target.clone();
+
+                                                        align_cell(
+                                                            col_idx,
+                                                            div()
+                                                                .relative()
+                                                                .w(scale_px(
+                                                                    widths
+                                                                        .get(col_idx)
+                                                                        .copied()
+                                                                        .unwrap_or(88.0),
+                                                                    ui_scale,
+                                                                ))
+                                                                .px(scale_px(16.0, ui_scale))
+                                                                .py(scale_px(8.0, ui_scale))
+                                                                .text_size(scale_px(12.5, ui_scale))
+                                                                .text_color(rgb(READER_TEXT_MUTED))
+                                                                .when(is_selected_col, |el| {
+                                                                    el.bg(slice_tint_bg)
+                                                                })
+                                                                .when_some(
+                                                                    drag_target_col_cb,
+                                                                    |el, cb| {
+                                                                        el.on_mouse_move(
+                                                                            move |_, window, cx| {
+                                                                                cb(
+                                                                                    table_start,
+                                                                                    TableSliceAxis::Column(
+                                                                                        col_idx,
+                                                                                    ),
+                                                                                    window,
+                                                                                    cx,
+                                                                                );
+                                                                            },
+                                                                        )
+                                                                    },
+                                                                ),
+                                                        )
+                                                        .when(is_focused, |el| {
+                                                            el.child(
+                                                                div()
+                                                                    .absolute()
+                                                                    .inset_0()
+                                                                    .border(px(1.5))
+                                                                    .border_color(theme.accent),
+                                                            )
+                                                        })
+                                                        .child(render_prose(
+                                                            &cell.inlines,
+                                                            &cell.source_range,
+                                                            ProseContext::TableCell,
+                                                            cache,
+                                                            rgb(READER_TEXT_MUTED).into(),
+                                                            FontWeight::NORMAL,
+                                                            font_fam,
+                                                            theme,
+                                                            callbacks,
+                                                        ))
+                                                    },
+                                                )),
+                                        )
                                 })),
                         )
-                        .children(rows.iter().enumerate().map(|(row_idx, row)| {
-                            div()
-                                .when(row_idx + 1 < rows.len(), |el| {
-                                    el.border_b_1().border_color(rgb(READER_BORDER))
-                                })
-                                .hover(|s| s.bg(hsla(0.0, 0.0, 1.0, 0.03)))
-                                .flex()
-                                .children(row.iter().enumerate().map(|(col_idx, cell)| {
-                                    align_cell(
-                                        col_idx,
-                                        div()
-                                            .w(scale_px(
-                                                widths.get(col_idx).copied().unwrap_or(88.0),
-                                                ui_scale,
-                                            ))
-                                            .px(scale_px(16.0, ui_scale))
-                                            .py(scale_px(8.0, ui_scale))
-                                            .text_size(scale_px(12.5, ui_scale))
-                                            .text_color(rgb(READER_TEXT_MUTED)),
-                                    )
-                                    .child(render_prose(
-                                        &cell.inlines,
-                                        &cell.source_range,
-                                        ProseContext::TableCell,
-                                        cache,
-                                        rgb(READER_TEXT_MUTED).into(),
-                                        FontWeight::NORMAL,
-                                        font_fam,
-                                        theme,
-                                        callbacks,
-                                    ))
-                                }))
-                        })),
+                        .children(right_add_rail),
                 )
+                .children(bottom_add_rail)
+                .children(popover)
                 .into_any_element()
         }
         Block::ThematicBreak { .. } => div()
@@ -4511,6 +5260,18 @@ pub fn bind_editor_keys(element: gpui::Div, callbacks: &ReaderCallbacks) -> gpui
                 }
                 "up" | "down" => {
                     let down = key == "down";
+                    let single_line = editor
+                        .read(cx)
+                        .visible_text_for_leaf(active_leaf)
+                        .is_some_and(|text| !text.contains('\n'));
+                    if !modifiers.shift
+                        && single_line
+                        && let Some(navigate) = &editor_table_navigate
+                        && navigate(active_leaf, !down, true, window, cx)
+                    {
+                        cx.stop_propagation();
+                        return;
+                    }
                     let moved = editor.update(cx, |editor, cx| {
                         let moved = editor.move_vertical(down, modifiers.shift);
                         if moved {
@@ -4518,6 +5279,14 @@ pub fn bind_editor_keys(element: gpui::Div, callbacks: &ReaderCallbacks) -> gpui
                         }
                         moved
                     });
+                    if !moved
+                        && !modifiers.shift
+                        && let Some(navigate) = &editor_table_navigate
+                        && navigate(active_leaf, !down, true, window, cx)
+                    {
+                        cx.stop_propagation();
+                        return;
+                    }
                     if !moved
                         && let Some((target, target_byte)) = editor.update(cx, |editor, _| {
                             editor.queue_vertical_move(down, modifiers.shift)
